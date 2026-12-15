@@ -58,7 +58,16 @@ codex mcp add skillplexity --url https://skillplexity.com/mcp
 }
 ```
 
-### 3. 直接调用 REST API
+### 3. 命令行工具（`npx skillplexity`）
+
+直接在终端中搜索目录、查看所需环境变量与各平台原生安装命令（源码位于 [`packages/cli`](./packages/cli)）：
+
+```bash
+npx skillplexity search "US options volatility" --pricing free
+npx skillplexity info obj:02647b4accaf8859
+```
+
+### 4. 直接调用 REST API
 
 ```bash
 # 搜索可信投资 Skill

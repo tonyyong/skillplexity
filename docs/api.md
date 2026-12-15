@@ -189,3 +189,11 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 * `GET /update-reports` — Lists the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `addedCount`, `deletedCount`).
 * `GET /update-report` — Returns the full JSON of the latest daily refresh report.
 * `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key.
+
+---
+
+## 7. Official CLI (`packages/cli`)
+
+The zero-dependency `skillplexity` CLI (`packages/cli`) calls `GET /api/objects/search`, `GET /objects/:objectId`, and `GET /objects/:objectId/wiki`.
+
+* **`SKILLPLEXITY_API_BASE`** (optional env var, default `https://skillplexity.com`): overrides the target API origin for `skillplexity search` and `skillplexity info` (also configurable per call via `--base-url`; requires `https://`, or `http://localhost` / `http://127.0.0.1` for local testing).

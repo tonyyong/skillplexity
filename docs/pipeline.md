@@ -78,6 +78,10 @@ npx tsx src/pipeline/daily-crawl.ts --only=crawl-skillhub,refresh-metadata
 # Permanently remove a skill (author takedown / opt-out) and block re-ingestion
 npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 
-# Export a metadata-only public snapshot (strips raw third-party SKILL.md bodies for GitHub Releases)
+# Repair legacy upstream URLs, cross-platform author attribution, and verify GitHub commit pins
+npx tsx src/pipeline/repair-sources.ts --dry-run
+npx tsx src/pipeline/repair-sources.ts --resolve-clawhub --pin-github
+
+# Atomically export a metadata-only public snapshot (strips raw third-party SKILL.md bodies, clears excluded_fingerprints, and rebuilds FTS5)
 npm run export-public-db -- --out data/corpus/skills-public-index.db
 ```

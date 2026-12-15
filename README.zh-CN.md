@@ -4,7 +4,7 @@
 
 **面向投资与金融研究领域的开源 AI Agent Skill 发现目录与搜索引擎。**
 
-**2,870+ 精选投资 Skill** · **覆盖 4 大上游平台** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)**
+**9,300+ 精选投资 Skill** · **覆盖 6 大上游平台** · **6 语言跨语种发现** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)**
 
 ![Skillplexity — Investment Skill Library](./docs/assets/homepage.png)
 
@@ -12,7 +12,7 @@
 
 ## 为什么做 Skillplexity？
 
-AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投研方式——从财报解读、多因子选股，到宏观跟踪、期权波动率分析、大宗商品与链上监控，GitHub、ClawHub、SkillHub、SkillsMP 等平台已经涌现出成千上万个可复用的 **AI Agent Skill**。
+AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投研方式——从美股 SEC / 日本 EDINET / 韩国 DART 财报解读、多因子选股，到宏观跟踪、期权波动率分析、大宗商品与链上监控，GitHub、SkillHub、ClawHub、AgentSkill.sh、ModelScope、Skills.sh 等平台已经涌现出成千上万个可复用的 **AI Agent Skill**。
 
 **但真正想找到好用的投资 Skill，痛点非常明显：**
 * 优质 Skill 分散在各个平台，存在大量重复镜像与混乱的版本号；
@@ -25,7 +25,7 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
 
 ## 核心功能一览
 
-* **2,870+ 精选可信投资 Skill**：每日自动从 GitHub、ClawHub、SkillHub、SkillsMP 增量更新，自动剔除非投资噪声、空壳与不可用占位包。
+* **9,300+ 精选可信投资 Skill**：每日自动从 GitHub、SkillHub、ClawHub、AgentSkill.sh、ModelScope、Skills.sh 并行增量更新，自动剔除非投资噪声、空壳与不可用占位包。
 * **7 大投资维度精准筛选**：
   * **能力分类**：`Tools（工具）` · `Methodology（方法论）` · `Hybrid（复合）`
   * **市场**：`A 股（CN_A）` · `港股（HK）` · `美股（US）` · `加拿大（CA）` · `全球（Global）`
@@ -34,9 +34,10 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
   * **访问门槛（Access Model）**：`Free`（免 Key 开箱即用）· `Free with Key`（需免费 API Key）· `Freemium`（含免费额度 + 付费升级）· `Paid`（需付费 API/订阅）
   * **语言**：`English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **更新时间**：`24 小时内` · `7 天内` · `30 天内` · `3 个月内`
-* **中英双语高精度搜索**：同时理解中英文金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声。
+* **6 语言高精度混合搜索（中 / 英 / 日 / 韩 / 西 / 法）**：同时理解跨语种金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声。
+* **主文档预览与目录结构检查**：在网页端直接预览每个 Skill 的主入口文档（`SKILL.md` 或自定义主文件）及完整目录结构，并直达上游原作者出处。
 * **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
-* **开放 REST API**：可直接接入自有投研 Agent、评估系统或第三方发现工具。
+* **Skill Lab REST API、Remote MCP 与官方发现 Skill**：支持通过 `GET https://skillplexity.com/api/objects/search` 检索、通过 `GET https://skillplexity.com/api/objects/:objectId/install` 为 **5 大 Agent**（`codex`、`claude-code`、`openclaw`、`antigravity`、`pi`）解析可验证的上游安装命令、接入远端 MCP `https://skillplexity.com/mcp`（`search_skills`、`get_skill`），或直接安装内置的 [`skills/find-investment-skills/SKILL.md`](./skills/find-investment-skills/SKILL.md)。
 
 ---
 
@@ -53,7 +54,7 @@ npm run dev
 
 打开 `http://localhost:3000/` 即可体验——项目自带轻量演示库，零 API 密钥即可体验浏览、7 维筛选与详情查看。
 
-拉取完整 2,870+ 条公开元数据索引库，或启用语义混合搜索：
+拉取完整 9,300+ 条公开元数据索引库，或启用语义混合搜索：
 
 ```bash
 cp .env.example .env
@@ -75,9 +76,9 @@ npm run lint
 
 供希望二次开发或自部署的开发者参考：
 
-* **极简轻量内核**：基于 Node 24 原生 `node:sqlite` 与 Hono 构建，生产运行时仅 3 个依赖（`hono`、`fflate`、`tsx`）+ 零构建依赖的原生前端 SPA。
-* **两阶段混合搜索**：结合中英双语 SQLite FTS5 全文检索、768 维语义召回与分页懒校验，兼顾精准度与长尾召回。
-* **自动化增量管道**：每日自动完成增量发现、跨平台版本归并、单次结构化分类与变更日报生成。
+* **极简轻量内核**：基于 Node 24 原生 `node:sqlite` 与 Hono 构建，生产运行时仅 4 个依赖（`hono`、`fflate`、`tsx`、`@modelcontextprotocol/sdk`）+ 零构建依赖的原生前端 SPA。
+* **两阶段混合搜索与防刷护栏**：结合多语种 SQLite FTS5 全文检索、768 维语义召回与分页懒校验，内置页深与并发预算护栏，兼顾精准度与稳定性。
+* **自动化并行增量管道**：每日并行完成 6 源增量发现、跨平台版本归并、单次结构化分类、增量分批落盘与变更日报生成。
 
 ---
 
@@ -85,7 +86,8 @@ npm run lint
 
 * **[系统架构与原理图](./docs/architecture.md)** — 系统全景、混合搜索流程、多维分类与访问门槛矩阵、跨平台版本归并及数据 Schema。
 * **[每日增量管道](./docs/pipeline.md)** — 增量抓取、临时库到生产库同步、结构化分类与下架工具。
-* **[HTTP API 文档](./docs/api.md)** — 全量 REST 接口、筛选参数及下游服务契约。
+* **[HTTP API 与 Remote MCP 文档](./docs/api.md)** — 全量 REST 接口、5 大 Agent 安装解析、远端 `/mcp` 工具及下游服务契约。
+* **[Skill Lab API 规范](./docs/skill-lab-api.md)** — 面向 Agent 的发现、来源核验、本地安装与 MCP 接入设计规范。
 * **[部署与运维指南](./docs/deployment.md)** — 本地启动、Docker、Google Cloud Run 及 macOS `launchd` 定时任务。
 
 ---

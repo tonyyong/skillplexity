@@ -78,6 +78,9 @@ export interface HybridSearchConfig {
   rrfK: number;
   cacheTtlMs: number;
   maxCacheEntries: number;
+  maxPage: number;
+  maxDecisionCallsPerSearch: number;
+  maxQueryChars: number;
 }
 
 export const DEFAULT_SEARCH_CONFIG: HybridSearchConfig = {
@@ -88,6 +91,9 @@ export const DEFAULT_SEARCH_CONFIG: HybridSearchConfig = {
   rrfK: 60,
   cacheTtlMs: 5 * 60_000,
   maxCacheEntries: 128,
+  maxPage: 10,
+  maxDecisionCallsPerSearch: 3,
+  maxQueryChars: 300,
 };
 
 const CJK_RUN_RE = /[\u4e00-\u9fff]+/gu;
@@ -146,6 +152,7 @@ export class HybridSearchEngine {
   private readonly docsById = new Map<string, SearchDocumentSummary>();
   private readonly allDocs: SearchDocumentSummary[] = [];
   private readonly sessionCache = new Map<string, CachedSearchSession>();
+  private readonly inFlightBuilds = new Map<string, Promise<{ session: CachedSearchSession; stage1Ms: number }>>();
   private readonly queryEmbedCache = new Map<string, { vec: Float32Array; at: number }>();
 
   constructor(
@@ -384,33 +391,55 @@ export class HybridSearchEngine {
     };
   }
 
+  hasCachedPage(query: string, filters: SearchFilters = {}, opts: { page?: number; pageSize?: number } = {}): boolean {
+    const boundedQuery = query.trim().slice(0, this.config.maxQueryChars);
+    const page = Math.max(1, Math.min(this.config.maxPage, opts.page ?? 1));
+    const pageSize = Math.max(1, Math.min(50, opts.pageSize ?? 24));
+    const key = this.cacheKey(boundedQuery, filters);
+    const session = this.sessionCache.get(key);
+    if (!session || Date.now() - session.createdAt >= this.config.cacheTtlMs) return false;
+    return session.verified.length >= page * pageSize || session.tailExhausted;
+  }
+
   async search(
     query: string,
     filters: SearchFilters = {},
     opts: { page?: number; pageSize?: number } = {},
   ): Promise<SearchPageResult> {
-    const page = Math.max(1, opts.page ?? 1);
+    const boundedQuery = query.trim().slice(0, this.config.maxQueryChars);
+    const page = Math.max(1, Math.min(this.config.maxPage, opts.page ?? 1));
     const pageSize = Math.max(1, Math.min(50, opts.pageSize ?? 24));
-    const key = this.cacheKey(query, filters);
+    const key = this.cacheKey(boundedQuery, filters);
 
     let session = this.sessionCache.get(key);
     let stage1Ms = 0;
     if (!session || Date.now() - session.createdAt >= this.config.cacheTtlMs) {
-      const built = await this.buildPool(query, filters);
-      stage1Ms = built.stage1Ms;
-      session = {
-        createdAt: Date.now(),
-        pool: built.pool,
-        nextWindowOffset: 0,
-        verified: [],
-        tailExhausted: built.pool.length === 0,
-        lock: Promise.resolve(),
-      };
-      if (this.sessionCache.size >= this.config.maxCacheEntries) {
-        const oldest = this.sessionCache.keys().next().value;
-        if (oldest !== undefined) this.sessionCache.delete(oldest);
+      let pending = this.inFlightBuilds.get(key);
+      if (!pending) {
+        pending = (async () => {
+          const built = await this.buildPool(boundedQuery, filters);
+          const created: CachedSearchSession = {
+            createdAt: Date.now(),
+            pool: built.pool,
+            nextWindowOffset: 0,
+            verified: [],
+            tailExhausted: built.pool.length === 0,
+            lock: Promise.resolve(),
+          };
+          if (this.sessionCache.size >= this.config.maxCacheEntries) {
+            const oldest = this.sessionCache.keys().next().value;
+            if (oldest !== undefined) this.sessionCache.delete(oldest);
+          }
+          this.sessionCache.set(key, created);
+          return { session: created, stage1Ms: built.stage1Ms };
+        })().finally(() => {
+          this.inFlightBuilds.delete(key);
+        });
+        this.inFlightBuilds.set(key, pending);
       }
-      this.sessionCache.set(key, session);
+      const builtResult = await pending;
+      session = builtResult.session;
+      stage1Ms = builtResult.stage1Ms;
     }
 
     const activeSession = session;
@@ -420,7 +449,11 @@ export class HybridSearchEngine {
     let decisionInputTokens = 0;
 
     const runLocked = async (): Promise<void> => {
-      while (activeSession.verified.length < neededEnd && !activeSession.tailExhausted) {
+      while (
+        activeSession.verified.length < neededEnd &&
+        !activeSession.tailExhausted &&
+        decisionCalls < this.config.maxDecisionCallsPerSearch
+      ) {
         const slice = activeSession.pool.slice(
           activeSession.nextWindowOffset,
           activeSession.nextWindowOffset + this.config.windowSize,
@@ -429,14 +462,13 @@ export class HybridSearchEngine {
           activeSession.tailExhausted = true;
           break;
         }
-        const verifiedWin = await this.verifyWindow(query, slice);
+        const verifiedWin = await this.verifyWindow(boundedQuery, slice);
         activeSession.nextWindowOffset += slice.length;
         stage2Ms += verifiedWin.latencyMs;
         decisionCalls += 1;
         decisionInputTokens += verifiedWin.inputTokens;
 
         if (verifiedWin.survivors.length === 0) {
-
           activeSession.tailExhausted = true;
           break;
         }
@@ -444,6 +476,13 @@ export class HybridSearchEngine {
         if (activeSession.nextWindowOffset >= activeSession.pool.length) {
           activeSession.tailExhausted = true;
         }
+      }
+      if (
+        !activeSession.tailExhausted &&
+        activeSession.verified.length < neededEnd &&
+        decisionCalls >= this.config.maxDecisionCallsPerSearch
+      ) {
+        activeSession.tailExhausted = true;
       }
     };
 
@@ -453,10 +492,10 @@ export class HybridSearchEngine {
 
     const start = (page - 1) * pageSize;
     const items = activeSession.verified.slice(start, neededEnd);
-    const hasMore = activeSession.verified.length > neededEnd || !activeSession.tailExhausted;
+    const hasMore = page < this.config.maxPage && (activeSession.verified.length > neededEnd || !activeSession.tailExhausted);
 
     return {
-      query,
+      query: boundedQuery,
       page,
       pageSize,
       items,

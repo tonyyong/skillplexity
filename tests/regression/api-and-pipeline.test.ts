@@ -87,10 +87,17 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     delete process.env.ENABLE_FILE_INSPECTION;
     const h = await app.request("/health");
     expect(h.status).toBe(200);
+    expect(h.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(h.headers.get("x-frame-options")).toBe("DENY");
+    expect(h.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
     const hJson = (await h.json()) as { ok: boolean; objects: number; fileInspectionEnabled: boolean };
     expect(hJson.ok).toBe(true);
     expect(hJson.objects).toBe(15);
     expect(hJson.fileInspectionEnabled).toBe(false);
+
+    const htmlRes = await app.request("/");
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get("content-security-policy")).toContain("script-src 'self'");
 
     const s = await app.request("/stats");
     expect(s.status).toBe(200);
@@ -591,6 +598,9 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     const nonNullZip = pubDb
       .prepare("SELECT count(*) as c FROM object_versions WHERE zip_key IS NOT NULL")
       .get() as { c: number };
+    const excludedCount = pubDb
+      .prepare("SELECT count(*) as c FROM excluded_fingerprints")
+      .get() as { c: number };
     const mode = pubDb
       .prepare("SELECT value FROM meta WHERE key = 'distribution_mode'")
       .get() as { value: string };
@@ -598,7 +608,71 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     expect(nonEmptyMd.c).toBe(0);
     expect(nonNullZip.c).toBe(0);
+    expect(excludedCount.c).toBe(0);
     expect(mode.value).toBe("public-metadata-index");
+    expect(() => exportPublicIndexDb(testDbPath, testDbPath, false)).toThrow("must not alias");
+  });
+
+  it("enforces catalog read rate limits, clamps deep search pages, and honors SKILL_PACKAGES_DIR", async () => {
+    const guarded = createV3App({
+      dbPath: testDbPath,
+      geminiClient: null,
+      enableLogger: false,
+      catalogReadRateLimit: { maxRequests: 2, windowMs: 60_000 },
+    });
+    try {
+      const r1 = await guarded.app.request("/browse?limit=2", { headers: { "X-Forwarded-For": "198.51.100.2" } });
+      const r2 = await guarded.app.request("/browse?limit=2", { headers: { "X-Forwarded-For": "198.51.100.2" } });
+      const r3 = await guarded.app.request("/browse?limit=2", { headers: { "X-Forwarded-For": "198.51.100.2" } });
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r3.status).toBe(429);
+      expect(r3.headers.get("retry-after")).toBeTruthy();
+
+      const clamped = await guarded.app.request("/api/objects/search?q=options&page=99&limit=5");
+      expect(clamped.status).toBe(200);
+      const clampedJson = (await clamped.json()) as { page: number };
+      expect(clampedJson.page).toBe(10);
+    } finally {
+      guarded.db.close();
+    }
+
+    const customPkgDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-pkgdir-"));
+    const customZipName = "custom-pkg.zip";
+    fs.writeFileSync(
+      path.join(customPkgDir, customZipName),
+      zipSync({
+        "SKILL.md": strToU8("# Options Volatility Surface Toolkit\n"),
+        "scripts/calc_iv.py": strToU8("print('iv=0.28')\n"),
+      }),
+    );
+    const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
+    const prevInspect = process.env.ENABLE_FILE_INSPECTION;
+    const prevVitest = process.env.VITEST;
+    const wdb = new DatabaseSync(testDbPath);
+    const origZipRow = wdb
+      .prepare("SELECT zip_key FROM object_versions WHERE skill_id = ?")
+      .get(optionsSkillId) as { zip_key: string | null };
+    try {
+      wdb.prepare("UPDATE object_versions SET zip_key = ? WHERE skill_id = ?").run(customZipName, optionsSkillId);
+      process.env.SKILL_PACKAGES_DIR = customPkgDir;
+      process.env.ENABLE_FILE_INSPECTION = "true";
+      delete process.env.VITEST;
+      const compRes = await app.request(
+        `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
+      );
+      expect(compRes.status).toBe(200);
+      expect(await compRes.text()).toContain("iv=0.28");
+    } finally {
+      wdb.prepare("UPDATE object_versions SET zip_key = ? WHERE skill_id = ?").run(origZipRow.zip_key, optionsSkillId);
+      wdb.close();
+      if (prevPkgDir === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
+      if (prevInspect === undefined) delete process.env.ENABLE_FILE_INSPECTION;
+      else process.env.ENABLE_FILE_INSPECTION = prevInspect;
+      if (prevVitest !== undefined) process.env.VITEST = prevVitest;
+      fs.rmSync(customPkgDir, { recursive: true, force: true });
+    }
   });
 
   it("permanently purges an object and blocks URL prefixes via takedown CLI", () => {

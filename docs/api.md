@@ -16,7 +16,7 @@ Returns server readiness, object count, hybrid search state, public file-inspect
 {
   "ok": true,
   "engine": "skill-library-v3",
-  "objects": 2878,
+  "objects": 9314,
   "hybridSearchReady": true,
   "fileInspectionEnabled": false,
   "gcsBucket": "",
@@ -36,8 +36,8 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 
 | Query Parameter | Type | Description |
 | :--- | :--- | :--- |
-| `q` | string | Optional search query. Omit for `< 5 ms` pure SQLite browse mode; provide for 2-stage hybrid search (or offline FTS5 fallback). |
-| `page` | integer | 1-based page number (default `1`). |
+| `q` | string | Optional search query (up to 300 chars). Omit for `< 5 ms` pure SQLite browse mode; provide for 2-stage hybrid search (or offline FTS5 fallback). |
+| `page` | integer | 1-based page number (default `1`, max `10` in search mode, max `500` in browse mode). |
 | `limit` | integer | Page size, `1..50` (default `24`). |
 | `sort` | enum | `downloads` (default), `quality`, `recent` (applies to browse mode). |
 | `contentType` | enum | `tool`, `knowledge`, `hybrid`. |
@@ -96,7 +96,7 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 ```
 
 ### `GET /api/objects/:objectId` (alias: `GET /objects/:objectId`)
-Returns canonical object metadata, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `hasOwnFiles`), and upstream `sources[]`.
+Returns canonical object metadata, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `entryPath`, `hasOwnFiles`), and upstream `sources[]`.
 
 ### `GET /api/objects/:objectId/install` (alias: `GET /objects/:objectId/install`)
 Read-only installation source resolver. Returns `Cache-Control: no-store`.
@@ -175,15 +175,12 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 
 ---
 
-## 5. Private File Inspection & Package Downloads (Disabled Publicly)
+## 5. Primary Document & Optional Companion File Inspection
 
 ### `GET /skills/:id/file?path=SKILL.md`
 * **Primary entry document (`SKILL.md` or version-specific `entryPath`)**: served directly from SQLite (`object_versions.skill_md`) without reading or unzipping package storage. Returns `404` when not bundled in a metadata-only snapshot.
-* **Companion files (any non-primary path in the package)**: **disabled by default (`403`)** on public deployments before any GCS read or ZIP extraction. Enabled only when `ENABLE_FILE_INSPECTION=true` **or** with `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
-* Path traversal (`..`) is rejected with `400`.
-
-### `GET /skills/:id/package.zip` & `GET /objects/:objectId/versions/:versionId/package.zip`
-* **Disabled by default (`403`)** publicly; gated by `ENABLE_PACKAGE_DOWNLOAD=true` or `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
+* **Companion files (any non-primary path in the package)**: **disabled by default (`403`)** on public deployments before any storage read or ZIP extraction. Enabled when `ENABLE_FILE_INSPECTION=true`.
+* Path traversal segments (`..`) are rejected with `400`.
 
 ---
 

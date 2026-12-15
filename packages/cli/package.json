@@ -1,0 +1,42 @@
+{
+  "name": "skillplexity",
+  "version": "0.1.0",
+  "description": "CLI for searching and inspecting investment AI agent skills on Skillplexity.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "skillplexity": "./bin/skillplexity.js"
+  },
+  "exports": {
+    ".": "./lib/cli.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "ai-agents",
+    "skills",
+    "investment",
+    "finance",
+    "mcp",
+    "claude-code",
+    "codex",
+    "openclaw",
+    "skillplexity"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tonyyong/skillplexity.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://skillplexity.com",
+  "bugs": {
+    "url": "https://github.com/tonyyong/skillplexity/issues"
+  }
+}

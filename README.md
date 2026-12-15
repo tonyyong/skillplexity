@@ -58,7 +58,16 @@ For **Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_conf
 }
 ```
 
-### 3. Direct REST API
+### 3. CLI (`npx skillplexity`)
+
+Search the catalog and inspect upstream sources and native install commands directly from your terminal (package source in [`packages/cli`](./packages/cli)):
+
+```bash
+npx skillplexity search "US options volatility" --pricing free
+npx skillplexity info obj:02647b4accaf8859
+```
+
+### 4. Direct REST API
 
 ```bash
 # Search verified investment skills

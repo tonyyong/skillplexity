@@ -80,7 +80,7 @@ npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 
 # Repair legacy upstream URLs, cross-platform author attribution, and verify GitHub commit pins
 npx tsx src/pipeline/repair-sources.ts --dry-run
-npx tsx src/pipeline/repair-sources.ts --resolve-clawhub --pin-github
+npx tsx src/pipeline/repair-sources.ts --resolve-skillhub --resolve-clawhub --pin-github
 
 # Atomically export a metadata-only public snapshot (strips raw third-party SKILL.md bodies, clears excluded_fingerprints, and rebuilds FTS5)
 npm run export-public-db -- --out data/corpus/skills-public-index.db

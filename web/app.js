@@ -529,7 +529,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=103`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=104`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -1132,18 +1132,33 @@ async function renderObject(objectId, versionId) {
   renderEnrichedDetail(s && !s.error ? s : null, v, o && !o.error ? o : null, allowFiles);
 }
 
+function githubRepoUrl(repoOrUrl) {
+  const raw = String(repoOrUrl || "").trim();
+  const slugMatch = raw.match(/^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/);
+  if (slugMatch) {
+    return { repo: `${slugMatch[1]}/${slugMatch[2]}`, href: `https://github.com/${slugMatch[1]}/${slugMatch[2]}` };
+  }
+  const urlMatch = raw.match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(?:\/|$)/i);
+  if (urlMatch) {
+    return { repo: `${urlMatch[1]}/${urlMatch[2]}`, href: `https://github.com/${urlMatch[1]}/${urlMatch[2]}` };
+  }
+  return null;
+}
+
 function objectSourceCard(os) {
   const sm = L().sourceMetaKeys || EN_DICT.sourceMetaKeys;
   const safe = safeUrl(os.url);
+  const ghRepo = os.platform === "github" || os.platform === "agentskill" || os.platform === "skillssh" ? githubRepoUrl(os.url) : null;
   const metaRows = [
     [sm.platform, os.platform],
     [sm.url, os.url, safe],
+    ghRepo ? [sm.repo, ghRepo.repo, ghRepo.href] : null,
     [sm.publisher, os.publisher],
     [sm.downloads, os.downloads != null ? fmt(os.downloads) : null],
     [sm.installs, os.installs != null ? fmt(os.installs) : null],
     [sm.lastSeen, os.lastSeen ? fmtDate(os.lastSeen) : null],
   ]
-    .filter(([, val]) => val != null && val !== "" && val !== "—")
+    .filter((row) => row && row[1] != null && row[1] !== "" && row[1] !== "—")
     .map(
       ([k, val, href]) =>
         `<tr><td class="k">${esc(k)}</td><td class="v ${!href && typeof val === "string" && val.length > 20 ? "mono" : ""}">${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(String(val).slice(0, 80))}</a>` : esc(val)}</td></tr>`,
@@ -1159,10 +1174,11 @@ function objectSourceCard(os) {
 function sourceCard(src) {
   const sm = L().sourceMetaKeys || EN_DICT.sourceMetaKeys;
   const gm = src.githubMeta ?? {};
+  const ghRepo = githubRepoUrl(src.repo) || githubRepoUrl(src.url);
   const meta = [
     [sm.platform, src.platform],
     [sm.url, src.url, safeUrl(src.url)],
-    [sm.repo, src.repo],
+    [sm.repo, src.repo || ghRepo?.repo, ghRepo?.href],
     [sm.stars, gm.stars != null ? gm.stars : "—"],
     [sm.forks, gm.forks != null ? gm.forks : "—"],
     [sm.downloads, gm.downloads != null ? fmt(gm.downloads) : "—"],

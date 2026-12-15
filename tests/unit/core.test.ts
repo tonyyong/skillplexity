@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadAuditConfig } from "../../src/crawlers/audit.js";
 import { isInvestmentRelevant } from "../../src/crawlers/relevance.js";
@@ -19,6 +20,7 @@ import {
   computeCleanPackageSha256,
   extractFrontmatterSignals,
 } from "../../src/core/version-resolver.js";
+import { isGeminiSafetyBlock, uploadBatchZipsToGcs } from "../../src/pipeline/daily-refresh.js";
 
 describe("core quantization and search tokenization", () => {
   it("preserves cosine similarity after Int8 quantization", () => {
@@ -218,5 +220,63 @@ describe("cross-platform version resolution", () => {
     expect(cfg.maxPackageAttempts).toBeGreaterThanOrEqual(1);
     expect(isInvestmentRelevant("US stock DCF valuation tool")).toBe(true);
     expect(isInvestmentRelevant("fix windows time sync helper")).toBe(false);
+  });
+
+  it("batches GCS package uploads, deduplicates seen zips, and preserves failure isolation", () => {
+    const zipAlready = path.resolve("tmp", "already.zip");
+    const zipA = path.resolve("tmp", "a.zip");
+    const zipB = path.resolve("tmp", "b.zip");
+    const zipC = path.resolve("tmp", "c.zip");
+    const calls: string[][] = [];
+    const uploaded = new Set<string>(["already.zip"]);
+    const res = uploadBatchZipsToGcs(
+      "demo-bucket",
+      [zipAlready, zipA, zipB, zipA, zipC],
+      uploaded,
+      (args) => calls.push(args),
+      2,
+    );
+    expect(res).toEqual(["a.zip", "b.zip", "c.zip"]);
+    expect(calls).toEqual([
+      ["storage", "cp", zipA, zipB, "gs://demo-bucket/packages/"],
+      ["storage", "cp", zipC, "gs://demo-bucket/packages/c.zip"],
+    ]);
+    expect(uploaded.has("a.zip")).toBe(true);
+    expect(uploaded.has("b.zip")).toBe(true);
+    expect(uploaded.has("c.zip")).toBe(true);
+
+    const longA = path.resolve("tmp", `${"x".repeat(160)}-1.zip`);
+    const longB = path.resolve("tmp", `${"y".repeat(160)}-2.zip`);
+    const charSplitCalls: string[][] = [];
+    uploadBatchZipsToGcs(
+      "demo-bucket",
+      [longA, longB],
+      new Set<string>(),
+      (args) => charSplitCalls.push(args),
+      100,
+      256,
+    );
+    expect(charSplitCalls.length).toBe(2);
+
+    const partialSet = new Set<string>();
+    let callCount = 0;
+    expect(() =>
+      uploadBatchZipsToGcs(
+        "demo-bucket",
+        [zipA, zipB, zipC],
+        partialSet,
+        () => {
+          callCount += 1;
+          if (callCount === 2) throw new Error("chunk 2 boom");
+        },
+        2,
+      ),
+    ).toThrow("chunk 2 boom");
+    expect(partialSet.has("a.zip")).toBe(true);
+    expect(partialSet.has("b.zip")).toBe(true);
+    expect(partialSet.has("c.zip")).toBe(false);
+
+    expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 400: prohibited_content"))).toBe(true);
+    expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 429: rate limit prohibited_content"))).toBe(false);
   });
 });

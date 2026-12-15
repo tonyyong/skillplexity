@@ -10,7 +10,7 @@ import {
 } from "./package.js";
 import { persistZip, hasPersistedPackage } from "./package-store.js";
 import { fingerprintText } from "../identity/fingerprint/structural.js";
-import { deriveSkillHubSlug, deriveClawHubSlug } from "./enrich.js";
+import { deriveSkillHubSlug, deriveClawHubSlug, deriveClawHubOwner } from "./enrich.js";
 import type {
   CanonicalSkill,
   PackageCompleteness,
@@ -37,7 +37,12 @@ export function resolveDownloadUrl(
   }
   if (src.platform === "clawhub") {
     const slug = deriveClawHubSlug(src);
-    return slug ? { url: `https://clawhub.ai/api/download?slug=${encodeURIComponent(slug)}`, headers: {}, rootDir: "", entryFile: null, owner: null, repo: null, sha: null } : null;
+    if (!slug) return null;
+    const owner = deriveClawHubOwner(src);
+    const qs = owner
+      ? `slug=${encodeURIComponent(slug)}&ownerHandle=${encodeURIComponent(owner)}`
+      : `slug=${encodeURIComponent(slug)}`;
+    return { url: `https://clawhub.ai/api/download?${qs}`, headers: {}, rootDir: "", entryFile: null, owner, repo: null, sha: null };
   }
 
   if (src.platform === "github" || src.platform === "skillssh" || src.platform === "agentskill") {

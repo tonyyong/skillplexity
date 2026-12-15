@@ -3,6 +3,7 @@ import "../../core/env.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCorpus, upsertSkills, recomputeAggregatedStats } from "../corpus.js";
+import { deriveClawHubOwner } from "../enrich.js";
 import { mapWithConcurrency } from "../../core/gemini-client.js";
 import type { CanonicalSkill, GitHubMeta, ProvenanceSource } from "../../identity/types.js";
 import { recordRun, loadCrawlState, saveCrawlState } from "../state.js";
@@ -179,11 +180,32 @@ async function refreshGithub(
   return true;
 }
 
+const SAFE_CLAWHUB_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
 async function refreshClawhub(src: ProvenanceSource, skill: CanonicalSkill): Promise<boolean> {
   const raw = (src.path || "").replace(/^clawhub:/, "") || src.url || "";
   const slug = raw.split(/[?#]/)[0].split("/").filter(Boolean).pop();
   if (!slug) return false;
-  const d = (await getJSON(`https://clawhub.ai/api/skill?slug=${encodeURIComponent(slug)}`)) as ClawhubResponse | null;
+  const urlOwner = deriveClawHubOwner(src);
+  const fetchDetail = (owner: string | null): Promise<ClawhubResponse | null> => {
+    const qs = owner
+      ? `slug=${encodeURIComponent(slug)}&ownerHandle=${encodeURIComponent(owner)}`
+      : `slug=${encodeURIComponent(slug)}`;
+    return getJSON(`https://clawhub.ai/api/skill?${qs}`) as Promise<ClawhubResponse | null>;
+  };
+  let d = await fetchDetail(urlOwner);
+  if (!d?.skill && !urlOwner) {
+    const candidateAuthor = (skill.author || "").trim();
+    const candLow = candidateAuthor.toLowerCase();
+    if (
+      candidateAuthor &&
+      candLow !== "unknown" &&
+      candLow !== "skills" &&
+      SAFE_CLAWHUB_HANDLE_RE.test(candidateAuthor)
+    ) {
+      d = await fetchDetail(candidateAuthor);
+    }
+  }
   if (!d?.skill) return false;
   const handle = d.owner?.handle?.trim();
   const displayName = d.owner?.displayName?.trim() || "";

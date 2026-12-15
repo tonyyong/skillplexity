@@ -1,0 +1,116 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+function walkTsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkTsFiles(full));
+    else if (entry.name.endsWith(".ts")) out.push(full);
+  }
+  return out;
+}
+
+describe("repo-wide call-site invariants and docs parity", () => {
+  it("enforces ClawHub ownerHandle propagation across every src call site and prevents is_primary overwrite regressions", () => {
+    const srcFiles = walkTsFiles(path.join(PROJECT_ROOT, "src"));
+    const bareClawSites: string[] = [];
+    const callRe = /clawhub\.ai\/api\/(?:skill|download)\?[^`"'\n]+/g;
+    for (const file of srcFiles) {
+      const rel = path.relative(PROJECT_ROOT, file);
+      const txt = fs.readFileSync(file, "utf8");
+      const lines = txt.split("\n");
+      lines.forEach((line, idx) => {
+        if (!callRe.test(line)) return;
+        callRe.lastIndex = 0;
+        const windowTxt = lines.slice(Math.max(0, idx - 6), idx + 3).join("\n");
+        if (!windowTxt.includes("ownerHandle")) {
+          bareClawSites.push(`${rel}:${idx + 1}`);
+        }
+      });
+    }
+    expect(bareClawSites).toEqual([]);
+
+    const dailyRefresh = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/daily-refresh.ts"), "utf8");
+    expect(dailyRefresh).not.toMatch(/is_primary\s*=\s*excluded\.is_primary/);
+    expect(dailyRefresh).toContain("reconcileSkillLanguage(");
+    expect(dailyRefresh).toContain("canonicalizeGitHubUrlPath(");
+    expect(dailyRefresh).toContain("repairV3Sources(");
+    expect(dailyRefresh).toContain("auditV3Db(");
+  });
+
+  it("keeps operational npm scripts, public env vars, and docs synchronized", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const agentsMd = fs.readFileSync(path.join(PROJECT_ROOT, "AGENTS.md"), "utf8");
+    const deploymentMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/deployment.md"), "utf8");
+    const apiMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/api.md"), "utf8");
+    const readmeEn = fs.readFileSync(path.join(PROJECT_ROOT, "README.md"), "utf8");
+    const readmeZh = fs.readFileSync(path.join(PROJECT_ROOT, "README.zh-CN.md"), "utf8");
+    const archMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/architecture.md"), "utf8");
+
+    const requiredDocumentedScripts = [
+      "dev",
+      "typecheck",
+      "lint",
+      "test",
+      "audit",
+      "refresh",
+      "audit-db",
+      "canary-links",
+      "test:corpus",
+      "test:e2e",
+      "export-public-db",
+      "takedown",
+    ];
+    for (const scriptName of requiredDocumentedScripts) {
+      expect(pkg.scripts[scriptName], `missing script ${scriptName} in package.json`).toBeTruthy();
+      expect(agentsMd, `script "${scriptName}" missing from AGENTS.md`).toContain(scriptName);
+    }
+
+    const documentedEnvVars = [
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "SKILLS_DB_PATH",
+      "SKILL_PACKAGES_DIR",
+      "SKILL_PACKAGES_BUCKET",
+      "GCS_ACCESS_TOKEN",
+      "ENABLE_FILE_INSPECTION",
+      "MCP_ALLOWED_ORIGINS",
+      "SKILLPLEXITY_API_BASE",
+      "PORT",
+    ];
+    for (const envName of documentedEnvVars) {
+      expect(deploymentMd, `env var ${envName} missing from docs/deployment.md`).toContain(envName);
+    }
+
+    const publicRoutes = [
+      "/health",
+      "/stats",
+      "/api/objects/search",
+      "/api/objects/:objectId",
+      "/api/objects/:objectId/install",
+      "/objects/:objectId/wiki",
+      "/mcp",
+      "/browse",
+      "/browse/facets",
+      "/skills/:id",
+      "/skills/:id/access",
+      "/skills/:id/file",
+      "/update-reports",
+    ];
+    for (const route of publicRoutes) {
+      expect(apiMd, `route ${route} missing from docs/api.md`).toContain(route);
+    }
+
+    expect(archMd).not.toContain("Links-Only Public View");
+    expect(readmeEn).not.toContain("Pick your agent (`codex`");
+    expect(readmeZh).not.toContain("Pick your agent");
+    expect(readmeEn).toContain("packages/cli/");
+  });
+});

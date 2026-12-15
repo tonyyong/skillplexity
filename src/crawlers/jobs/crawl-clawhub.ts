@@ -6,6 +6,7 @@ import { computeStructuralFingerprint } from "../../identity/fingerprint/structu
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
 import { loadCorpus, mergeUpsertSkills, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { deriveClawHubOwner, deriveClawHubSlug } from "../enrich.js";
 import { mapWithConcurrency } from "../../core/gemini-client.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
@@ -19,6 +20,8 @@ interface SearchResult {
   summary?: string;
   version?: string | null;
   updatedAt?: number;
+  ownerHandle?: string | null;
+  owner?: { handle?: string | null } | null;
 }
 
 interface CursorListResp {
@@ -84,26 +87,37 @@ async function main() {
   const existing: CanonicalSkill[] = loadCorpus();
   const known = getExistingUrls(existing);
 
-  const knownClawSlugs = new Set<string>();
+  const knownClawKeys = new Set<string>();
+  const knownLegacySlugs = new Set<string>();
   for (const s of existing) {
     for (const so of s.provenance?.sources ?? []) {
       if (so.platform === "clawhub") {
-        const m = so.url.match(/\/([^/]+)$/);
-        if (m) knownClawSlugs.add(m[1]);
+        const slug = deriveClawHubSlug(so)?.toLowerCase();
+        const owner = deriveClawHubOwner(so)?.toLowerCase();
+        if (owner && slug) knownClawKeys.add(`${owner}/${slug}`);
+        else if (slug) knownLegacySlugs.add(slug);
       }
     }
   }
 
-  const seenSlugs = new Set<string>();
-  const candidates: { slug: string; search: SearchResult }[] = [];
+  const seenKeys = new Set<string>();
+  const candidates: { slug: string; ownerHandle: string | null; search: SearchResult }[] = [];
 
   const collectResults = (items: SearchResult[]): void => {
     for (const r of items) {
-      if (!r.slug || seenSlugs.has(r.slug)) continue;
+      if (!r.slug) continue;
+      const rawOwner = (r.ownerHandle || r.owner?.handle || "").trim();
+      const ownerLow = rawOwner.toLowerCase();
+      const ownerHandle =
+        rawOwner && ownerLow !== "unknown" && ownerLow !== "skills" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawOwner)
+          ? rawOwner
+          : null;
+      const dedupKey = ownerHandle ? `${ownerHandle.toLowerCase()}/${r.slug.toLowerCase()}` : r.slug.toLowerCase();
+      if (seenKeys.has(dedupKey)) continue;
       const text = `${r.displayName ?? r.slug} ${r.summary ?? ""}`;
       if (!isInvestmentRelevant(text)) continue;
-      seenSlugs.add(r.slug);
-      candidates.push({ slug: r.slug, search: r });
+      seenKeys.add(dedupKey);
+      candidates.push({ slug: r.slug, ownerHandle, search: r });
     }
   };
 
@@ -130,12 +144,19 @@ async function main() {
 
   console.log(`\n\n   ${candidates.length} unique investment candidates from ClawHub`);
 
-  const pending = candidates.filter((c) => !knownClawSlugs.has(c.slug));
+  const pending = candidates.filter((c) => {
+    const slugLow = c.slug.toLowerCase();
+    if (c.ownerHandle) return !knownClawKeys.has(`${c.ownerHandle.toLowerCase()}/${slugLow}`);
+    return !knownLegacySlugs.has(slugLow);
+  });
   const detailConcurrency = SAMPLE ? Math.min(4, SAMPLE) : 4;
   const rawSkills: RawSkill[] = [];
   await mapWithConcurrency(pending, detailConcurrency, async (c) => {
     if (SAMPLE && rawSkills.length >= SAMPLE) return;
-    const detail = (await getJSON(`${BASE}/api/skill?slug=${encodeURIComponent(c.slug)}`)) as SkillDetail | null;
+    const detailQs = c.ownerHandle
+      ? `slug=${encodeURIComponent(c.slug)}&ownerHandle=${encodeURIComponent(c.ownerHandle)}`
+      : `slug=${encodeURIComponent(c.slug)}`;
+    const detail = (await getJSON(`${BASE}/api/skill?${detailQs}`)) as SkillDetail | null;
     if (!detail?.skill) return;
     if (SAMPLE && rawSkills.length >= SAMPLE) return;
     const sk = detail.skill;

@@ -1,0 +1,421 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { openV3Db } from "../../src/core/db.js";
+import { auditV3Db } from "../../src/pipeline/audit-db.js";
+import { probeUpstreamUrl, runCanaryLinks } from "../../src/pipeline/canary-links.js";
+import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
+import { canonicalizeGitHubUrlPath, repairV3Sources } from "../../src/pipeline/repair-sources.js";
+import { verifyCorpusMatrix } from "../../src/pipeline/verify-corpus.js";
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+function createTempDbPath(): { dir: string; dbPath: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-integrity-"));
+  return { dir, dbPath: path.join(dir, "test.db") };
+}
+
+function seedObject(
+  db: DatabaseSync,
+  opts: {
+    objectId: string;
+    name: string;
+    primaryVersionId: string;
+    sourceCount?: number;
+    versionCount?: number;
+    downloads?: number;
+  },
+): void {
+  db.prepare(
+    `INSERT INTO objects (
+      object_id, name, author, summary, primary_version_id, group_kind,
+      content_type, auth_tier, cost_status, access_pricing, verification_level, language, quality_score,
+      downloads, installs, source_count, version_count, first_seen, last_updated,
+      links_json, decision_meta_json, embedding
+    ) VALUES (?, ?, 'alice', 'Test investment skill', ?, 'single',
+      'tool', 'no', 'free', 'free', 'code-inspected', 'en', 3,
+      ?, 0, ?, ?, '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z',
+      '{}', '{}', X'00')`,
+  ).run(
+    opts.objectId,
+    opts.name,
+    opts.primaryVersionId,
+    opts.downloads ?? 100,
+    opts.sourceCount ?? 1,
+    opts.versionCount ?? 1,
+  );
+}
+
+function seedVersion(
+  db: DatabaseSync,
+  opts: {
+    versionId: string;
+    objectId: string;
+    skillId: string;
+    versionLabel: string;
+    isPrimary: number;
+    downloads?: number;
+    publishedAt?: string;
+  },
+): void {
+  db.prepare(
+    `INSERT INTO object_versions (
+      version_id, object_id, skill_id, version_label, label_source, published_at,
+      selection_reason, is_primary, downloads, skill_md, entry_path, root_dir,
+      file_tree_json, fingerprint_json, zip_key, package_sha256, clean_package_sha256,
+      skill_md_sha256, frontmatter_name, access_profile_json
+    ) VALUES (?, ?, ?, ?, 'package-frontmatter', ?, 'only-version', ?, ?, '# Skill', 'SKILL.md', '',
+      '[{"path":"SKILL.md","size":10}]', '{}', NULL, NULL, NULL, 'sha-md', 'test-skill', NULL)`,
+  ).run(
+    opts.versionId,
+    opts.objectId,
+    opts.skillId,
+    opts.versionLabel,
+    opts.publishedAt ?? "2026-12-10T00:00:00Z",
+    opts.isPrimary,
+    opts.downloads ?? 0,
+  );
+}
+
+function seedSource(
+  db: DatabaseSync,
+  opts: {
+    objectId: string;
+    versionId: string;
+    platform: string;
+    url: string;
+    author?: string;
+    rawId?: string;
+    fetchedAt?: string;
+  },
+): void {
+  db.prepare(
+    `INSERT INTO object_sources (
+      object_id, version_id, platform, url, raw_id, author, downloads,
+      stars, forks, license, safety_json, ai_eval_json, fetched_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, NULL, NULL, ?)`,
+  ).run(
+    opts.objectId,
+    opts.versionId,
+    opts.platform,
+    opts.url,
+    opts.rawId ?? opts.url,
+    opts.author ?? "alice",
+    opts.fetchedAt ?? "2026-12-10T00:00:00Z",
+  );
+}
+
+describe("corpus integrity repair and audit-db gate", () => {
+  it("encodes unsafe GitHub path chars and repairs orphan primaries, duplicate repos, is_primary flags, and source_count drift", () => {
+    expect(
+      canonicalizeGitHubUrlPath(
+        "https://github.com/org/repo/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/skills/all skills/12 (by A)/SKILL.md",
+      ),
+    ).toBe(
+      "https://github.com/org/repo/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/skills/all%20skills/12%20%28by%20A%29/SKILL.md",
+    );
+    expect(canonicalizeGitHubUrlPath("https://github.com/org/repo/blob/main/skills/ok/SKILL.md")).toBeNull();
+
+    const { dir, dbPath } = createTempDbPath();
+    try {
+      const db = openV3Db(dbPath);
+      const shaNew = "a".repeat(40);
+      const shaOld = "b".repeat(40);
+
+      seedObject(db, {
+        objectId: "obj:orphan",
+        name: "Orphan Primary Skill",
+        primaryVersionId: "ver:orphan-v3",
+        sourceCount: 9,
+        versionCount: 2,
+      });
+      seedVersion(db, {
+        versionId: "ver:orphan-v3",
+        objectId: "obj:orphan",
+        skillId: "skill:orphan-1",
+        versionLabel: "v3.0.6",
+        isPrimary: 1,
+      });
+      seedVersion(db, {
+        versionId: "ver:orphan-v2",
+        objectId: "obj:orphan",
+        skillId: "skill:orphan-1",
+        versionLabel: "3.0.4",
+        isPrimary: 0,
+      });
+      seedSource(db, {
+        objectId: "obj:orphan",
+        versionId: "ver:orphan-v2",
+        platform: "github",
+        url: `https://github.com/Minara-AI/minara-skills/blob/${shaNew}/skills/minara/SKILL.md`,
+        rawId: "Minara-AI/minara-skills",
+      });
+
+      seedObject(db, {
+        objectId: "obj:dup-repo",
+        name: "Duplicate Repo Skill",
+        primaryVersionId: "ver:dup-1",
+        sourceCount: 2,
+        versionCount: 1,
+      });
+      seedVersion(db, {
+        versionId: "ver:dup-1",
+        objectId: "obj:dup-repo",
+        skillId: "skill:dup-1",
+        versionLabel: "1.0.0",
+        isPrimary: 0,
+      });
+      seedSource(db, {
+        objectId: "obj:dup-repo",
+        versionId: "ver:dup-1",
+        platform: "github",
+        url: `https://github.com/howard/Fin-RSI/blob/${shaOld}/fin_skills/_skills/china/SKILL.md`,
+        rawId: "howard/Fin-RSI",
+        fetchedAt: "2026-12-09T00:00:00Z",
+      });
+      seedSource(db, {
+        objectId: "obj:dup-repo",
+        versionId: "ver:dup-1",
+        platform: "github",
+        url: `https://github.com/howard/Fin-RSI/blob/${shaNew}/plugins/fin-china/skills/china/SKILL.md`,
+        rawId: "howard/Fin-RSI",
+        fetchedAt: "2026-12-10T00:00:00Z",
+      });
+
+      seedObject(db, {
+        objectId: "obj:space-url",
+        name: "Space Path Skill",
+        primaryVersionId: "ver:space-1",
+        sourceCount: 1,
+        versionCount: 1,
+      });
+      seedVersion(db, {
+        versionId: "ver:space-1",
+        objectId: "obj:space-url",
+        skillId: "skill:space-1",
+        versionLabel: "1.0.0",
+        isPrimary: 1,
+      });
+      seedSource(db, {
+        objectId: "obj:space-url",
+        versionId: "ver:space-1",
+        platform: "github",
+        url: `https://github.com/luo/repo/blob/${shaNew}/skills/all skills/quant (v1)/SKILL.md`,
+        rawId: "luo/repo",
+      });
+
+      const beforeAudit = auditV3Db(db);
+      expect(beforeAudit.ok).toBe(false);
+      const countOf = (rep: ReturnType<typeof auditV3Db>, id: string): number =>
+        rep.checks.find((c) => c.id === id)?.count ?? -1;
+      expect(countOf(beforeAudit, "orphan_primary_version")).toBe(1);
+      expect(countOf(beforeAudit, "primary_flag_mismatch")).toBe(1);
+      expect(countOf(beforeAudit, "duplicate_github_repo_sources")).toBe(1);
+      expect(countOf(beforeAudit, "source_count_drift")).toBe(1);
+      expect(countOf(beforeAudit, "invalid_source_urls")).toBe(1);
+
+      const outPath = path.join(dir, "public.db");
+      expect(() => exportPublicIndexDb(dbPath, outPath, false)).toThrow(/pre-export integrity audit/i);
+
+      const drySummary = repairV3Sources(db, { dryRun: true });
+      expect(drySummary.orphanPrimariesFixed).toBe(1);
+      expect(drySummary.primaryFlagsFixed).toBe(1);
+      expect(drySummary.sameRepoDuplicatesRemoved).toBe(1);
+      expect(drySummary.githubUrlsNormalized).toBe(1);
+      expect(auditV3Db(db).ok).toBe(false);
+
+      const realSummary = repairV3Sources(db);
+      expect(realSummary.orphanPrimariesFixed).toBe(1);
+      expect(realSummary.primaryFlagsFixed).toBe(1);
+      expect(realSummary.sameRepoDuplicatesRemoved).toBe(1);
+      expect(realSummary.githubUrlsNormalized).toBe(1);
+
+      const afterAudit = auditV3Db(db);
+      expect(afterAudit.ok).toBe(true);
+      expect(afterAudit.errorCount).toBe(0);
+
+      const orphanObj = db
+        .prepare("SELECT primary_version_id, source_count FROM objects WHERE object_id = ?")
+        .get("obj:orphan") as { primary_version_id: string; source_count: number };
+      expect(orphanObj.primary_version_id).toBe("ver:orphan-v2");
+      expect(orphanObj.source_count).toBe(1);
+
+      const dupSources = db
+        .prepare("SELECT url FROM object_sources WHERE object_id = ?")
+        .all("obj:dup-repo") as { url: string }[];
+      expect(dupSources).toHaveLength(1);
+      expect(dupSources[0].url).toContain("plugins/fin-china/skills/china/SKILL.md");
+
+      const exported = exportPublicIndexDb(dbPath, outPath, false);
+      expect(exported.objects).toBe(3);
+
+      const pubDb = new DatabaseSync(outPath, { readOnly: true });
+      const pubAudit = auditV3Db(pubDb);
+      expect(pubAudit.ok).toBe(true);
+      expect(pubAudit.isPublicMetadataIndex).toBe(true);
+      pubDb.close();
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("canary link probe and corpus verification matrix", () => {
+  it("detects SkillHub soft-404 shells, ClawHub 409/legacy slugs, and GitHub rate limits", async () => {
+    const shSoft404 = await probeUpstreamUrl(
+      {
+        objectId: "obj:sh",
+        name: "SH",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/ns/demo",
+        downloads: 100,
+        isTopTen: true,
+      },
+      {
+        fetchImpl: (async () => new Response("<html>small shell</html>", { status: 200 })) as typeof globalThis.fetch,
+      },
+    );
+    expect(shSoft404.status).toBe("failed");
+    expect(shSoft404.reason).toContain("skillhub_soft_404");
+
+    const shOk = await probeUpstreamUrl(
+      {
+        objectId: "obj:sh",
+        name: "SH",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/ns/demo",
+        downloads: 100,
+        isTopTen: true,
+      },
+      {
+        fetchImpl: (async () => new Response("x".repeat(20000), { status: 200 })) as typeof globalThis.fetch,
+      },
+    );
+    expect(shOk.status).toBe("ok");
+
+    const ch409 = await probeUpstreamUrl(
+      {
+        objectId: "obj:ch",
+        name: "CH",
+        platform: "clawhub",
+        url: "https://clawhub.ai/owner/finance",
+        downloads: 100,
+        isTopTen: false,
+      },
+      {
+        fetchImpl: (async (url: string | URL | Request) => {
+          expect(String(url)).toContain("ownerHandle=owner");
+          return new Response("{}", { status: 409 });
+        }) as typeof globalThis.fetch,
+      },
+    );
+    expect(ch409.status).toBe("failed");
+    expect(ch409.reason).toBe("clawhub_api_http_409");
+
+    const chLegacy = await probeUpstreamUrl({
+      objectId: "obj:ch-leg",
+      name: "CH Legacy",
+      platform: "clawhub",
+      url: "https://clawhub.ai/skills/finance",
+      downloads: 10,
+      isTopTen: false,
+    });
+    expect(chLegacy.status).toBe("failed");
+    expect(chLegacy.reason).toBe("legacy_unnamespaced_clawhub_url");
+
+    const ghRateLimited = await probeUpstreamUrl(
+      {
+        objectId: "obj:gh",
+        name: "GH",
+        platform: "github",
+        url: "https://github.com/org/repo",
+        downloads: 10,
+        isTopTen: false,
+      },
+      {
+        fetchImpl: (async () =>
+          new Response("", { status: 403, headers: { "x-ratelimit-remaining": "0" } })) as typeof globalThis.fetch,
+      },
+    );
+    expect(ghRateLimited.status).toBe("rate_limited");
+
+    const ghForbidden = await probeUpstreamUrl(
+      {
+        objectId: "obj:gh-403",
+        name: "GH Private",
+        platform: "github",
+        url: "https://github.com/org/private-repo",
+        downloads: 10,
+        isTopTen: false,
+      },
+      {
+        fetchImpl: (async () => new Response("", { status: 403 })) as typeof globalThis.fetch,
+      },
+    );
+    expect(ghForbidden.status).toBe("failed");
+
+    let calledInsecure = false;
+    const ghInsecure = await probeUpstreamUrl(
+      {
+        objectId: "obj:gh-http",
+        name: "GH HTTP",
+        platform: "github",
+        url: "http://github.com/org/repo",
+        downloads: 10,
+        isTopTen: false,
+      },
+      {
+        githubToken: "secret-token",
+        fetchImpl: (async () => {
+          calledInsecure = true;
+          return new Response("", { status: 200 });
+        }) as typeof globalThis.fetch,
+      },
+    );
+    expect(ghInsecure.status).toBe("failed");
+    expect(ghInsecure.reason).toBe("unsafe_non_https_url");
+    expect(calledInsecure).toBe(false);
+
+    const demoDb = new DatabaseSync(path.join(PROJECT_ROOT, "data/demo/skills-demo.db"), { readOnly: true });
+    try {
+      const report = await runCanaryLinks(demoDb, {
+        topN: 5,
+        perPlatform: 2,
+        fetchImpl: (async (url: string | URL | Request) => {
+          const s = String(url);
+          if (s.includes("skillhub.cn") || s.includes("modelscope.cn")) {
+            return new Response("x".repeat(20000), { status: 200 });
+          }
+          return new Response("{}", { status: 200 });
+        }) as typeof globalThis.fetch,
+      });
+      expect(report.ok).toBe(true);
+      expect(report.totalChecked).toBeGreaterThan(0);
+      expect(report.totalFailed).toBe(0);
+    } finally {
+      demoDb.close();
+    }
+  });
+
+  it("verifies the demo database cleanly through audit-db and verifyCorpusMatrix", async () => {
+    const demoDbPath = path.join(PROJECT_ROOT, "data/demo/skills-demo.db");
+    const db = new DatabaseSync(demoDbPath, { readOnly: true });
+    try {
+      const audit = auditV3Db(db);
+      expect(audit.ok).toBe(true);
+      expect(audit.errorCount).toBe(0);
+    } finally {
+      db.close();
+    }
+
+    const matrix = await verifyCorpusMatrix(demoDbPath);
+    expect(matrix.ok).toBe(true);
+    expect(matrix.failures).toEqual([]);
+    expect(matrix.sampledObjects).toBeGreaterThan(0);
+    expect(matrix.endpointChecksPassed).toBeGreaterThan(20);
+  });
+});

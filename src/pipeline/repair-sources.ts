@@ -3,10 +3,11 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { loadEnv } from "../core/env.js";
-import { resolveV3DbPath } from "../core/db.js";
+import { resolveV3DbPath, upsertFtsRow } from "../core/db.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import { normalizeForChecksum, sha256Hex } from "../crawlers/package.js";
-import { isPlatformWrapperFile } from "../core/version-resolver.js";
+import { comparePrimaryVersion, isPlatformWrapperFile } from "../core/version-resolver.js";
+import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,63})$/;
@@ -22,9 +23,59 @@ export interface SourceRepairSummary {
   skillhubUrlsFixed: number;
   clawhubUrlsResolved: number;
   githubUrlsPinned: number;
+  githubUrlsNormalized: number;
   authorsFixed: number;
   duplicatesRemoved: number;
+  sameRepoDuplicatesRemoved: number;
+  orphanPrimariesFixed: number;
+  primaryFlagsFixed: number;
+  sourceCountsSynced: number;
   objectsUpdated: number;
+}
+
+export function canonicalizeGitHubUrlPath(rawUrl: string): string | null {
+  try {
+    const trimmed = rawUrl.trim();
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== "https:" || (host !== "github.com" && host !== "www.github.com")) return null;
+    if (!/[\s()[\]]/.test(trimmed)) return null;
+    const encodedPath = u.pathname
+      .split("/")
+      .map((seg) =>
+        seg.replace(/[\s()[\]]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`),
+      )
+      .join("/");
+    const rebuilt = `https://github.com${encodedPath}${u.search}${u.hash}`;
+    return rebuilt !== rawUrl ? rebuilt : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractGitHubRepoKey(rawUrl: string): { repoKey: string; pinned: boolean; pathLen: number; mirrorPenalty: number } | null {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== "https:" || (host !== "github.com" && host !== "www.github.com")) return null;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.length < 2) return null;
+    const owner = parts[0].toLowerCase();
+    const repo = parts[1].toLowerCase();
+    const pinned = Boolean((parts[2] === "blob" || parts[2] === "tree") && parts[3] && GH_SHA_RE.test(parts[3]));
+    const relPath = parts.length >= 5 && (parts[2] === "blob" || parts[2] === "tree") ? parts.slice(4).join("/").toLowerCase() : "";
+    const isMirrorDir = /(?:^|\/)(?:\.claude|\.agents|\.cursor|\.codex|\.validation|_skills)\//.test(relPath);
+    const isStandardSkillsDir = /(?:^|\/)skills\//.test(relPath) || relPath === "skill.md" || relPath === "";
+    const mirrorPenalty = isMirrorDir ? 2 : isStandardSkillsDir ? 0 : 1;
+    return {
+      repoKey: `${owner}/${repo}`,
+      pinned,
+      pathLen: relPath.length,
+      mirrorPenalty,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseSkillHubApiPair(raw: string): { ns: string; slug: string } | null {
@@ -168,6 +219,31 @@ interface SourceRow {
   url: string;
   author: string;
   raw_id: string | null;
+  downloads: number;
+  fetched_at: string;
+}
+
+interface VersionCandidateRow {
+  version_id: string;
+  object_id: string;
+  version_label: string;
+  published_at: string;
+  downloads: number;
+  is_primary: number;
+  file_tree_json: string;
+}
+
+function countAuthorFiles(fileTreeJson: string): number {
+  try {
+    const parsed = JSON.parse(fileTreeJson) as unknown;
+    if (!Array.isArray(parsed)) return 0;
+    return parsed.filter((f) => {
+      const p = (f as { path?: unknown } | null)?.path;
+      return typeof p === "string" && !isPlatformWrapperFile(p);
+    }).length;
+  } catch {
+    return 0;
+  }
 }
 
 function normalizeDedupUrl(platform: string, rawUrl: string): string {
@@ -220,167 +296,405 @@ export function repairV3Sources(
   } = {},
 ): SourceRepairSummary {
   const dryRun = opts.dryRun ?? false;
-  const takedownUrls = loadTakedownUrls(db);
-  const rows = db
-    .prepare("SELECT id, object_id, version_id, platform, url, author, raw_id FROM object_sources ORDER BY id ASC")
-    .all() as unknown as SourceRow[];
-
-  const nonClawhubAuthorsByObj = new Map<string, Set<string>>();
-  for (const row of rows) {
-    if (row.platform.trim().toLowerCase() === "clawhub") continue;
-    const auth = row.author.trim().toLowerCase();
-    if (!auth) continue;
-    let set = nonClawhubAuthorsByObj.get(row.object_id);
-    if (!set) {
-      set = new Set();
-      nonClawhubAuthorsByObj.set(row.object_id, set);
-    }
-    set.add(auth);
+  let inTx = false;
+  if (!dryRun) {
+    db.exec("BEGIN IMMEDIATE");
+    inTx = true;
   }
+  try {
+    const takedownUrls = loadTakedownUrls(db);
+    const rows = db
+      .prepare(
+        "SELECT id, object_id, version_id, platform, url, author, raw_id, downloads, fetched_at FROM object_sources ORDER BY id ASC",
+      )
+      .all() as unknown as SourceRow[];
 
-  const summary: SourceRepairSummary = {
-    skillhubUrlsFixed: 0,
-    clawhubUrlsResolved: 0,
-    githubUrlsPinned: 0,
-    authorsFixed: 0,
-    duplicatesRemoved: 0,
-    objectsUpdated: 0,
-  };
-
-  const seenCanonicalKeys = new Set<string>();
-  const updates: { id: number; objectId: string; url: string; author: string; rawId?: string }[] = [];
-  const deletes: { id: number; objectId: string }[] = [];
-  const touchedObjects = new Set<string>();
-
-  for (const row of rows) {
-    let nextUrl = row.url;
-    let nextRawId: string | undefined;
-    const plat = row.platform.trim().toLowerCase();
-    let fixedSh = false;
-    let resolvedCh = false;
-    let pinnedGh = false;
-    const isRowTakenDown = matchesTakedownUrl(row.url, takedownUrls);
-
-    if (!isRowTakenDown && plat === "skillhub") {
-      const canonicalSh = canonicalizeSkillHubUrl(row.url, row.raw_id, opts.skillhubNamespaces);
-      if (canonicalSh && canonicalSh !== row.url && !matchesTakedownUrl(canonicalSh, takedownUrls)) {
-        nextUrl = canonicalSh;
-        fixedSh = true;
-        const m = canonicalSh.match(/^https:\/\/skillhub\.cn\/skills\/([^/]+)\/([^/]+)$/i);
-        const rawPair = row.raw_id ? parseSkillHubApiPair(row.raw_id) : null;
-        if (m && rawPair && rawPair.slug.toLowerCase() === m[2].toLowerCase()) {
-          nextRawId = `https://api.skillhub.cn/${m[1]}/${m[2]}`;
-        }
+    const nonClawhubAuthorsByObj = new Map<string, Set<string>>();
+    for (const row of rows) {
+      if (row.platform.trim().toLowerCase() === "clawhub") continue;
+      const auth = row.author.trim().toLowerCase();
+      if (!auth) continue;
+      let set = nonClawhubAuthorsByObj.get(row.object_id);
+      if (!set) {
+        set = new Set();
+        nonClawhubAuthorsByObj.set(row.object_id, set);
       }
-    } else if (!isRowTakenDown && plat === "clawhub" && opts.clawhubHandles) {
-      const legacySlug = extractLegacyClawHubSlug(row.url);
-      if (legacySlug) {
-        const existingAuthor = row.author.trim().toLowerCase();
-        const resolved =
-          opts.clawhubHandles.get(`${legacySlug.toLowerCase()}|obj:${row.object_id}`) ??
-          opts.clawhubHandles.get(legacySlug.toLowerCase());
-        if (
-          resolved &&
-          SAFE_HANDLE_RE.test(resolved.handle) &&
-          SAFE_SLUG_RE.test(resolved.slug) &&
-          resolved.slug.toLowerCase() === legacySlug.toLowerCase()
-        ) {
-          const handleLower = resolved.handle.toLowerCase();
-          const disp = (resolved.displayName ?? "").trim().toLowerCase();
-          const fromOtherPlatform = nonClawhubAuthorsByObj.get(row.object_id)?.has(existingAuthor) ?? false;
-          const prefixMatch =
-            existingAuthor.length >= 4 &&
-            (handleLower.startsWith(existingAuthor) || (disp.length > 0 && disp.startsWith(existingAuthor)));
-          const slugOwnedByHandle = legacySlug.toLowerCase().startsWith(`${handleLower}-`);
-          const authorSafe =
-            !existingAuthor ||
-            existingAuthor === "unknown" ||
-            existingAuthor === handleLower ||
-            (disp.length > 0 && existingAuthor === disp) ||
-            fromOtherPlatform ||
-            prefixMatch ||
-            slugOwnedByHandle;
-          const candidateUrl = `https://clawhub.ai/${resolved.handle}/${resolved.slug}`;
-          if (authorSafe && !matchesTakedownUrl(candidateUrl, takedownUrls)) {
-            nextUrl = candidateUrl;
-            resolvedCh = true;
-            if (row.raw_id && extractLegacyClawHubSlug(row.raw_id)?.toLowerCase() === legacySlug.toLowerCase()) {
-              nextRawId = candidateUrl;
+      set.add(auth);
+    }
+
+    const summary: SourceRepairSummary = {
+      skillhubUrlsFixed: 0,
+      clawhubUrlsResolved: 0,
+      githubUrlsPinned: 0,
+      githubUrlsNormalized: 0,
+      authorsFixed: 0,
+      duplicatesRemoved: 0,
+      sameRepoDuplicatesRemoved: 0,
+      orphanPrimariesFixed: 0,
+      primaryFlagsFixed: 0,
+      sourceCountsSynced: 0,
+      objectsUpdated: 0,
+    };
+
+    const seenCanonicalKeys = new Set<string>();
+    const updates = new Map<number, { id: number; objectId: string; url: string; author: string; rawId?: string }>();
+    const deleteIds = new Set<number>();
+    const touchedObjects = new Set<string>();
+    const survivingRows: {
+      id: number;
+      objectId: string;
+      versionId: string | null;
+      platform: string;
+      url: string;
+      downloads: number;
+      fetchedAt: string;
+    }[] = [];
+
+    for (const row of rows) {
+      let nextUrl = row.url;
+      let nextRawId: string | undefined;
+      const plat = row.platform.trim().toLowerCase();
+      let fixedSh = false;
+      let resolvedCh = false;
+      let pinnedGh = false;
+      let normalizedGh = false;
+      const isRowTakenDown = matchesTakedownUrl(row.url, takedownUrls);
+
+      if (!isRowTakenDown && plat === "skillhub") {
+        const canonicalSh = canonicalizeSkillHubUrl(row.url, row.raw_id, opts.skillhubNamespaces);
+        if (canonicalSh && canonicalSh !== row.url && !matchesTakedownUrl(canonicalSh, takedownUrls)) {
+          nextUrl = canonicalSh;
+          fixedSh = true;
+          const m = canonicalSh.match(/^https:\/\/skillhub\.cn\/skills\/([^/]+)\/([^/]+)$/i);
+          const rawPair = row.raw_id ? parseSkillHubApiPair(row.raw_id) : null;
+          if (m && rawPair && rawPair.slug.toLowerCase() === m[2].toLowerCase()) {
+            nextRawId = `https://api.skillhub.cn/${m[1]}/${m[2]}`;
+          }
+        }
+      } else if (!isRowTakenDown && plat === "clawhub" && opts.clawhubHandles) {
+        const legacySlug = extractLegacyClawHubSlug(row.url);
+        if (legacySlug) {
+          const existingAuthor = row.author.trim().toLowerCase();
+          const resolved =
+            opts.clawhubHandles.get(`${legacySlug.toLowerCase()}|obj:${row.object_id}`) ??
+            opts.clawhubHandles.get(legacySlug.toLowerCase());
+          if (
+            resolved &&
+            SAFE_HANDLE_RE.test(resolved.handle) &&
+            SAFE_SLUG_RE.test(resolved.slug) &&
+            resolved.slug.toLowerCase() === legacySlug.toLowerCase()
+          ) {
+            const handleLower = resolved.handle.toLowerCase();
+            const disp = (resolved.displayName ?? "").trim().toLowerCase();
+            const fromOtherPlatform = nonClawhubAuthorsByObj.get(row.object_id)?.has(existingAuthor) ?? false;
+            const prefixMatch =
+              existingAuthor.length >= 4 &&
+              (handleLower.startsWith(existingAuthor) || (disp.length > 0 && disp.startsWith(existingAuthor)));
+            const slugOwnedByHandle = legacySlug.toLowerCase().startsWith(`${handleLower}-`);
+            const authorSafe =
+              !existingAuthor ||
+              existingAuthor === "unknown" ||
+              existingAuthor === handleLower ||
+              (disp.length > 0 && existingAuthor === disp) ||
+              fromOtherPlatform ||
+              prefixMatch ||
+              slugOwnedByHandle;
+            const candidateUrl = `https://clawhub.ai/${resolved.handle}/${resolved.slug}`;
+            if (authorSafe && !matchesTakedownUrl(candidateUrl, takedownUrls)) {
+              nextUrl = candidateUrl;
+              resolvedCh = true;
+              if (row.raw_id && extractLegacyClawHubSlug(row.raw_id)?.toLowerCase() === legacySlug.toLowerCase()) {
+                nextRawId = candidateUrl;
+              }
             }
           }
         }
+      } else if (!isRowTakenDown && (plat === "skillssh" || plat === "agentskill") && opts.pinnedGithubUrls) {
+        const pinned = opts.pinnedGithubUrls.get(row.id);
+        if (pinned && pinned !== row.url && !matchesTakedownUrl(pinned, takedownUrls)) {
+          nextUrl = pinned;
+          pinnedGh = true;
+        }
       }
-    } else if (!isRowTakenDown && (plat === "skillssh" || plat === "agentskill") && opts.pinnedGithubUrls) {
-      const pinned = opts.pinnedGithubUrls.get(row.id);
-      if (pinned && pinned !== row.url) {
-        nextUrl = pinned;
-        pinnedGh = true;
+
+      if (!isRowTakenDown && (plat === "github" || plat === "skillssh" || plat === "agentskill" || plat === "skillsmp")) {
+        const encodedGh = canonicalizeGitHubUrlPath(nextUrl);
+        if (encodedGh && encodedGh !== nextUrl && !matchesTakedownUrl(encodedGh, takedownUrls)) {
+          nextUrl = encodedGh;
+          normalizedGh = true;
+        }
+      }
+
+      const nextAuthor = deriveCanonicalSourceAuthor(plat, nextUrl, row.author);
+      const authorChanged = nextAuthor !== row.author;
+
+      const normUrl = normalizeDedupUrl(plat, nextUrl);
+      const dedupKey = `${row.object_id}|${row.version_id ?? ""}|${plat}|${normUrl}`;
+      if (seenCanonicalKeys.has(dedupKey)) {
+        summary.duplicatesRemoved += 1;
+        deleteIds.add(row.id);
+        touchedObjects.add(row.object_id);
+        continue;
+      }
+      seenCanonicalKeys.add(dedupKey);
+
+      if (fixedSh) summary.skillhubUrlsFixed += 1;
+      if (resolvedCh) summary.clawhubUrlsResolved += 1;
+      if (pinnedGh) summary.githubUrlsPinned += 1;
+      if (normalizedGh) summary.githubUrlsNormalized += 1;
+      if (authorChanged) summary.authorsFixed += 1;
+
+      if (nextUrl !== row.url || authorChanged || (nextRawId && nextRawId !== row.raw_id)) {
+        updates.set(row.id, { id: row.id, objectId: row.object_id, url: nextUrl, author: nextAuthor, rawId: nextRawId });
+        touchedObjects.add(row.object_id);
+      }
+
+      survivingRows.push({
+        id: row.id,
+        objectId: row.object_id,
+        versionId: row.version_id,
+        platform: plat,
+        url: nextUrl,
+        downloads: row.downloads || 0,
+        fetchedAt: row.fetched_at || "",
+      });
+    }
+
+    const ghGroups = new Map<
+      string,
+      {
+        row: (typeof survivingRows)[number];
+        meta: NonNullable<ReturnType<typeof extractGitHubRepoKey>>;
+        installable: boolean;
+      }[]
+    >();
+    for (const sr of survivingRows) {
+      if (
+        sr.platform !== "github" &&
+        sr.platform !== "agentskill" &&
+        sr.platform !== "skillssh" &&
+        sr.platform !== "skillsmp"
+      ) {
+        continue;
+      }
+      const meta = extractGitHubRepoKey(sr.url);
+      if (!meta) continue;
+      const key = `${sr.objectId}|${sr.versionId ?? ""}|${sr.platform}|${meta.repoKey}`;
+      let list = ghGroups.get(key);
+      if (!list) {
+        list = [];
+        ghGroups.set(key, list);
+      }
+      const installable = buildSourceInstallOptions([{ platform: sr.platform, url: sr.url }], null).length > 0;
+      list.push({ row: sr, meta, installable });
+    }
+
+    for (const list of ghGroups.values()) {
+      if (list.length <= 1) continue;
+      list.sort((a, b) => {
+        if (a.installable !== b.installable) return a.installable ? -1 : 1;
+        if (a.meta.pinned !== b.meta.pinned) return a.meta.pinned ? -1 : 1;
+        if (a.meta.mirrorPenalty !== b.meta.mirrorPenalty) return a.meta.mirrorPenalty - b.meta.mirrorPenalty;
+        const fetchedCmp = b.row.fetchedAt.localeCompare(a.row.fetchedAt);
+        if (fetchedCmp !== 0) return fetchedCmp;
+        if (a.meta.pathLen !== b.meta.pathLen) return a.meta.pathLen - b.meta.pathLen;
+        if (a.row.downloads !== b.row.downloads) return b.row.downloads - a.row.downloads;
+        return a.row.id - b.row.id;
+      });
+      for (let i = 1; i < list.length; i += 1) {
+        const loser = list[i].row;
+        deleteIds.add(loser.id);
+        updates.delete(loser.id);
+        summary.sameRepoDuplicatesRemoved += 1;
+        touchedObjects.add(loser.objectId);
       }
     }
 
-    const nextAuthor = deriveCanonicalSourceAuthor(plat, nextUrl, row.author);
-    const authorChanged = nextAuthor !== row.author;
-
-    const normUrl = normalizeDedupUrl(plat, nextUrl);
-    const dedupKey = `${row.object_id}|${row.version_id ?? ""}|${plat}|${normUrl}`;
-    if (seenCanonicalKeys.has(dedupKey)) {
-      summary.duplicatesRemoved += 1;
-      deletes.push({ id: row.id, objectId: row.object_id });
-      touchedObjects.add(row.object_id);
-      continue;
+    const finalSurviving = survivingRows.filter((sr) => !deleteIds.has(sr.id));
+    const sourcedVersionsByObj = new Map<string, Set<string>>();
+    const distinctSourcesByObj = new Map<string, Set<string>>();
+    for (const sr of finalSurviving) {
+      let distinctSet = distinctSourcesByObj.get(sr.objectId);
+      if (!distinctSet) {
+        distinctSet = new Set();
+        distinctSourcesByObj.set(sr.objectId, distinctSet);
+      }
+      distinctSet.add(`${sr.platform}|${sr.url}`);
+      if (sr.versionId) {
+        let set = sourcedVersionsByObj.get(sr.objectId);
+        if (!set) {
+          set = new Set();
+          sourcedVersionsByObj.set(sr.objectId, set);
+        }
+        set.add(sr.versionId);
+      }
     }
-    seenCanonicalKeys.add(dedupKey);
 
-    if (fixedSh) summary.skillhubUrlsFixed += 1;
-    if (resolvedCh) summary.clawhubUrlsResolved += 1;
-    if (pinnedGh) summary.githubUrlsPinned += 1;
-    if (authorChanged) summary.authorsFixed += 1;
-
-    if (nextUrl !== row.url || authorChanged || (nextRawId && nextRawId !== row.raw_id)) {
-      updates.push({ id: row.id, objectId: row.object_id, url: nextUrl, author: nextAuthor, rawId: nextRawId });
-      touchedObjects.add(row.object_id);
+    const objMetaRows = db
+      .prepare("SELECT object_id, name, summary, primary_version_id, source_count, version_count FROM objects")
+      .all() as {
+      object_id: string;
+      name: string;
+      summary: string;
+      primary_version_id: string;
+      source_count: number;
+      version_count: number;
+    }[];
+    const allVersions = db
+      .prepare(
+        "SELECT version_id, object_id, version_label, published_at, downloads, is_primary, file_tree_json FROM object_versions",
+      )
+      .all() as unknown as VersionCandidateRow[];
+    const versionsByObj = new Map<string, VersionCandidateRow[]>();
+    for (const v of allVersions) {
+      let list = versionsByObj.get(v.object_id);
+      if (!list) {
+        list = [];
+        versionsByObj.set(v.object_id, list);
+      }
+      list.push(v);
     }
-  }
 
-  summary.objectsUpdated = touchedObjects.size;
-  if (dryRun || (updates.length === 0 && deletes.length === 0)) {
+    const primaryReassigns: { objectId: string; name: string; summary: string; newPrimaryVersionId: string }[] = [];
+    const primaryFlagFixes: { objectId: string; primaryVersionId: string }[] = [];
+    const countSyncs: { objectId: string; sourceCount: number; versionCount: number }[] = [];
+
+    for (const obj of objMetaRows) {
+      const vers = versionsByObj.get(obj.object_id) ?? [];
+      const sourcedSet = sourcedVersionsByObj.get(obj.object_id);
+      let effectivePrimaryId = obj.primary_version_id;
+
+      if (sourcedSet && sourcedSet.size > 0 && !sourcedSet.has(effectivePrimaryId)) {
+        const sourcedVers = vers.filter((v) => sourcedSet.has(v.version_id));
+        if (sourcedVers.length > 0) {
+          sourcedVers.sort((a, b) =>
+            comparePrimaryVersion(
+              {
+                versionLabel: a.version_label,
+                authorFileCount: countAuthorFiles(a.file_tree_json),
+                downloads: a.downloads,
+                publishedAt: a.published_at,
+              },
+              {
+                versionLabel: b.version_label,
+                authorFileCount: countAuthorFiles(b.file_tree_json),
+                downloads: b.downloads,
+                publishedAt: b.published_at,
+              },
+            ),
+          );
+          effectivePrimaryId = sourcedVers[0].version_id;
+          primaryReassigns.push({
+            objectId: obj.object_id,
+            name: obj.name,
+            summary: obj.summary,
+            newPrimaryVersionId: effectivePrimaryId,
+          });
+          summary.orphanPrimariesFixed += 1;
+          touchedObjects.add(obj.object_id);
+        }
+      }
+
+      const hasPrimaryRow = vers.some((v) => v.version_id === effectivePrimaryId);
+      if (hasPrimaryRow) {
+        const flagMismatch = vers.some(
+          (v) =>
+            (v.version_id === effectivePrimaryId && v.is_primary !== 1) ||
+            (v.version_id !== effectivePrimaryId && v.is_primary !== 0),
+        );
+        if (flagMismatch) {
+          primaryFlagFixes.push({ objectId: obj.object_id, primaryVersionId: effectivePrimaryId });
+          if (effectivePrimaryId === obj.primary_version_id) {
+            summary.primaryFlagsFixed += 1;
+          }
+          touchedObjects.add(obj.object_id);
+        }
+      }
+
+      const actualSrcCount = distinctSourcesByObj.get(obj.object_id)?.size ?? 0;
+      const actualVerCount = vers.length;
+      if (obj.source_count !== actualSrcCount || obj.version_count !== actualVerCount) {
+        countSyncs.push({ objectId: obj.object_id, sourceCount: actualSrcCount, versionCount: actualVerCount });
+        summary.sourceCountsSynced += 1;
+        touchedObjects.add(obj.object_id);
+      }
+    }
+
+    summary.objectsUpdated = touchedObjects.size;
+    if (dryRun) {
+      return summary;
+    }
+
+    if (
+      updates.size > 0 ||
+      deleteIds.size > 0 ||
+      primaryReassigns.length > 0 ||
+      primaryFlagFixes.length > 0 ||
+      countSyncs.length > 0
+    ) {
+      const updStmt = db.prepare("UPDATE object_sources SET url = ?, author = ? WHERE id = ?");
+      const updWithRawStmt = db.prepare("UPDATE object_sources SET url = ?, author = ?, raw_id = ? WHERE id = ?");
+      const delStmt = db.prepare("DELETE FROM object_sources WHERE id = ?");
+      const updObjPrimaryStmt = db.prepare("UPDATE objects SET primary_version_id = ? WHERE object_id = ?");
+      const resetPrimaryFlagsStmt = db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?");
+      const setPrimaryFlagStmt = db.prepare(
+        "UPDATE object_versions SET is_primary = 1 WHERE object_id = ? AND version_id = ?",
+      );
+      const updObjCountsStmt = db.prepare("UPDATE objects SET source_count = ?, version_count = ? WHERE object_id = ?");
+      const getVerSkillMdStmt = db.prepare("SELECT skill_md FROM object_versions WHERE version_id = ?");
+      const getFacetsStmt = db.prepare(
+        "SELECT facet_type, value FROM object_facets WHERE object_id = ? AND facet_type IN ('tag', 'env_var')",
+      );
+
+      for (const id of deleteIds) {
+        delStmt.run(id);
+      }
+      for (const u of updates.values()) {
+        if (u.rawId) {
+          updWithRawStmt.run(u.url, u.author, u.rawId, u.id);
+        } else {
+          updStmt.run(u.url, u.author, u.id);
+        }
+      }
+      for (const r of primaryReassigns) {
+        updObjPrimaryStmt.run(r.newPrimaryVersionId, r.objectId);
+        const verMd = getVerSkillMdStmt.get(r.newPrimaryVersionId) as { skill_md?: string } | undefined;
+        const facets = getFacetsStmt.all(r.objectId) as { facet_type: string; value: string }[];
+        try {
+          upsertFtsRow(db, {
+            objectId: r.objectId,
+            name: r.name,
+            summary: r.summary,
+            tags: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
+            envVars: facets.filter((f) => f.facet_type === "env_var").map((f) => f.value),
+            skillMd: verMd?.skill_md ?? "",
+          });
+        } catch {
+        }
+      }
+      for (const f of primaryFlagFixes) {
+        resetPrimaryFlagsStmt.run(f.objectId);
+        setPrimaryFlagStmt.run(f.objectId, f.primaryVersionId);
+      }
+      for (const c of countSyncs) {
+        updObjCountsStmt.run(c.sourceCount, c.versionCount, c.objectId);
+      }
+    }
+
+    if (inTx) {
+      db.exec("COMMIT");
+      inTx = false;
+    }
     return summary;
-  }
-
-  const updStmt = db.prepare("UPDATE object_sources SET url = ?, author = ? WHERE id = ?");
-  const updWithRawStmt = db.prepare("UPDATE object_sources SET url = ?, author = ?, raw_id = ? WHERE id = ?");
-  const delStmt = db.prepare("DELETE FROM object_sources WHERE id = ?");
-  const cntStmt = db.prepare(
-    "SELECT COUNT(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?",
-  );
-  const updObjCnt = db.prepare("UPDATE objects SET source_count = ? WHERE object_id = ?");
-
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    for (const d of deletes) {
-      delStmt.run(d.id);
-    }
-    for (const u of updates) {
-      if (u.rawId) {
-        updWithRawStmt.run(u.url, u.author, u.rawId, u.id);
-      } else {
-        updStmt.run(u.url, u.author, u.id);
-      }
-    }
-    for (const objId of touchedObjects) {
-      const row = cntStmt.get(objId) as { c: number } | undefined;
-      updObjCnt.run(row?.c ?? 0, objId);
-    }
-    db.exec("COMMIT");
   } catch (e) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
+    if (inTx) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
     }
     throw e;
   }
-
-  return summary;
 }
 
 function decodeOnce(s: string): string {
@@ -708,8 +1022,10 @@ async function main() {
   const resolveSh = process.argv.includes("--resolve-skillhub");
   const pinGithub = process.argv.includes("--pin-github");
 
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA busy_timeout = 15000");
+  const db = dryRun ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
+  if (!dryRun) {
+    db.exec("PRAGMA busy_timeout = 15000");
+  }
   try {
     const clawhubHandles = resolveClaw ? await resolveLegacyClawHubHandles(db) : undefined;
     const skillhubNamespaces = resolveSh ? await resolveSkillHubNamespaces(db) : undefined;

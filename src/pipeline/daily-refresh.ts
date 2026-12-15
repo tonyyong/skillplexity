@@ -24,6 +24,8 @@ import {
 } from "../core/decision-questions.js";
 import { extractSkillPackage, type ExtractedSkillPackage } from "../core/package-extract.js";
 import { openV3Db, resolveV3DbPath, upsertFtsRow } from "../core/db.js";
+import { auditV3Db } from "./audit-db.js";
+import { canonicalizeGitHubUrlPath, repairV3Sources } from "./repair-sources.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
 import {
   canonicalSourceKey,
@@ -645,6 +647,8 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   }
 
   if (candidates.length === 0) {
+    const integrityRepair = repairV3Sources(v3Db);
+    const integrityAudit = auditV3Db(v3Db);
     const nowIso = new Date().toISOString();
     const reportId = nowIso.replace(/[:.]/g, "-");
     v3Db
@@ -661,6 +665,12 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           corpusBefore,
           corpusAfter: corpusBefore,
           netDelta: 0,
+          integrity: {
+            ok: integrityAudit.ok,
+            errorCount: integrityAudit.errorCount,
+            warnCount: integrityAudit.warnCount,
+            repaired: integrityRepair,
+          },
           classifiedNew: 0,
           addedCount: 0,
           deletedCount: 0,
@@ -752,7 +762,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       label_source = excluded.label_source,
       published_at = excluded.published_at,
       selection_reason = excluded.selection_reason,
-      is_primary = excluded.is_primary,
+      is_primary = CASE WHEN excluded.is_primary = 1 THEN 1 ELSE object_versions.is_primary END,
       downloads = excluded.downloads,
       skill_md = excluded.skill_md,
       entry_path = excluded.entry_path,
@@ -1031,9 +1041,13 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           checkLiveExcluded.get(c.fingerprint, targetObjectId, c.sourceUrl) !== undefined ||
           checkLiveExcluded.get(c.fingerprint, c.obj.objectId, c.sourceUrl) !== undefined ||
           c.versions.some((v) =>
-            v.skill.provenance.sources.some(
-              (s) => checkLiveExcluded.get(c.fingerprint, targetObjectId, s.url) !== undefined,
-            ),
+            v.skill.provenance.sources.some((s) => {
+              const cleanUrl = canonicalizeGitHubUrlPath(s.url) ?? s.url;
+              return (
+                checkLiveExcluded.get(c.fingerprint, targetObjectId, s.url) !== undefined ||
+                (cleanUrl !== s.url && checkLiveExcluded.get(c.fingerprint, targetObjectId, cleanUrl) !== undefined)
+              );
+            }),
           );
         if (excludedNow) {
           skippedExcluded += 1;
@@ -1172,14 +1186,15 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
         );
         for (const v of c.versions) {
           for (const s of v.skill.provenance.sources) {
-            const key = `${v.versionId}|${s.platform}|${s.url}`;
+            const cleanUrl = canonicalizeGitHubUrlPath(s.url) ?? s.url;
+            const key = `${v.versionId}|${s.platform}|${cleanUrl}`;
             if (existingSrcKeys.has(key)) continue;
             existingSrcKeys.add(key);
             insSrc.run(
               targetObjectId,
               v.versionId,
               s.platform,
-              s.url,
+              cleanUrl,
               s.repo ?? s.path,
               resolveSourceAuthor(s, v.skill),
               s.githubMeta?.downloads ?? 0,
@@ -1256,6 +1271,18 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     );
   }
 
+  const integrityRepair = repairV3Sources(v3Db);
+  const integrityAudit = auditV3Db(v3Db);
+  if (!integrityAudit.ok) {
+    console.warn(
+      "[daily-v3] Post-refresh DB audit warnings/errors:",
+      integrityAudit.checks
+        .filter((c) => c.severity === "error" && c.count > 0)
+        .map((c) => `${c.id}=${c.count}`)
+        .join(", "),
+    );
+  }
+
   const corpusAfter = (v3Db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
   const netDelta = corpusAfter - corpusBefore;
   const reportId = nowIso.replace(/[:.]/g, "-");
@@ -1280,6 +1307,13 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       decide: totalRetryLater > 0 ? "partial" : "ok",
       gcs: uploadedZips.length > 0 ? "ok" : "noop",
       index: "ok",
+      audit: integrityAudit.ok ? "ok" : "warn",
+    },
+    integrity: {
+      ok: integrityAudit.ok,
+      errorCount: integrityAudit.errorCount,
+      warnCount: integrityAudit.warnCount,
+      repaired: integrityRepair,
     },
     added: allAddedEntries,
     deleted: allDeletedEntries,

@@ -1419,6 +1419,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
 }
 
 const SAFE_SKILL_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_GH_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const SAFE_HANDLE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SAFE_MS_OWNER_RE = /^@?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const GH_SHA_RE = /^[0-9a-f]{40}$/i;
@@ -1460,7 +1461,7 @@ function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
       if (parts.length < 2) continue;
       const owner = parts[0];
       const repo = parts[1];
-      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_SKILL_TOKEN_RE.test(repo)) continue;
+      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_GH_REPO_RE.test(repo) || repo === "." || repo === "..") continue;
       let ref = null;
       let dirParts = [];
       if (parts[2] === "blob" && parts.length >= 5) {
@@ -1474,7 +1475,9 @@ function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
       } else if (parts.length > 2) {
         continue;
       }
-      const cleanDir = dirParts.map((seg) => encodeURIComponent(safeDecodeSeg(seg)));
+      const cleanDir = dirParts.map((seg) =>
+        encodeURIComponent(safeDecodeSeg(seg)).replace(/[()[\]]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`),
+      );
       const treeUrl = ref
         ? `https://github.com/${owner}/${repo}/tree/${ref}${cleanDir.length ? `/${cleanDir.join("/")}` : ""}`
         : `https://github.com/${owner}/${repo}`;
@@ -1487,6 +1490,7 @@ function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
       options.push({
         rank: pinned ? 0 : 4,
         platform: item.platform || "github",
+        isGitHub: true,
         label: `GitHub · @${owner}`,
         repoLabel: `${owner}/${repo}`,
         publisher: owner,
@@ -1589,11 +1593,28 @@ function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
     }
   }
 
-  const labelCounts = new Map();
+  const deduped = [];
+  const bestGhByRepo = new Map();
   for (const opt of options) {
+    if (opt.isGitHub && opt.repoLabel) {
+      const repoKey = opt.repoLabel.toLowerCase();
+      const prev = bestGhByRepo.get(repoKey);
+      if (!prev || opt.rank < prev.rank) {
+        bestGhByRepo.set(repoKey, opt);
+      }
+    } else {
+      deduped.push(opt);
+    }
+  }
+  for (const opt of bestGhByRepo.values()) {
+    deduped.push(opt);
+  }
+
+  const labelCounts = new Map();
+  for (const opt of deduped) {
     labelCounts.set(opt.label, (labelCounts.get(opt.label) || 0) + 1);
   }
-  for (const opt of options) {
+  for (const opt of deduped) {
     if (opt.repoLabel && labelCounts.get(opt.label) > 1) {
       const prefix =
         opt.platform === "modelscope"
@@ -1606,8 +1627,8 @@ function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
       opt.label = `${prefix} · ${opt.repoLabel}`;
     }
   }
-  options.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
-  return options;
+  deduped.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+  return deduped;
 }
 
 function renderInstallOptionBody(opt, d) {

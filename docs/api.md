@@ -96,7 +96,7 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 ```
 
 ### `GET /api/objects/:objectId` (alias: `GET /objects/:objectId`)
-Returns canonical object metadata, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `entryPath`, `hasOwnFiles`), and upstream `sources[]`.
+Returns canonical object metadata, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `entryPath`, `hasOwnFiles`), and active upstream `sources[]` (opted-out and takedown sources filtered out).
 
 ### `GET /api/objects/:objectId/install` (alias: `GET /objects/:objectId/install`)
 Read-only installation source resolver. Returns `Cache-Control: no-store`.

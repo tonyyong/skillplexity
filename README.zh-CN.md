@@ -98,15 +98,15 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
 
 * **9,300+ 精选可信投资 Skill**：每日自动从 GitHub、SkillHub、ClawHub、AgentSkill.sh、ModelScope、Skills.sh 并行增量更新，自动剔除非投资噪声、空壳与不可用占位包。
 * **7 大投资维度精准筛选**：
-  * **能力分类**：`Tools（工具）` · `Methodology（方法论）` · `Hybrid（复合）`
+  * **Skill 类型**：`Tools（工具）` · `Methodology（方法论）` · `Hybrid（复合）`
   * **市场**：`A 股（CN_A）` · `港股（HK）` · `美股（US）` · `加拿大（CA）` · `全球（Global）`
   * **资产类别**：`股票` · `基金 / ETF` · `债券` · `期权` · `期货` · `大宗商品` · `加密货币` · `外汇`
   * **投资流派**：`价值` · `成长` · `指数` · `套利` · `择时` · `技术图表` · `信息驱动` · `另类投资` · `Neutral`
-  * **访问门槛（Access Model）**：`Free`（免 Key 开箱即用）· `Free with Key`（需免费 API Key）· `Freemium`（含免费额度 + 付费升级）· `Paid`（需付费 API/订阅）
+  * **使用门槛**：`免费`（免 Key 开箱即用）· `需免费 Key`（需免费 API Key）· `免费+增值`（含免费额度 + 付费升级）· `需付费 API`（需付费 API/订阅）
   * **语言**：`English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **更新时间**：`24 小时内` · `7 天内` · `30 天内` · `3 个月内`
-* **6 语言高精度混合搜索（中 / 英 / 日 / 韩 / 西 / 法）**：同时理解跨语种金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声。
-* **单 Skill 一键核验安装命令**：在任意 Skill 详情页或通过 API 选择目标 Agent（`codex`、`claude-code`、`antigravity`、`pi`、`openclaw`），实时校验上游来源与 40 位 GitHub Commit SHA，一键复制安全安装命令。
+* **6 语言高精度混合搜索（中 / 英 / 日 / 韩 / 西 / 法）**：同时理解跨语种金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声；Web 端提供完整中英双语界面并按浏览器语言自动适配。
+* **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
 * **主文档预览与目录结构检查**：在网页端直接预览每个 Skill 的主入口文档（`SKILL.md` 或自定义主文件）及完整目录结构，并直达上游原作者出处。
 * **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
 
@@ -139,6 +139,8 @@ npm run dev
 npm test
 npm run typecheck
 npm run lint
+npm run audit-db          # 全库 SQLite 数据一致性门禁
+npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
 ```
 
 ---

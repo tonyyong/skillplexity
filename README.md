@@ -106,7 +106,7 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
   * **Language**: `English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
 * **Cross-Lingual High-Precision Search (EN, ZH, JA, KO, ES, FR)**: Understands multilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise.
-* **One-Click Verified Install Handoffs**: Pick your agent (`codex`, `claude-code`, `antigravity`, `pi`, or `openclaw`) right on any skill detail page or via API to verify the upstream source, pin exact 40-char GitHub commits, and copy a shell-free install command.
+* **Transparent Source-Based Native Install Commands**: Every skill detail page shows instant, native upstream CLI commands per source (`npx skills add` for GitHub, `openclaw skills install` for ClawHub, `skillhub install` for SkillHub, `modelscope skills add` for ModelScope) with multi-mirror source tabs — letting you choose the publisher and CLI you trust, while `/api/objects/:objectId/install` continues to serve verified `argv` resolution for automated agents.
 * **Inspect Primary Skill Docs & Directory Structure**: Preview each skill's primary entry document (`SKILL.md` or custom entry doc) and package directory structure directly in the web UI, with direct links to upstream publishers.
 * **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
 
@@ -139,6 +139,8 @@ To run tests and code checks locally:
 npm test
 npm run typecheck
 npm run lint
+npm run audit-db          # Full-corpus SQLite integrity invariant gate
+npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
 ```
 
 ---
@@ -159,10 +161,11 @@ skillplexity/
 ├── src/
 │   ├── server/           # Hono HTTP server, Skill Lab REST API, remote MCP (/mcp), rate limits
 │   ├── core/             # SQLite DB layer, hybrid search, Gemini v3.5 client, taxonomy, version resolver
-│   ├── pipeline/         # Daily refresh orchestrator, parallel crawl runner, DB downloader, source repair, takedown CLI
+│   ├── pipeline/         # Daily refresh, parallel crawl, DB downloader, source repair, audit/canary/corpus verification, takedown CLI
 │   ├── crawlers/         # 6 active upstream source crawlers, >20MB subdir fallback & static access scanner
 │   ├── access/           # External-API & dependency scanner (skill-access@1)
 │   └── identity/         # Canonical types, fingerprinting, and semver utilities
+├── packages/cli/         # Zero-dependency `npx skillplexity` CLI (`search` & `info`)
 ├── skills/               # First-party discovery skill (find-investment-skills)
 ├── data/curation/        # 6-language ontology relevance seeds, blocklist, and discovery queries
 ├── web/                  # Vanilla SPA (Investor Skill Library, Connect & Install, Detail, Daily Refresh)

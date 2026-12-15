@@ -53,9 +53,12 @@ docker build -t skillplexity:local .
 docker run --rm -p 8080:8080 skillplexity:local
 ```
 
-Verify readiness and public file denial:
+Verify readiness and run pre-deploy integrity gates:
 
 ```bash
+npm run audit-db -- --db=data/corpus/skills-v3.db
+npm run test:corpus -- --db=data/corpus/skills-v3.db
+npm run canary-links -- --db=data/corpus/skills-v3.db
 curl -fsS http://localhost:8080/health
 ```
 
@@ -119,4 +122,5 @@ A ready-to-edit template lives at `deploy/com.skillplexity.daily-refresh.plist.e
 | `GCS_ACCESS_TOKEN` | No | *(GCE metadata)* | Optional explicit OAuth token for GCS outside Cloud Run. |
 | `ENABLE_FILE_INSPECTION` | No | `false` | Set to `true` to allow on-demand inspection of non-primary companion files via `/skills/:id/file` (primary skill document and directory inventory are always served from SQLite). |
 | `MCP_ALLOWED_ORIGINS` | No | *(unset)* | Comma-separated extra allowed `Origin` values for `/mcp` Streamable HTTP requests (defaults include `https://skillplexity.com` and `localhost`). |
+| `SKILLPLEXITY_API_BASE` | No | `https://skillplexity.com` | Optional API origin override used by the `skillplexity` CLI (`packages/cli`). |
 | `PORT` | No | `3000` (`8080` in Docker) | HTTP listen port. |

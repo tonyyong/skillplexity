@@ -41,6 +41,7 @@ const SAFE_OBJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,159}$/;
 const SAFE_VERSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,159}$/;
 const SAFE_VERSION_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const SAFE_SKILL_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_GH_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const SAFE_HANDLE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SAFE_MS_OWNER_RE = /^@?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const GH_SHA_RE = /^[0-9a-f]{40}$/i;
@@ -181,7 +182,7 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
       if (parts.length < 2) continue;
       const owner = parts[0];
       const repo = parts[1];
-      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_SKILL_TOKEN_RE.test(repo)) continue;
+      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_GH_REPO_RE.test(repo) || repo === "." || repo === "..") continue;
       let ref = null;
       let dirParts = [];
       if (parts[2] === "blob" && parts.length >= 5) {
@@ -197,7 +198,9 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
       }
       const pinned = Boolean(ref && GH_SHA_RE.test(ref));
       if (explicitVersion && !pinned) continue;
-      const cleanDir = dirParts.map((seg) => encodeURIComponent(safeDecodeSeg(seg)));
+      const cleanDir = dirParts.map((seg) =>
+        encodeURIComponent(safeDecodeSeg(seg)).replace(/[()[\]]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`),
+      );
       const treeUrl = ref
         ? `https://github.com/${owner}/${repo}/tree/${ref}${cleanDir.length ? `/${cleanDir.join("/")}` : ""}`
         : `https://github.com/${owner}/${repo}`;
@@ -209,6 +212,7 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
       options.push({
         rank: pinned ? 0 : 4,
         platform: String(item.platform || "github").toLowerCase(),
+        isGitHub: true,
         label: `GitHub @${owner}/${repo}`,
         publisher: owner,
         pinned,
@@ -301,8 +305,25 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
     }
   }
 
-  options.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
-  return options.map(({ rank: _rank, ...rest }) => rest);
+  const deduped = [];
+  const bestGhByRepo = new Map();
+  for (const opt of options) {
+    if (opt.isGitHub) {
+      const repoKey = opt.label.toLowerCase();
+      const prev = bestGhByRepo.get(repoKey);
+      if (!prev || opt.rank < prev.rank) {
+        bestGhByRepo.set(repoKey, opt);
+      }
+    } else {
+      deduped.push(opt);
+    }
+  }
+  for (const opt of bestGhByRepo.values()) {
+    deduped.push(opt);
+  }
+
+  deduped.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+  return deduped.map(({ rank: _rank, isGitHub: _isGitHub, ...rest }) => rest);
 }
 
 export function helpText(subcommand) {

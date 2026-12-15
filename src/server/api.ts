@@ -161,6 +161,7 @@ interface VersionRow {
   skill_md: string;
   entry_path: string | null;
   root_dir: string;
+  frontmatter_name?: string | null;
   file_tree_json: string;
   fingerprint_json: string;
   zip_key: string | null;
@@ -726,8 +727,9 @@ export function createV3App(opts: V3AppOptions = {}): {
     const sources = db
       .prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY downloads DESC")
       .all(obj.object_id) as unknown as SourceRow[];
+    const activeSources = installResolver.filterActiveSources(db, obj.object_id, sources);
     const platformsByVer = new Map<string, string[]>();
-    for (const s of sources) {
+    for (const s of activeSources) {
       if (!s.version_id) continue;
       const arr = platformsByVer.get(s.version_id) ?? [];
       if (!arr.includes(s.platform)) arr.push(s.platform);
@@ -757,7 +759,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         entryPath: resolvePrimaryEntryPath(v),
         hasOwnFiles: Boolean(v.skill_md) || (isPublicFileInspectionEnabled() && Boolean(v.zip_key)),
       })),
-      sources: sources.map((s) => ({
+      sources: activeSources.map((s) => ({
         versionId: s.version_id,
         platform: s.platform,
         url: s.url,
@@ -843,6 +845,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       author: obj.author || null,
       description: obj.summary,
       entryPath: resolvePrimaryEntryPath(version),
+      frontmatterName: version.frontmatter_name || null,
       hasOwnFiles: Boolean(version.skill_md) || (isPublicFileInspectionEnabled() && Boolean(version.zip_key)),
       versions: allVersions.map((v) => ({
         versionId: v.version_id,

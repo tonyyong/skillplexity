@@ -23,17 +23,10 @@
 
 ### 1. 一键安装官方发现 Skill（推荐）
 
-将 [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) 安装到你的 Agent 中。此后 Agent 可以按市场、资产类别、是否需要 API Key 精准检索投资 Skill，自动校验上游固定 Commit，并在征得你确认后安全安装：
+将 [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) 安装到你的 Agent 中。`npx skills` 会自动识别本机已安装的 Agent（支持 Codex、Claude Code、Antigravity、Cursor、Windsurf、Pi、OpenClaw 等 20+ 客户端），无需手动适配：
 
 ```bash
-# 通用安装命令（交互式选择 Agent）
 npx skills add tonyyong/skillplexity --skill find-investment-skills
-
-# 或直接指定你的 Agent：
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a codex
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a claude-code
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a antigravity
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a pi
 ```
 
 安装完成后，可以直接这样对你的 Agent 说：

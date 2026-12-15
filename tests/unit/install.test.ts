@@ -326,8 +326,10 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
       author: "alice",
     });
 
+    const seenClawUrls: string[] = [];
     const fetchProvider: ProviderProbeFetcher = (req) => {
-      if (req.url.includes("slug=filing-reader")) {
+      seenClawUrls.push(req.url);
+      if (req.url.includes("slug=filing-reader") && req.url.includes("ownerHandle=alice")) {
         return Promise.resolve({
           status: 200,
           bodyText: JSON.stringify({
@@ -366,6 +368,7 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     expect(ok.ok).toBe(true);
     if (!ok.ok) return;
     expect(ok.response.installation.status).toBe("verified");
+    expect(seenClawUrls.some((u) => u.includes("slug=filing-reader") && u.includes("ownerHandle=alice"))).toBe(true);
     expect(ok.response.installation.argv).toEqual([
       "openclaw",
       "skills",
@@ -892,11 +895,50 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
       "westock-skills",
     );
     const repaired = repairV3Sources(db, {
-      clawhubHandles: new Map([["sec", { handle: "lkcair", slug: "sec", displayName: "lkcair" }]]),
+      clawhubHandles: new Map([
+        ["sec", { handle: "lkcair", slug: "sec", displayName: "lkcair" }],
+      ]),
     });
     expect(repaired.skillhubUrlsFixed).toBe(1);
     expect(repaired.clawhubUrlsResolved).toBe(1);
     expect(repaired.authorsFixed).toBeGreaterThanOrEqual(2);
+
+    seedObject(db, { objectId: "obj:ch-ambig-a", primaryVersionId: "ver:cha1" });
+    seedVersion(db, { versionId: "ver:cha1", objectId: "obj:ch-ambig-a" });
+    seedSource(db, {
+      objectId: "obj:ch-ambig-a",
+      versionId: "ver:cha1",
+      platform: "clawhub",
+      url: "https://clawhub.ai/skills/finance",
+      author: "anton-roos",
+    });
+    db.prepare("UPDATE object_sources SET raw_id = 'https://clawhub.ai/skills/finance' WHERE object_id = 'obj:ch-ambig-a'").run();
+    seedObject(db, { objectId: "obj:ch-ambig-b", primaryVersionId: "ver:chb1" });
+    seedVersion(db, { versionId: "ver:chb1", objectId: "obj:ch-ambig-b" });
+    seedSource(db, {
+      objectId: "obj:ch-ambig-b",
+      versionId: "ver:chb1",
+      platform: "clawhub",
+      url: "https://clawhub.ai/skills/finance",
+      author: "other-user",
+    });
+    const ambigRepaired = repairV3Sources(db, {
+      clawhubHandles: new Map([
+        ["finance|obj:obj:ch-ambig-a", { handle: "anton-roos", slug: "finance", displayName: "anton-roos" }],
+      ]),
+    });
+    expect(ambigRepaired.clawhubUrlsResolved).toBe(1);
+    const fixedAmbigA = db
+      .prepare("SELECT url, raw_id FROM object_sources WHERE object_id = 'obj:ch-ambig-a'")
+      .get() as { url: string; raw_id: string };
+    expect(fixedAmbigA).toEqual({
+      url: "https://clawhub.ai/anton-roos/finance",
+      raw_id: "https://clawhub.ai/anton-roos/finance",
+    });
+    const untouchedAmbigB = db
+      .prepare("SELECT url FROM object_sources WHERE object_id = 'obj:ch-ambig-b'")
+      .get() as { url: string };
+    expect(untouchedAmbigB.url).toBe("https://clawhub.ai/skills/finance");
     const untouchedHijack = db
       .prepare("SELECT url, author FROM object_sources WHERE object_id = 'obj:ch-skills-mismatch'")
       .get() as { url: string; author: string };

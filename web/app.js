@@ -286,14 +286,19 @@ const EN_DICT = {
   backToLibrary: "‹ Back to Investor Skill Library",
   loadingSkill: "Loading skill…",
   skillNotFound: "Skill not found.",
-  installPanelTitle: "Install in Your Agent",
-  installHintPrefix: "Choose your agent above to verify the upstream source and generate a ready-to-copy install command, or see the",
-  installGuideLink: "Connect & Install guide",
-  verifyingUpstream: "Verifying upstream source for {agent}…",
-  rateLimited: "Upstream verification is temporarily rate-limited. Wait a moment and retry, or open the upstream source link below.",
-  installUnavailable: "Install resolution is currently unavailable. Inspect the upstream source links below.",
-  noHandoff: "No installation handoff returned. See the upstream source links below.",
-  verifiedUpstream: "verified upstream",
+  installPanelTitle: "Install",
+  installMultiHint: "Multiple upstream mirrors are listed for this skill — choose the publisher you trust:",
+  installNotes: {
+    githubUniversal: "Uses npx skills — automatically detects your installed AI agent (Codex, Claude Code, Antigravity, Cursor, Windsurf, Pi, OpenClaw, and 20+ more).",
+    githubUnpinned: "This GitHub source points to a mutable branch rather than a pinned commit. Review the repository before installing.",
+    skillhubNative: "Uses the official SkillHub CLI. See the SkillHub CLI guide to install the CLI and pass --dir for your agent.",
+    clawhubNative: "Uses the official OpenClaw / ClawHub CLI, or open the ClawHub page to inspect details.",
+    modelscopeNative: "Uses the official ModelScope CLI (modelscope skills add), or open the ModelScope page to inspect details.",
+  },
+  installPinnedBadge: "pinned commit",
+  installUnpinnedBadge: "branch ref",
+  installCliDocs: "CLI guide ↗",
+  installNoCli: "No native CLI command is available for this version. Inspect and install from the upstream source links below.",
   viewUpstream: "View upstream source ↗",
   openUpstream: "Open Upstream Source ↗",
   providerLabel: "provider",
@@ -390,10 +395,9 @@ const EN_DICT = {
     subtitle: "Give your AI coding or research agent direct access to verified investment skills. Install the discovery skill once, connect the zero-setup Remote MCP server, or call the REST API directly.",
     opt1Step: "Option 1 · Recommended",
     opt1Title: "Install the Discovery Skill",
-    opt1Badge: "Works across 5 agents",
-    opt1Desc: "Installs find-investment-skills into your agent harness. Your agent will search Skillplexity with exact market, asset class, and access-constraint filters, verify upstream commits, and ask your consent before installing any third-party skill.",
+    opt1Badge: "Works with 20+ agents",
+    opt1Desc: "Installs find-investment-skills into your agent harness. npx skills automatically detects your installed agent (Codex, Claude Code, Antigravity, Cursor, Windsurf, Pi, OpenClaw, and more) with no client-specific setup.",
     opt1Note: "Requires Node.js (npx). Once installed, ask your agent naturally — click any example prompt below to copy it:",
-    skillTabUniversal: "Universal",
     starterPrompts: [
       [
         "Smart Money · 13F & Form 4",
@@ -529,7 +533,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=104`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=105`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -584,24 +588,11 @@ const pricingOf = (t) => {
 const labelOf = (group, key) => L()[group]?.[key] ?? EN_DICT[group]?.[key] ?? key;
 
 const objectHref = (id) => `#/object/${encodeURIComponent(id)}`;
-const INSTALL_AGENTS = [
-  ["codex", "Codex"],
-  ["claude-code", "Claude Code"],
-  ["antigravity", "Antigravity"],
-  ["pi", "Pi"],
-  ["openclaw", "OpenClaw"],
-];
+const DISCOVERY_SKILL_CMD = "npx skills add tonyyong/skillplexity --skill find-investment-skills";
 const QUICK_COMMANDS = {
-  skill: "npx skills add tonyyong/skillplexity --skill find-investment-skills",
+  skill: DISCOVERY_SKILL_CMD,
   mcp: "claude mcp add --transport http skillplexity https://skillplexity.com/mcp",
 };
-const CONNECT_SKILL_TABS = [
-  ["universal", "Universal", "npx skills add tonyyong/skillplexity --skill find-investment-skills"],
-  ["codex", "Codex", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a codex"],
-  ["claude-code", "Claude Code", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a claude-code"],
-  ["antigravity", "Antigravity", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a antigravity"],
-  ["pi", "Pi", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a pi"],
-];
 const CONNECT_MCP_TABS = [
   [
     "claude-code",
@@ -651,7 +642,6 @@ const CONNECT_MCP_TABS = [
 let libRequest = 0;
 let objRequest = 0;
 let mdRequest = 0;
-let installRequest = 0;
 let updRequest = 0;
 let updDetailRequest = 0;
 let langSwitchSeq = 0;
@@ -1330,16 +1320,34 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
         <div class="section"><h2>${esc(d.packageFiles)}</h2><div id="tree" class="tree"></div></div>`;
 
   const objId = v?.objectId || o?.objectId;
+  const installSources = o ? [] : srcs;
+  const installObjSources = o ? versionObjSources : [];
+  const installOptions = buildSourceInstallOptions(installSources, installObjSources, v?.frontmatterName || null);
+  const firstFallbackUrl = safeUrl((o ? versionObjSources[0]?.url : first.url) || extraObjSources[0]?.url);
   const installPanelHtml = objId
     ? `<div class="install-panel" id="install-panel">
       <div class="install-panel-head">
         <span class="install-panel-title">${esc(d.installPanelTitle)}</span>
-        <div class="agent-tabs" role="group" aria-label="Select target agent">
-          ${INSTALL_AGENTS.map(([key, label]) => `<button type="button" class="agent-tab" aria-pressed="false" data-install-agent="${esc(key)}">${esc(label)}</button>`).join("")}
-        </div>
+        ${
+          installOptions.length > 1
+            ? `<div class="agent-tabs" role="tablist" aria-label="Select upstream source">
+          ${installOptions.map((opt, idx) => `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" class="agent-tab${idx === 0 ? " active" : ""}" data-install-idx="${idx}">${esc(opt.label)}</button>`).join("")}
+        </div>`
+            : ""
+        }
       </div>
-      <div class="install-body" id="install-body" aria-live="polite">
-        <div class="install-hint">${esc(d.installHintPrefix)} <a href="#/connect">${esc(d.installGuideLink)}</a>.</div>
+      ${installOptions.length > 1 ? `<div class="install-hint" style="margin-bottom:8px">${esc(d.installMultiHint || EN_DICT.installMultiHint)}</div>` : ""}
+      <div class="install-body" id="install-body">
+        ${
+          installOptions.length > 0
+            ? renderInstallOptionBody(installOptions[0], d)
+            : firstFallbackUrl
+              ? `<div class="install-link-row">
+                  <span class="install-hint">${esc(d.installNoCli || EN_DICT.installNoCli)}</span>
+                  <a class="install-link-btn" href="${esc(firstFallbackUrl)}" target="_blank" rel="noopener noreferrer">${esc(d.openUpstream)}</a>
+                </div>`
+              : `<div class="install-hint">${esc(d.installNoCli || EN_DICT.installNoCli)}</div>`
+        }
       </div>
     </div>`
     : "";
@@ -1375,22 +1383,34 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   if (verSel && objId) {
     verSel.addEventListener("change", (e) => go(`#/object/${encodeURIComponent(objId)}/${encodeURIComponent(e.target.value)}`));
   }
-  if (objId) {
-    document.querySelectorAll(".agent-tab[data-install-agent]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const agent = btn.dataset.installAgent;
-        document.querySelectorAll(".agent-tab[data-install-agent]").forEach((b) => {
-          const isActive = b.dataset.installAgent === agent;
-          b.classList.toggle("active", isActive);
-          b.setAttribute("aria-pressed", isActive ? "true" : "false");
+  if (installOptions.length > 0) {
+    const bindCopy = (opt) => {
+      $("#install-copy-btn")?.addEventListener("click", (e) => copyText(opt.command, e.currentTarget));
+    };
+    bindCopy(installOptions[0]);
+    if (installOptions.length > 1) {
+      bindTablistKeyboard($(".agent-tabs[role=\"tablist\"]"));
+      document.querySelectorAll(".agent-tab[data-install-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.installIdx);
+          const opt = installOptions[idx];
+          if (!opt) return;
+          document.querySelectorAll(".agent-tab[data-install-idx]").forEach((b) => {
+            const isActive = Number(b.dataset.installIdx) === idx;
+            b.classList.toggle("active", isActive);
+            b.setAttribute("aria-selected", isActive ? "true" : "false");
+          });
+          const bodyEl = $("#install-body");
+          if (bodyEl) {
+            bodyEl.innerHTML = renderInstallOptionBody(opt, d);
+            bindCopy(opt);
+          }
         });
-        loadInstallHandoff(objId, activeVersionId, agent);
       });
-    });
+    }
   }
 
   ++mdRequest;
-  ++installRequest;
   const treeFiles = (s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
   if (s && showPrimaryDoc) {
     renderSkillMd(s.id, entryPath);
@@ -1398,72 +1418,219 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   renderTree(s?.id || "", treeFiles, entryPath, allowFiles);
 }
 
-async function loadInstallHandoff(objectId, versionId, agent) {
-  const mine = ++installRequest;
-  const expectedHash = location.hash;
-  const d = L();
-  const body = $("#install-body");
-  if (!body) return;
-  body.innerHTML = `<div class="install-hint">${esc(d.verifyingUpstream.replace("{agent}", agent))}</div>`;
-  const params = new URLSearchParams({ agent });
-  if (versionId) params.set("versionId", versionId);
+const SAFE_SKILL_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_HANDLE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SAFE_MS_OWNER_RE = /^@?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const GH_SHA_RE = /^[0-9a-f]{40}$/i;
+const HOSTILE_URL_RE = /[\u0000-\u001f\u007f\s;&|`$<>(){}'"!\\*?[\]]|%(?:2e|2f|5c|00)/i;
+
+function safeDecodeSeg(seg) {
   try {
-    const r = await fetch(`${API}/api/objects/${encodeURIComponent(objectId)}/install?${params}`);
-    if (mine !== installRequest || location.hash !== expectedHash) return;
-    const target = $("#install-body");
-    if (!target) return;
-    if (r.status === 429) {
-      target.innerHTML = `<div class="install-hint">${esc(d.rateLimited)}</div>`;
-      return;
-    }
-    if (!r.ok) {
-      target.innerHTML = `<div class="install-hint">${esc(d.installUnavailable)}</div>`;
-      return;
-    }
-    const data = await r.json();
-    if (mine !== installRequest || location.hash !== expectedHash) return;
-    const inst = data?.installation;
-    if (!inst) {
-      target.innerHTML = `<div class="install-hint">${esc(d.noHandoff)}</div>`;
-      return;
-    }
-    const safeSrc = safeUrl(inst.sourceUrl);
-    if (inst.status === "verified" && Array.isArray(inst.argv) && inst.argv.length > 0) {
-      const cmd = formatArgv(inst.argv);
-      const metaBits = [
-        inst.provider ? `${d.providerLabel}: ${inst.provider}` : null,
-        inst.publisher ? `${d.publisherLabel}: @${inst.publisher}` : null,
-        inst.license ? `${d.licenseLabel}: ${inst.license}` : null,
-      ].filter(Boolean);
-      target.innerHTML = `<div class="code-bar">
-          <code id="install-cmd">${esc(cmd)}</code>
-          <button type="button" id="install-copy-btn" class="copy-btn">${esc(d.copy)}</button>
-        </div>
-        <div class="install-meta">
-          <span class="pill ok">${esc(d.verifiedUpstream)}</span>
-          ${metaBits.map((b) => `<span>${esc(b)}</span>`).join("")}
-          ${safeSrc ? `<a href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer">${esc(d.viewUpstream)}</a>` : ""}
-        </div>`;
-      $("#install-copy-btn")?.addEventListener("click", (e) => copyText(cmd, e.currentTarget));
-      return;
-    }
-    const reasonText =
-      d.installReasons?.[inst.reason] ||
-      EN_DICT.installReasons[inst.reason] ||
-      d.installUnavailable;
-    if (safeSrc) {
-      target.innerHTML = `<div class="install-link-row">
-        <span class="install-hint">${esc(reasonText)}</span>
-        <a class="install-link-btn" href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer">${esc(d.openUpstream)}</a>
-      </div>`;
-    } else {
-      target.innerHTML = `<div class="install-hint">${esc(reasonText)}</div>`;
-    }
+    return decodeURIComponent(seg);
   } catch {
-    if (mine !== installRequest || location.hash !== expectedHash) return;
-    const target = $("#install-body");
-    if (target) target.innerHTML = `<div class="install-hint">${esc(d.installUnavailable)}</div>`;
+    return seg;
   }
+}
+
+function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
+  const rawList = [
+    ...srcs.map((s) => ({ platform: String(s.platform || "").toLowerCase(), url: s.url, publisher: s.repo ? s.repo.split("/")[0] : null })),
+    ...extraObjSources.map((os) => ({ platform: String(os.platform || "").toLowerCase(), url: os.url, publisher: os.publisher || null })),
+  ];
+  const safeSkillName =
+    frontmatterName && SAFE_SKILL_TOKEN_RE.test(frontmatterName.trim()) ? frontmatterName.trim() : null;
+  const options = [];
+  const seenCmd = new Set();
+
+  for (const item of rawList) {
+    const rawUrl = String(item.url || "").trim();
+    if (!rawUrl || HOSTILE_URL_RE.test(rawUrl)) continue;
+    let u;
+    try {
+      u = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    if (u.protocol !== "https:" || (u.port && u.port !== "443") || u.username || u.password || u.search || u.hash) continue;
+    const host = u.hostname.toLowerCase();
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.some((p) => p === "." || p === "..")) continue;
+
+    if (host === "github.com" || host === "www.github.com") {
+      if (parts.length < 2) continue;
+      const owner = parts[0];
+      const repo = parts[1];
+      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_SKILL_TOKEN_RE.test(repo)) continue;
+      let ref = null;
+      let dirParts = [];
+      if (parts[2] === "blob" && parts.length >= 5) {
+        ref = parts[3];
+        if (!SAFE_SKILL_TOKEN_RE.test(ref)) continue;
+        dirParts = parts.slice(4, -1);
+      } else if (parts[2] === "tree" && parts.length >= 4) {
+        ref = parts[3];
+        if (!SAFE_SKILL_TOKEN_RE.test(ref)) continue;
+        dirParts = parts.slice(4);
+      } else if (parts.length > 2) {
+        continue;
+      }
+      const cleanDir = dirParts.map((seg) => encodeURIComponent(safeDecodeSeg(seg)));
+      const treeUrl = ref
+        ? `https://github.com/${owner}/${repo}/tree/${ref}${cleanDir.length ? `/${cleanDir.join("/")}` : ""}`
+        : `https://github.com/${owner}/${repo}`;
+      const pinned = Boolean(ref && GH_SHA_RE.test(ref));
+      const argv = ["npx", "skills", "add", treeUrl];
+      if (safeSkillName) argv.push("--skill", safeSkillName);
+      const command = formatArgv(argv);
+      if (seenCmd.has(command)) continue;
+      seenCmd.add(command);
+      options.push({
+        rank: pinned ? 0 : 4,
+        platform: item.platform || "github",
+        label: `GitHub · @${owner}`,
+        repoLabel: `${owner}/${repo}`,
+        publisher: owner,
+        command,
+        pinned,
+        unpinnedGithub: !pinned,
+        sourceUrl: rawUrl,
+        docsUrl: null,
+        noteKey: pinned ? "githubUniversal" : "githubUnpinned",
+      });
+      continue;
+    }
+
+    if (host === "clawhub.ai" || host === "www.clawhub.ai") {
+      let owner = null;
+      let slug = null;
+      if (parts.length === 2) {
+        [owner, slug] = parts.map(safeDecodeSeg);
+      } else if (parts.length === 3 && parts[1].toLowerCase() === "skills") {
+        owner = safeDecodeSeg(parts[0]);
+        slug = safeDecodeSeg(parts[2]);
+      }
+      if (!owner || !slug) continue;
+      const ownerLow = owner.toLowerCase();
+      if (ownerLow === "skills" || ownerLow === "unknown") continue;
+      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
+      const command = formatArgv(["openclaw", "skills", "install", `@${owner}/${slug}`]);
+      if (seenCmd.has(command)) continue;
+      seenCmd.add(command);
+      options.push({
+        rank: 1,
+        platform: "clawhub",
+        label: `ClawHub · @${owner}`,
+        repoLabel: `@${owner}/${slug}`,
+        publisher: owner,
+        command,
+        pinned: false,
+        unpinnedGithub: false,
+        sourceUrl: `https://clawhub.ai/${owner}/${slug}`,
+        docsUrl: "https://clawhub.ai",
+        noteKey: "clawhubNative",
+      });
+      continue;
+    }
+
+    if (host === "skillhub.cn" || host === "www.skillhub.cn") {
+      if (parts[0]?.toLowerCase() !== "skills") continue;
+      let ns = null;
+      let slug = null;
+      if (parts.length === 3) {
+        ns = safeDecodeSeg(parts[1]);
+        slug = safeDecodeSeg(parts[2]);
+        if (!SAFE_HANDLE_TOKEN_RE.test(ns)) continue;
+      } else if (parts.length === 2) {
+        slug = safeDecodeSeg(parts[1]);
+      } else {
+        continue;
+      }
+      if (!slug || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
+      const command = `${formatArgv(["skillhub", "install", slug])} --dir <skills-dir>`;
+      if (seenCmd.has(command)) continue;
+      seenCmd.add(command);
+      options.push({
+        rank: 2,
+        platform: "skillhub",
+        label: ns ? `SkillHub · @${ns}` : `SkillHub · ${slug}`,
+        repoLabel: ns ? `@${ns}/${slug}` : slug,
+        publisher: ns || item.publisher || null,
+        command,
+        pinned: false,
+        unpinnedGithub: false,
+        sourceUrl: ns ? `https://skillhub.cn/skills/${ns}/${slug}` : `https://skillhub.cn/skills/${slug}`,
+        docsUrl: "https://skillhub.cn/install/skillhub.md",
+        noteKey: "skillhubNative",
+      });
+      continue;
+    }
+
+    if (host === "modelscope.cn" || host === "www.modelscope.cn") {
+      if (parts.length !== 3 || parts[0].toLowerCase() !== "skills") continue;
+      const owner = safeDecodeSeg(parts[1]);
+      const slug = safeDecodeSeg(parts[2]);
+      if (!SAFE_MS_OWNER_RE.test(owner) || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
+      const command = formatArgv(["modelscope", "skills", "add", `${owner}/${slug}`]);
+      if (seenCmd.has(command)) continue;
+      seenCmd.add(command);
+      options.push({
+        rank: 3,
+        platform: "modelscope",
+        label: `ModelScope · ${owner}`,
+        repoLabel: `${owner}/${slug}`,
+        publisher: owner.replace(/^@/, ""),
+        command,
+        pinned: false,
+        unpinnedGithub: false,
+        sourceUrl: rawUrl,
+        docsUrl: "https://modelscope.cn/skills",
+        noteKey: "modelscopeNative",
+      });
+    }
+  }
+
+  const labelCounts = new Map();
+  for (const opt of options) {
+    labelCounts.set(opt.label, (labelCounts.get(opt.label) || 0) + 1);
+  }
+  for (const opt of options) {
+    if (opt.repoLabel && labelCounts.get(opt.label) > 1) {
+      const prefix =
+        opt.platform === "modelscope"
+          ? "ModelScope"
+          : opt.platform === "clawhub"
+            ? "ClawHub"
+            : opt.platform === "skillhub"
+              ? "SkillHub"
+              : "GitHub";
+      opt.label = `${prefix} · ${opt.repoLabel}`;
+    }
+  }
+  options.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+  return options;
+}
+
+function renderInstallOptionBody(opt, d) {
+  const notes = d.installNotes || EN_DICT.installNotes;
+  const noteText = notes[opt.noteKey] || EN_DICT.installNotes[opt.noteKey] || "";
+  const safeSrc = safeUrl(opt.sourceUrl);
+  const safeDocs = safeUrl(opt.docsUrl);
+  const pillHtml = opt.pinned
+    ? `<span class="pill ok">${esc(d.installPinnedBadge || "pinned commit")}</span>`
+    : opt.unpinnedGithub
+      ? `<span class="pill warn">${esc(d.installUnpinnedBadge || "branch ref")}</span>`
+      : `<span class="badge-src ${srcClass(opt.platform)}">${esc(opt.platform)}</span>`;
+  return `<div class="code-bar">
+      <code id="install-cmd">${esc(opt.command)}</code>
+      <button type="button" id="install-copy-btn" class="copy-btn">${esc(d.copy)}</button>
+    </div>
+    <div class="install-meta">
+      ${pillHtml}
+      ${opt.publisher ? `<span>${esc(d.publisherLabel)}: @${esc(opt.publisher)}</span>` : ""}
+      ${safeSrc ? `<a href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer">${esc(d.viewUpstream)}</a>` : ""}
+      ${safeDocs ? `<a href="${esc(safeDocs)}" target="_blank" rel="noopener noreferrer">${esc(d.installCliDocs || "CLI guide ↗")}</a>` : ""}
+    </div>
+    ${noteText ? `<div class="connect-note">${esc(noteText)}</div>` : ""}`;
 }
 
 async function renderSkillMd(id, filePath) {
@@ -1682,7 +1849,6 @@ function renderConnect() {
   syncNav("connect");
   const d = L();
   const c = d.connect || EN_DICT.connect;
-  let activeSkillTab = CONNECT_SKILL_TABS[0][0];
   let activeMcpTab = CONNECT_MCP_TABS[0][0];
   const prompts = c.starterPrompts || EN_DICT.connect.starterPrompts;
   const trustCards = c.trustCards || EN_DICT.connect.trustCards;
@@ -1690,7 +1856,6 @@ function renderConnect() {
     'curl -fsSG https://skillplexity.com/api/objects/search \\\n  --data-urlencode "q=hedge fund 13F institutional holdings" \\\n  --data "market=US&accessPricing=free&limit=5"';
   const restInstallCmd =
     'curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"';
-  const skillTabLabel = (id, label) => (id === "universal" ? c.skillTabUniversal || label : label);
   const mcpNoteFor = (id) => c.mcpNotes?.[id] || EN_DICT.connect.mcpNotes[id] || "";
 
   app.innerHTML = `<div class="wrap connect-wrap">
@@ -1709,11 +1874,8 @@ function renderConnect() {
         <span class="pill ok">${esc(c.opt1Badge)}</span>
       </div>
       <p class="connect-card-desc">${esc(c.opt1Desc)}</p>
-      <div class="tab-row" role="tablist" aria-label="Skill CLI target agent">
-        ${CONNECT_SKILL_TABS.map(([id, label], idx) => `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" class="tab-btn${idx === 0 ? " active" : ""}" data-skill-tab="${esc(id)}">${esc(skillTabLabel(id, label))}</button>`).join("")}
-      </div>
       <div class="code-bar">
-        <code id="connect-skill-cmd">${esc(CONNECT_SKILL_TABS[0][2])}</code>
+        <code id="connect-skill-cmd">${esc(DISCOVERY_SKILL_CMD)}</code>
         <button type="button" id="connect-skill-copy" class="copy-btn">${esc(d.copy)}</button>
       </div>
       <div class="connect-note">${esc(c.opt1Note)}</div>
@@ -1797,24 +1959,8 @@ function renderConnect() {
   </div>`;
 
   document.querySelectorAll('.tab-row[role="tablist"]').forEach((tl) => bindTablistKeyboard(tl));
-  document.querySelectorAll("[data-skill-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.skillTab;
-      const entry = CONNECT_SKILL_TABS.find((t) => t[0] === id);
-      if (!entry) return;
-      activeSkillTab = id;
-      document.querySelectorAll("[data-skill-tab]").forEach((b) => {
-        const isActive = b.dataset.skillTab === id;
-        b.classList.toggle("active", isActive);
-        b.setAttribute("aria-selected", isActive ? "true" : "false");
-      });
-      const el = $("#connect-skill-cmd");
-      if (el) el.textContent = entry[2];
-    });
-  });
   $("#connect-skill-copy")?.addEventListener("click", (e) => {
-    const entry = CONNECT_SKILL_TABS.find((t) => t[0] === activeSkillTab) || CONNECT_SKILL_TABS[0];
-    copyText(entry[2], e.currentTarget);
+    copyText(DISCOVERY_SKILL_CMD, e.currentTarget);
   });
 
   document.querySelectorAll("[data-prompt-idx]").forEach((btn) => {

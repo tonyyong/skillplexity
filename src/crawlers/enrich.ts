@@ -44,11 +44,11 @@ export function fetchSkillHubEvaluation(slug: string): Promise<unknown> {
   );
 }
 
-export function fetchClawHubDetail(slug: string): Promise<unknown> {
-  return getJSON(
-    `https://clawhub.ai/api/skill?slug=${encodeURIComponent(slug)}`,
-    CLAW_HEADERS,
-  );
+export function fetchClawHubDetail(slug: string, ownerHandle?: string | null): Promise<unknown> {
+  const qs = ownerHandle?.trim()
+    ? `slug=${encodeURIComponent(slug)}&ownerHandle=${encodeURIComponent(ownerHandle.trim())}`
+    : `slug=${encodeURIComponent(slug)}`;
+  return getJSON(`https://clawhub.ai/api/skill?${qs}`, CLAW_HEADERS);
 }
 
 function shDetailUsable(

@@ -142,7 +142,7 @@ Structured JSON `{"error":{"code":"...","message":"..."}}`:
 * `503` `service_unavailable` — local service outage.
 
 ### `GET /objects/:objectId/wiki?versionId=...`
-Returns structured taxonomy projection (`contentType`, `accessPricing`, `authTier`, `markets`, `assetClasses`, `families`, `envVars`) and version list for a specific object/version.
+Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`contentType`, `accessPricing`, `authTier`, `markets`, `assetClasses`, `families`, `envVars`), and version list for a specific object/version.
 
 ### `GET /objects/resolve?skillId=...`
 Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.

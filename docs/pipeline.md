@@ -55,7 +55,7 @@ For every new or modified skill version:
 
 ### Step 5 — Safe Storage Commit & Structured Reporting
 
-1. **Optional Self-Hosted Object Storage Sync**: If a self-hosting operator explicitly sets `SKILL_PACKAGES_BUCKET` with valid GCS credentials, staging artifacts are synced before committing SQLite rows. By default (`SKILL_PACKAGES_BUCKET` unset), the pipeline operates purely against local SQLite.
+1. **Optional Self-Hosted Object Storage Sync**: If a self-hosting operator explicitly sets `SKILL_PACKAGES_BUCKET` with valid GCS credentials, staging artifacts are batch-uploaded per checkpoint chunk (up to 100 files and bounded by command-line length per `gcloud storage cp` invocation) before committing SQLite rows. If a chunk upload fails, the SQLite batch transaction is not committed so the next run cleanly retries; any earlier uploaded chunks remain idempotently overwritten on retry. By default (`SKILL_PACKAGES_BUCKET` unset), the pipeline operates purely against local SQLite.
 2. **True SQLite UPSERT (Incremental Batched Checkpoints)**: Processes candidates in incremental batches (`REFRESH_BATCH_SIZE=150`, `REFRESH_DECIDE_CONCURRENCY=8`), isolating individual Gemini `prohibited_content` safety blocks into `excluded_fingerprints` without aborting the run and committing `objects`, `object_versions`, `object_facets`, `object_sources`, `legacy_id_map`, `objects_fts`, and `excluded_fingerprints` per batch via `BEGIN IMMEDIATE` + `ON CONFLICT DO UPDATE` so interrupted runs resume cleanly with zero wasted Gemini calls.
 3. **Structured Update Report**: Writes a timestamped JSON report (`YYYY-MM-DDTHH-mm-ss-SSSZ`) to `update_reports` (surfaced at `#/updates` and `GET /update-reports`).
 

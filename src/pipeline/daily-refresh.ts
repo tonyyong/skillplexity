@@ -80,6 +80,74 @@ function runStep(label: string, cmd: string, args: string[], cwd = MODULE_ROOT):
   execFileSync(cmd, args, { cwd, stdio: "inherit", env: process.env });
 }
 
+export const GCS_UPLOAD_CHUNK_SIZE = 100;
+export const GCS_UPLOAD_MAX_ARG_CHARS = 6000;
+
+export function uploadBatchZipsToGcs(
+  bucket: string,
+  localZips: string[],
+  uploadedZipSet: Set<string>,
+  execUpload: (args: string[]) => void = (args) => {
+    execFileSync("gcloud", args, { cwd: MODULE_ROOT, stdio: "inherit", env: process.env });
+  },
+  chunkSize = GCS_UPLOAD_CHUNK_SIZE,
+  maxArgChars = GCS_UPLOAD_MAX_ARG_CHARS,
+): string[] {
+  const trimmedBucket = bucket.trim();
+  if (!trimmedBucket) return [];
+
+  const pending: { zipBase: string; localZip: string }[] = [];
+  const seenInBatch = new Set<string>();
+  for (const localZip of localZips) {
+    const resolvedZip = path.resolve(localZip);
+    const zipBase = path.basename(resolvedZip);
+    if (!zipBase || uploadedZipSet.has(zipBase) || seenInBatch.has(zipBase)) continue;
+    seenInBatch.add(zipBase);
+    pending.push({ zipBase, localZip: resolvedZip });
+  }
+  if (pending.length === 0) return [];
+
+  const effectiveChunkSize =
+    Number.isFinite(chunkSize) && chunkSize >= 1 ? Math.floor(chunkSize) : GCS_UPLOAD_CHUNK_SIZE;
+  const effectiveMaxArgChars =
+    Number.isFinite(maxArgChars) && maxArgChars >= 256 ? Math.floor(maxArgChars) : GCS_UPLOAD_MAX_ARG_CHARS;
+
+  const chunks: { zipBase: string; localZip: string }[][] = [];
+  let currentChunk: { zipBase: string; localZip: string }[] = [];
+  let currentChars = 0;
+  for (const item of pending) {
+    const itemChars = item.localZip.length + 1;
+    if (
+      currentChunk.length > 0 &&
+      (currentChunk.length >= effectiveChunkSize || currentChars + itemChars > effectiveMaxArgChars)
+    ) {
+      chunks.push(currentChunk);
+      currentChunk = [];
+      currentChars = 0;
+    }
+    currentChunk.push(item);
+    currentChars += itemChars;
+  }
+  if (currentChunk.length > 0) chunks.push(currentChunk);
+
+  const newlyUploaded: string[] = [];
+  for (const chunk of chunks) {
+    const destination =
+      chunk.length === 1
+        ? `gs://${trimmedBucket}/packages/${chunk[0].zipBase}`
+        : `gs://${trimmedBucket}/packages/`;
+    console.log(
+      `\n[daily-v3] gcs-upload (${chunk.length} ${chunk.length === 1 ? "file" : "files"} -> ${destination})`,
+    );
+    execUpload(["storage", "cp", ...chunk.map((z) => z.localZip), destination]);
+    for (const z of chunk) {
+      uploadedZipSet.add(z.zipBase);
+      newlyUploaded.push(z.zipBase);
+    }
+  }
+  return newlyUploaded;
+}
+
 interface VersionPayload {
   versionId: string;
   skill: CanonicalSkill;
@@ -933,6 +1001,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     }
 
     if (bucket) {
+      const batchLocalZips: string[] = [];
       for (const { entry } of committedAdmitted) {
         for (const v of entry.c.versions) {
           if (!v.ext.zipPath) continue;
@@ -940,16 +1009,12 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           if (uploadedZipSet.has(zipBase)) continue;
           const localZip = path.join(PACKAGES_DIR, zipBase);
           if (fs.existsSync(localZip)) {
-            runStep(
-              `gcs-upload (${zipBase})`,
-              "gcloud",
-              ["storage", "cp", localZip, `gs://${bucket}/packages/${zipBase}`],
-            );
-            uploadedZipSet.add(zipBase);
-            uploadedZips.push(zipBase);
+            batchLocalZips.push(localZip);
           }
         }
       }
+      const batchUploaded = uploadBatchZipsToGcs(bucket, batchLocalZips, uploadedZipSet);
+      uploadedZips.push(...batchUploaded);
     }
 
     let batchActuallyAdmitted = 0;

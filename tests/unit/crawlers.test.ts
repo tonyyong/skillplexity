@@ -86,6 +86,26 @@ describe("corpus-mined relevance filter and discovery query catalog", () => {
     expect(isInvestmentRelevant("OWASP static security analysis scanner")).toBe(false);
     expect(isInvestmentRelevant("Copyright \u682a\u5f0f\u4f1a\u793e Sample Corp")).toBe(false);
     expect(isInvestmentRelevant("\uc8fc\uc2dd\ud68c\uc0ac \ud604\uc2e4\uc801 \uc131\uacf5\uc2dc \uc54c\ub9bc")).toBe(false);
+    expect(isInvestmentRelevant("Options trading implied volatility calculator")).toBe(true);
+    expect(isInvestmentRelevant("Option Greeks calculator")).toBe(true);
+    expect(isInvestmentRelevant("Quantitative trading backtest strategy")).toBe(true);
+    expect(isInvestmentRelevant("DeFiLlama TVL and crypto staking yield")).toBe(true);
+    expect(isInvestmentRelevant("OpenBB SEC 13F institutional holdings")).toBe(true);
+    expect(isInvestmentRelevant("Personal portfolio tracker for ETF allocations")).toBe(true);
+    expect(isInvestmentRelevant("Design portfolio allocations for retirement")).toBe(true);
+    expect(isInvestmentRelevant("Shopify stock earnings analyzer")).toBe(true);
+    expect(isInvestmentRelevant("\u65e5\u672c\u682a \u6c7a\u7b97\u77ed\u4fe1 \u5206\u6790")).toBe(true);
+    expect(isInvestmentRelevant("Journal of Finance manuscript literature positioning")).toBe(false);
+    expect(isInvestmentRelevant("IEEE transaction manuscript submission assistant")).toBe(false);
+    expect(isInvestmentRelevant("GGUF model quantization for inference")).toBe(false);
+    expect(isInvestmentRelevant("\u6a21\u578b\u91cf\u5316 INT4 \u63a8\u7406\u4f18\u5316")).toBe(false);
+    expect(isInvestmentRelevant("Developer portfolio website generator")).toBe(false);
+    expect(isInvestmentRelevant("Vue 3 Options API component helper")).toBe(false);
+    expect(isInvestmentRelevant("Functional Options Pattern in Go")).toBe(false);
+    expect(isInvestmentRelevant("13F airplane seat map")).toBe(false);
+    expect(isInvestmentRelevant("8-K video encoder")).toBe(false);
+    expect(isInvestmentRelevant("Whale tracking for marine conservation")).toBe(false);
+    expect(isInvestmentRelevant("\u6c7a\u7b97\u6574\u7406\u4ed5\u8a33 \u5e74\u672b\u7a0e\u52d9")).toBe(false);
   });
 
   it("retires dead crawl-skillsmp from default DAG and registers Phase 2 crawlers", () => {

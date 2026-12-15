@@ -1,0 +1,241 @@
+import { describe, expect, it } from "vitest";
+import { canonicalSourceKey } from "../../src/core/version-resolver.js";
+import { resolveDownloadUrl } from "../../src/crawlers/backfill.js";
+import { DAG } from "../../src/crawlers/pipeline.js";
+import { isInvestmentRelevant, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
+import {
+  buildSkillhubKeywordUrl,
+  buildSkillhubListUrl,
+  resolveSkillhubCategories,
+} from "../../src/crawlers/jobs/crawl-skillhub.js";
+import {
+  buildClawhubCursorUrl,
+  buildClawhubSearchUrl,
+  resolveClawhubPublishedAt,
+} from "../../src/crawlers/jobs/crawl-clawhub.js";
+import {
+  buildGithubCodeSearchUrl,
+  buildGithubRepoSearchUrl,
+  extractSkillMdPathsFromTree,
+  toRawUrl,
+} from "../../src/crawlers/jobs/crawl-investment.js";
+import {
+  extractModelscopeBlobPaths,
+  modelscopeSkillUrl,
+  resolveModelscopePublishedIso,
+} from "../../src/crawlers/jobs/crawl-modelscope.js";
+import {
+  buildAgentSkillCategoryUrl,
+  buildAgentSkillSearchUrl,
+  parseValidIso,
+  resolveAgentSkillGithubUrls,
+} from "../../src/crawlers/jobs/crawl-agentskill.js";
+import {
+  buildSlugMatcher,
+  candidateGithubPathsForSlug,
+  matchesSkillsshSlug,
+  parseSitemapLocs,
+  parseSkillsshUrl,
+} from "../../src/crawlers/jobs/crawl-skillssh.js";
+
+describe("corpus-mined relevance filter and discovery query catalog", () => {
+  it("loads bilingual discovery queries for all active Phase 1 and Phase 2 sources", () => {
+    const q = loadDiscoveryQueries();
+    expect(q.skillhubCategories).toContain("professional");
+    expect(q.skillhubCategories).toContain("data-analysis");
+    expect(q.skillhubCategories).toContain("pay-skill");
+    expect(q.skillhubKeywords.length).toBeGreaterThanOrEqual(20);
+    expect(q.clawhubTerms.length).toBeGreaterThanOrEqual(40);
+    expect(q.githubCodeQueries.length).toBeGreaterThanOrEqual(30);
+    expect(q.githubTopicQueries.length).toBeGreaterThanOrEqual(4);
+    expect(q.modelscopeQueries.length).toBeGreaterThanOrEqual(20);
+    expect(q.skillsshSlugTerms.length).toBeGreaterThanOrEqual(40);
+    expect(q.agentskillQueries.length).toBeGreaterThanOrEqual(15);
+  });
+
+  it("matches high-precision ontology and 6-language investment terms while blocking noise", () => {
+    expect(isInvestmentRelevant("SEC EDGAR 10-K filing analyzer")).toBe(true);
+    expect(isInvestmentRelevant("Uniswap DeFi liquidity pool arbitrage")).toBe(true);
+    expect(isInvestmentRelevant("RSI-14 momentum indicator")).toBe(true);
+    expect(isInvestmentRelevant("ROIC and EBITDA margin of safety calculator")).toBe(true);
+    expect(isInvestmentRelevant("\u9f99\u864e\u699c\u6bcf\u65e5\u65e5\u62a5")).toBe(true);
+    expect(isInvestmentRelevant("\u534e\u5c14\u8857\u89c1\u95fb\u8d22\u7ecf\u5feb\u8baf")).toBe(true);
+    expect(isInvestmentRelevant("\u65e5\u672c\u682a \u6c7a\u7b97 \u8ca1\u52d9\u5206\u6790")).toBe(true);
+    expect(isInvestmentRelevant("\ucf54\uc2a4\ud53c \ud000\ud2b8 \uc885\ubaa9 \uc7ac\ubb34\uc81c\ud45c")).toBe(true);
+    expect(isInvestmentRelevant("an\u00e1lisis fundamental para bolsa de valores")).toBe(true);
+    expect(isInvestmentRelevant("analyse financi\u00e8re d'un portefeuille boursier")).toBe(true);
+    expect(isInvestmentRelevant("Astrbot Trader newsletter digest on Substack")).toBe(true);
+    expect(isInvestmentRelevant("fix windows time sync helper")).toBe(false);
+    expect(isInvestmentRelevant("landing page generator")).toBe(false);
+    expect(isInvestmentRelevant("version: 1.0.0\nname: markdown-helper")).toBe(false);
+    expect(isInvestmentRelevant("define interface and recursive parser")).toBe(false);
+    expect(isInvestmentRelevant("codex cli index.ts wildcard podcast heroes")).toBe(false);
+    expect(isInvestmentRelevant("## Tips and tricks for PEG parser eps vector")).toBe(false);
+    expect(isInvestmentRelevant("OWASP static security analysis scanner")).toBe(false);
+    expect(isInvestmentRelevant("Copyright \u682a\u5f0f\u4f1a\u793e Sample Corp")).toBe(false);
+    expect(isInvestmentRelevant("\uc8fc\uc2dd\ud68c\uc0ac \ud604\uc2e4\uc801 \uc131\uacf5\uc2dc \uc54c\ub9bc")).toBe(false);
+  });
+
+  it("retires dead crawl-skillsmp from default DAG and registers Phase 2 crawlers", () => {
+    expect(DAG).not.toContain("crawl-skillsmp");
+    expect(DAG).toContain("crawl-skillhub");
+    expect(DAG).toContain("crawl-clawhub");
+    expect(DAG).toContain("crawl-investment");
+    expect(DAG).toContain("crawl-modelscope");
+    expect(DAG).toContain("crawl-skillssh");
+    expect(DAG).toContain("crawl-agentskill");
+  });
+});
+
+describe("Phase 1 crawler helpers (SkillHub, ClawHub, GitHub)", () => {
+  it("builds SkillHub multi-category and full-site keyword URLs", () => {
+    expect(resolveSkillhubCategories("professional, data-analysis")).toEqual(["professional", "data-analysis"]);
+    expect(buildSkillhubListUrl("data-analysis", 2, 100)).toBe(
+      "https://api.skillhub.cn/api/skills?page=2&pageSize=100&category=data-analysis&sortBy=score&order=desc",
+    );
+    expect(buildSkillhubKeywordUrl("akshare", 1, 100)).toBe(
+      "https://api.skillhub.cn/api/skills?page=1&pageSize=100&keyword=akshare&sortBy=score&order=desc",
+    );
+  });
+
+  it("builds ClawHub cursor and v1 search URLs and prefers release timestamps", () => {
+    expect(buildClawhubCursorUrl("finance", 100)).toBe(
+      "https://clawhub.ai/api/v1/skills?limit=100&category=finance&sort=downloads",
+    );
+    expect(buildClawhubCursorUrl("finance", 100, "abc=1")).toBe(
+      "https://clawhub.ai/api/v1/skills?limit=100&category=finance&sort=downloads&cursor=abc%3D1",
+    );
+    expect(buildClawhubSearchUrl("stock analysis", 30)).toBe(
+      "https://clawhub.ai/api/v1/search?q=stock%20analysis&limit=30&nonSuspiciousOnly=true",
+    );
+    expect(resolveClawhubPublishedAt(1700000000000, 1799999999999, 1788888888888)).toBe(1700000000000);
+    expect(resolveClawhubPublishedAt(null, 1799999999999, 1788888888888)).toBe(1799999999999);
+    expect(resolveClawhubPublishedAt(null, null, null)).toBeNull();
+  });
+
+  it("builds paginated GitHub code/topic URLs and extracts SKILL.md paths from git trees", () => {
+    expect(buildGithubCodeSearchUrl("filename:SKILL.md quant", 100, 2)).toContain("per_page=100&page=2");
+    expect(buildGithubRepoSearchUrl("topic:agent-skills finance", 40, 1)).toContain("sort=stars&order=desc&per_page=40");
+    expect(toRawUrl("https://github.com/acme/fin/blob/main/skills/dcf/SKILL.md")).toBe(
+      "https://raw.githubusercontent.com/acme/fin/main/skills/dcf/SKILL.md",
+    );
+    const paths = extractSkillMdPathsFromTree([
+      { path: "README.md", type: "blob" },
+      { path: "skills/dcf", type: "tree" },
+      { path: "skills/dcf/SKILL.md", type: "blob" },
+      { path: "SKILL.md", type: "blob" },
+    ]);
+    expect(paths).toEqual(["skills/dcf/SKILL.md", "SKILL.md"]);
+  });
+});
+
+describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
+  it("normalizes ModelScope URLs, timestamps, and kept blob paths", () => {
+    expect(modelscopeSkillUrl("hallo128", "stock-technical-indicator")).toBe(
+      "https://modelscope.cn/skills/hallo128/stock-technical-indicator",
+    );
+    expect(canonicalSourceKey("modelscope", "https://modelscope.cn/skills/Hallo128/Stock-Tech/")).toBe(
+      "modelscope:hallo128/stock-tech",
+    );
+    expect(resolveModelscopePublishedIso(0, 1785773195)).toBe(new Date(1785773195 * 1000).toISOString());
+    expect(resolveModelscopePublishedIso(1790000000, 1785773195)).toBe(new Date(1790000000 * 1000).toISOString());
+    expect(resolveModelscopePublishedIso(0, 0)).toBeNull();
+
+    const kept = extractModelscopeBlobPaths([
+      { Path: "SKILL.md", Type: "blob", Size: 2048 },
+      { Path: "scripts/fetch.py", Type: "blob", Size: 1024 },
+      { Path: "scripts", Type: "tree", Size: 0 },
+      { Path: ".DS_Store", Type: "blob", Size: 512 },
+      { Path: "node_modules/pkg/index.js", Type: "blob", Size: 512 },
+    ]);
+    expect(kept).toEqual(["SKILL.md", "scripts/fetch.py"]);
+  });
+
+  it("parses skills.sh sitemaps, filters investment slugs, and resolves GitHub download URLs", () => {
+    const locs = parseSitemapLocs(
+      "<urlset><url><loc>https://www.skills.sh/okx/onchainos-skills/okx-dex-market</loc></url><url><loc>https://www.skills.sh/acme/ui/button-helper</loc></url></urlset>",
+    );
+    expect(locs).toHaveLength(2);
+
+    const parsed = parseSkillsshUrl(locs[0]);
+    const nonInv = parseSkillsshUrl(locs[1]);
+    expect(parsed).toEqual({
+      listingUrl: "https://www.skills.sh/okx/onchainos-skills/okx-dex-market",
+      owner: "okx",
+      repo: "onchainos-skills",
+      slug: "okx-dex-market",
+    });
+    expect(nonInv).not.toBeNull();
+
+    const matcher = buildSlugMatcher(["okx", "dex", "stock"]);
+    expect(parsed ? matchesSkillsshSlug(parsed, matcher) : false).toBe(true);
+    expect(nonInv ? matchesSkillsshSlug(nonInv, matcher) : true).toBe(false);
+
+    expect(candidateGithubPathsForSlug("okx-dex-market")[0]).toBe("skills/okx-dex-market/SKILL.md");
+    expect(candidateGithubPathsForSlug("okx-dex-market")).not.toContain("SKILL.md");
+    expect(parseSkillsshUrl("https://evilskills.sh/okx/onchainos-skills/okx-dex-market")).toBeNull();
+    expect(canonicalSourceKey("skillssh", "https://www.skills.sh/OKX/OnchainOS-Skills/OKX-DEX-Market")).toBe(
+      "skillssh:okx/onchainos-skills/okx-dex-market",
+    );
+
+    const dl = resolveDownloadUrl({
+      platform: "skillssh",
+      repo: "okx/onchainos-skills",
+      path: "skills/okx-dex-market/SKILL.md",
+      url: "https://github.com/okx/onchainos-skills/blob/HEAD/skills/okx-dex-market/SKILL.md",
+      crawledAt: new Date(),
+    });
+    expect(dl?.url).toBe("https://codeload.github.com/okx/onchainos-skills/zip/HEAD");
+    expect(dl?.rootDir).toBe("skills/okx-dex-market");
+  });
+
+  it("builds agentskill.sh queries, resolves GitHub URLs, and maps backfill download URLs", () => {
+    expect(buildAgentSkillCategoryUrl("finance-accounting", 2, 50)).toBe(
+      "https://agentskill.sh/api/skills?category=finance-accounting&limit=50&page=2",
+    );
+    expect(buildAgentSkillSearchUrl("stock analysis", 1, 50)).toBe(
+      "https://agentskill.sh/api/skills?q=stock%20analysis&limit=50&page=1",
+    );
+
+    const gh = resolveAgentSkillGithubUrls({
+      slug: "affaan-m/ito-basket-compare",
+      githubOwner: "affaan-m",
+      githubRepo: "ECC",
+      githubBranch: "main",
+      githubPath: "skills/ito-basket-compare/SKILL.md",
+    });
+    expect(gh).toEqual({
+      repo: "affaan-m/ECC",
+      filePath: "skills/ito-basket-compare/SKILL.md",
+      branch: "main",
+      blobUrl: "https://github.com/affaan-m/ECC/blob/main/skills/ito-basket-compare/SKILL.md",
+      rawUrl: "https://raw.githubusercontent.com/affaan-m/ECC/main/skills/ito-basket-compare/SKILL.md",
+      listingUrl: "https://agentskill.sh/affaan-m/ito-basket-compare",
+    });
+
+    expect(canonicalSourceKey("agentskill", "https://agentskill.sh/Affaan-M/Ito-Basket-Compare")).toBe(
+      "agentskill:affaan-m/ito-basket-compare",
+    );
+
+    const dl = resolveDownloadUrl({
+      platform: "agentskill",
+      repo: "affaan-m/ECC",
+      path: "skills/ito-basket-compare/SKILL.md",
+      url: "https://github.com/affaan-m/ECC/blob/main/skills/ito-basket-compare/SKILL.md",
+      crawledAt: new Date(),
+    });
+    expect(dl?.url).toBe("https://codeload.github.com/affaan-m/ECC/zip/main");
+    expect(dl?.rootDir).toBe("skills/ito-basket-compare");
+
+    const encodedDl = resolveDownloadUrl({
+      platform: "github",
+      repo: "acme/cjk-skills",
+      path: "skills/\u80a1\u7968/SKILL.md",
+      url: "https://github.com/acme/cjk-skills/blob/main/skills/%E8%82%A1%E7%A5%A8/SKILL.md",
+      crawledAt: new Date(),
+    });
+    expect(encodedDl?.rootDir).toBe("skills/\u80a1\u7968");
+    expect(parseValidIso("not-a-date")).toBeNull();
+    expect(parseValidIso("2026-06-24T13:04:01.637Z")).toBe("2026-06-24T13:04:01.637Z");
+  });
+});

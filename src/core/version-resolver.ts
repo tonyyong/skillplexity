@@ -141,6 +141,18 @@ export function canonicalSourceKey(platform: string, rawUrl: string): string {
       return `skillhub:${parts[parts.length - 1].toLowerCase()}`;
     }
 
+    if (host.endsWith("modelscope.cn") && parts.length >= 3 && parts[0].toLowerCase() === "skills") {
+      return `modelscope:${parts[1].toLowerCase()}/${parts[2].toLowerCase()}`;
+    }
+
+    if (host === "skills.sh" && parts.length >= 3) {
+      return `skillssh:${parts[0].toLowerCase()}/${parts[1].toLowerCase()}/${parts[2].toLowerCase()}`;
+    }
+
+    if (host === "agentskill.sh" && parts.length >= 2) {
+      return `agentskill:${parts.join("/").toLowerCase()}`;
+    }
+
     return `${plat}:${host}/${parts.join("/").toLowerCase()}`;
   } catch {
     return `${plat}:${rawUrl.trim().toLowerCase()}`;

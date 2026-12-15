@@ -22,15 +22,72 @@ export const BLOCKLIST: string[] = loadTerms("relevance-blocklist.json");
 
 export const PROTECTED: string[] = loadTerms("relevance-protected.json");
 
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function compileSeedMatcher(term: string): (text: string) => boolean {
+  if (/^[\p{Script=Latin}\d\s\-_./'&]+$/u.test(term)) {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(term)}(?![\\p{L}\\p{N}])`, "iu");
+    return (text: string) => re.test(text);
+  }
+  return (text: string) => text.includes(term);
+}
+
+const SEED_MATCHERS: readonly ((text: string) => boolean)[] = INVESTMENT_SEEDS.map(compileSeedMatcher);
+
 export function isBlocklisted(text: string): boolean {
   const t = (text || "").toLowerCase();
   return t !== "" && BLOCKLIST.some((b) => t.includes(b));
 }
 
+export interface DiscoveryQueries {
+  skillhubCategories: string[];
+  skillhubKeywords: string[];
+  clawhubTerms: string[];
+  githubCodeQueries: string[];
+  githubTopicQueries: string[];
+  modelscopeQueries: string[];
+  skillsshSlugTerms: string[];
+  agentskillQueries: string[];
+}
+
+export function loadDiscoveryQueries(dir = CURATION_DIR): DiscoveryQueries {
+  const p = path.join(dir, "discovery-queries.json");
+  const empty: DiscoveryQueries = {
+    skillhubCategories: ["professional"],
+    skillhubKeywords: [],
+    clawhubTerms: [],
+    githubCodeQueries: [],
+    githubTopicQueries: [],
+    modelscopeQueries: [],
+    skillsshSlugTerms: [],
+    agentskillQueries: [],
+  };
+  if (!fs.existsSync(p)) return empty;
+  try {
+    const j = JSON.parse(fs.readFileSync(p, "utf-8")) as Partial<DiscoveryQueries>;
+    const list = (arr: unknown): string[] =>
+      Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+    return {
+      skillhubCategories: list(j.skillhubCategories).length ? list(j.skillhubCategories) : empty.skillhubCategories,
+      skillhubKeywords: list(j.skillhubKeywords),
+      clawhubTerms: list(j.clawhubTerms),
+      githubCodeQueries: list(j.githubCodeQueries),
+      githubTopicQueries: list(j.githubTopicQueries),
+      modelscopeQueries: list(j.modelscopeQueries),
+      skillsshSlugTerms: list(j.skillsshSlugTerms),
+      agentskillQueries: list(j.agentskillQueries),
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export function isInvestmentRelevant(text: string): boolean {
-  const t = (text || "").toLowerCase();
+  const t = (text || "").normalize("NFC").toLowerCase();
   if (!t) return false;
   if (PROTECTED.some((p) => p !== "" && t.includes(p))) return true;
   if (BLOCKLIST.some((b) => t.includes(b))) return false;
-  return INVESTMENT_SEEDS.some((s) => t.includes(s));
+  return SEED_MATCHERS.some((match) => match(t));
 }

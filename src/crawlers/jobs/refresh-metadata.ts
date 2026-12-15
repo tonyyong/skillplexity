@@ -101,13 +101,14 @@ async function refreshClawhub(src: ProvenanceSource): Promise<boolean> {
   const st = d.skill.stats || {}; const lv = d.latestVersion || {};
   const prev = (src.githubMeta || {}) as GitHubMeta;
   const toIso = (n?: number) => (n ? new Date(n).toISOString() : prev.pushedAt ?? null);
+  const releaseIso = lv.createdAt ? new Date(lv.createdAt).toISOString() : toIso(d.skill.updatedAt);
   src.githubMeta = {
     ...prev,
     stars: st.stars ?? prev.stars ?? 0, openIssues: st.comments ?? prev.openIssues ?? 0,
     downloads: st.downloads ?? prev.downloads ?? null, installs: st.installsAllTime ?? st.installsCurrent ?? prev.installs ?? null,
-    pushedAt: toIso(d.skill.updatedAt), updatedAt: toIso(d.skill.updatedAt),
+    pushedAt: releaseIso, updatedAt: releaseIso,
     releaseCount: st.versions ?? prev.releaseCount ?? 0,
-    latestReleaseTag: lv.version ?? prev.latestReleaseTag ?? null, latestReleaseAt: lv.createdAt ? new Date(lv.createdAt).toISOString() : prev.latestReleaseAt ?? null,
+    latestReleaseTag: lv.version ?? prev.latestReleaseTag ?? null, latestReleaseAt: releaseIso,
     fetchedAt: new Date().toISOString(),
   } as GitHubMeta;
   return true;
@@ -119,21 +120,30 @@ function refreshSkillhub(): Promise<boolean> {
 
 async function main() {
   const skills = loadCorpus();
-  const counts = { github: 0, clawhub: 0, skillhub: 0, skipped: 0, failed: 0 };
+  const counts = { github: 0, clawhub: 0, skillhub: 0, skillssh: 0, agentskill: 0, modelscope: 0, skipped: 0, failed: 0 };
   const now = Date.now();
   let i = 0;
   for (const s of skills) {
     for (const src of s.provenance?.sources ?? []) {
       const gm = src.githubMeta as (GitHubMeta & { fetchedAt?: string }) | null;
       if (!force && gm?.fetchedAt && now - new Date(gm.fetchedAt).getTime() < TTL_MS) { counts.skipped++; continue; }
+      if (src.platform === "skillhub" || src.platform === "modelscope") {
+        await refreshSkillhub();
+        counts.skipped++;
+        continue;
+      }
       let ok = false;
       try {
-        if (src.platform === "github" || ownerRepo(src.url)) ok = await refreshGithub(src);
+        if (src.platform === "github" || src.platform === "skillssh" || src.platform === "agentskill" || ownerRepo(src.url)) ok = await refreshGithub(src);
         else if (src.platform === "clawhub") ok = await refreshClawhub(src);
-        else if (src.platform === "skillhub") ok = await refreshSkillhub();
       } catch { ok = false; }
       if (ok) {
-        if (src.platform === "github" || src.platform === "clawhub" || src.platform === "skillhub") {
+        if (
+          src.platform === "github" ||
+          src.platform === "clawhub" ||
+          src.platform === "skillssh" ||
+          src.platform === "agentskill"
+        ) {
           counts[src.platform] += 1;
         }
         recomputeAggregatedStats(s);
@@ -141,13 +151,13 @@ async function main() {
       else counts.failed++;
     }
     i++;
-    process.stdout.write(`\r   🔄 ${i}/${skills.length}  gh:${counts.github} claw:${counts.clawhub} sh:${counts.skillhub} skip:${counts.skipped} fail:${counts.failed}   `);
+    process.stdout.write(`\r   ${i}/${skills.length}  gh:${counts.github} claw:${counts.clawhub} ssh:${counts.skillssh} as:${counts.agentskill} skip:${counts.skipped} fail:${counts.failed}   `);
     if (i % 25 === 0) saveCorpus(skills);
   }
   saveCorpus(skills);
   let state = loadCrawlState();
-  for (const k of ["github", "clawhub", "skillhub"] as const) state = recordRun(state, k, "refresh", counts[k]);
+  for (const k of ["github", "clawhub", "skillssh", "agentskill"] as const) state = recordRun(state, k, "refresh", counts[k]);
   saveCrawlState(state);
-  console.log(`\n✅ refresh-metadata: gh ${counts.github} | claw ${counts.clawhub} | sh ${counts.skillhub} | skip ${counts.skipped} | fail ${counts.failed}`);
+  console.log(`\nrefresh-metadata: gh ${counts.github} | claw ${counts.clawhub} | ssh ${counts.skillssh} | as ${counts.agentskill} | skip ${counts.skipped} | fail ${counts.failed}`);
 }
 main().catch((e) => { console.error("❌ Fatal:", e); process.exit(1); });

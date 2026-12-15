@@ -3,8 +3,10 @@ import type { StageName } from "./state.js";
 export const DAG: StageName[] = [
   "crawl-skillhub",
   "crawl-clawhub",
-  "crawl-skillsmp",
   "crawl-investment",
+  "crawl-modelscope",
+  "crawl-skillssh",
+  "crawl-agentskill",
   "refresh-metadata",
   "backfill-packages",
   "scan-access",

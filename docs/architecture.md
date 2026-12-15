@@ -9,14 +9,16 @@ Skillplexity v1.0 is a lightweight, high-precision indexing, classification, and
 ```mermaid
 flowchart LR
   subgraph Sources["Upstream Public Sources"]
-    GH["GitHub Repositories"]
-    SH["SkillHub"]
-    CH["ClawHub"]
-    SM["SkillsMP"]
+    GH["GitHub Repositories & Topics (6 Languages)"]
+    SH["SkillHub (Multi-Category + Search)"]
+    CH["ClawHub (Cursor + Search)"]
+    MS["ModelScope Skills Center"]
+    SSH["skills.sh Sitemaps"]
+    AS["agentskill.sh"]
   end
 
   subgraph Pipeline["Daily Incremental Pipeline (macOS launchd / CLI)"]
-    CRAWL["7 Incremental Crawlers + Package Backfill + Access Scanner"]
+    CRAWL["6 Crawlers + Metadata Refresh + Package Backfill + Access Scanner (9 Stages)"]
     STAGING[("crawl-staging.db (Local Staging)")]
     RESOLVE["2-Step Cross-Platform Identity & Version Resolver"]
     DECIDE["Gemini Decisions API (gemini-decision-1, v3.5)"]

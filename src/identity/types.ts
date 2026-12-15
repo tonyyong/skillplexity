@@ -52,6 +52,9 @@ export type Platform =
   | "skillsmp"
   | "skillhub"
   | "github"
+  | "modelscope"
+  | "skillssh"
+  | "agentskill"
   | "other";
 
 export type SkillFormat =

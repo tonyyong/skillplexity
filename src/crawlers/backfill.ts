@@ -35,10 +35,20 @@ export function resolveDownloadUrl(
     return slug ? { url: `https://clawhub.ai/api/download?slug=${encodeURIComponent(slug)}`, headers: {}, rootDir: "", entryFile: null, owner: null, repo: null, sha: null } : null;
   }
 
-  if (src.platform === "github") {
+  if (src.platform === "github" || src.platform === "skillssh" || src.platform === "agentskill") {
     const m = src.url.match(/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/);
     if (!m) return null;
-    const [, owner, repo, sha, filePath] = m;
+    const [, owner, repo, sha, rawFilePath] = m;
+    const filePath = rawFilePath
+      .split("/")
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg);
+        } catch {
+          return seg;
+        }
+      })
+      .join("/");
     const rootDir = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "";
 
     const entryFile = filePath.split("/").pop() ?? null;

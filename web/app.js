@@ -21,7 +21,15 @@ const esc = (s) =>
 const safeUrl = (u) => (/^https?:\/\//i.test(String(u ?? "")) ? String(u) : null);
 
 const srcClass = (p) =>
-  ({ skillhub: "b-skillhub", clawhub: "b-clawhub", github: "b-github", skillsmp: "b-skillsmp" }[p] || "");
+  ({
+    skillhub: "b-skillhub",
+    clawhub: "b-clawhub",
+    github: "b-github",
+    skillsmp: "b-skillsmp",
+    modelscope: "b-modelscope",
+    skillssh: "b-skillssh",
+    agentskill: "b-agentskill",
+  }[p] || "");
 
 const go = (h) => {
   location.hash = h;

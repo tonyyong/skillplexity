@@ -4,6 +4,7 @@ import * as zlib from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { resolveV3DbPath, upsertFtsRow } from "../core/db.js";
+import { auditV3Db } from "./audit-db.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_OUT_PATH = path.join(MODULE_ROOT, "data/corpus/skills-public-index.db");
@@ -20,6 +21,7 @@ export function exportPublicIndexDb(
   srcPath = resolveV3DbPath(),
   outPath = DEFAULT_OUT_PATH,
   writeGzip = true,
+  opts: { skipAudit?: boolean } = {},
 ): { outPath: string; gzPath: string | null; objects: number; dbBytes: number; gzBytes: number } {
   const resolvedSrc = path.resolve(srcPath);
   const resolvedOut = path.resolve(outPath);
@@ -60,6 +62,18 @@ export function exportPublicIndexDb(
   }
 
   const db = new DatabaseSync(tmpDbPath);
+  if (!opts.skipAudit) {
+    const audit = auditV3Db(db);
+    if (!audit.ok) {
+      db.close();
+      cleanupTemp();
+      const failed = audit.checks
+        .filter((c) => c.severity === "error" && c.count > 0)
+        .map((c) => `${c.id}=${c.count}`)
+        .join(", ");
+      throw new Error(`Source DB failed pre-export integrity audit: ${failed}. Run repair-sources or pass --skip-audit.`);
+    }
+  }
   db.exec("PRAGMA journal_mode = DELETE");
   db.exec("BEGIN");
   try {
@@ -134,7 +148,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const src = readArg("--src") ?? resolveV3DbPath();
   const out = readArg("--out") ?? DEFAULT_OUT_PATH;
   const noGzip = process.argv.includes("--no-gzip");
-  const res = exportPublicIndexDb(src, out, !noGzip);
+  const skipAudit = process.argv.includes("--skip-audit");
+  const res = exportPublicIndexDb(src, out, !noGzip, { skipAudit });
   console.log(
     `Exported metadata-only index (${res.objects} objects): ${(res.dbBytes / (1024 * 1024)).toFixed(2)} MB` +
       (res.gzPath ? `, gzip ${(res.gzBytes / (1024 * 1024)).toFixed(2)} MB -> ${res.gzPath}` : ""),

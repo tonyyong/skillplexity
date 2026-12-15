@@ -221,10 +221,21 @@ describe("skillplexity CLI unit tests", () => {
       "skillhub install stock-pro --dir YOUR_SKILLS_DIR",
       "skillhub install solo-skill --dir YOUR_SKILLS_DIR",
       "modelscope skills add @alice/fin-tool",
-      "npx skills add https://github.com/org/repo --skill alpha-skill",
     ]);
     expect(options[0].pinned).toBe(true);
-    expect(options[5].pinned).toBe(false);
+
+    const specialRepoOpts = buildSourceInstallOptions(
+      [
+        { platform: "github", url: `https://github.com/rollrat/.skills/blob/${pinnedSha}/stock/SKILL.md` },
+        { platform: "github", url: `https://github.com/djny45/-MARKET-MIND-AI/blob/${pinnedSha}/SKILL.md` },
+        { platform: "github", url: "https://github.com/org/.." },
+      ],
+      null,
+    );
+    expect(specialRepoOpts.map((o) => o.command)).toEqual([
+      `npx skills add https://github.com/djny45/-MARKET-MIND-AI/tree/${pinnedSha}`,
+      `npx skills add https://github.com/rollrat/.skills/tree/${pinnedSha}/stock`,
+    ]);
 
     const explicitOptions = buildSourceInstallOptions(defaultScoped, "alpha-skill", {
       explicitVersion: true,

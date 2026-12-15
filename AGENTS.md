@@ -12,6 +12,9 @@ npm run lint              # ESLint --max-warnings 0 (must be 0 warnings)
 npm test                  # Unit + regression + live server smoke tests (zero API keys required)
 npm run audit             # npm audit --audit-level=moderate (must be 0 vulnerabilities)
 npm run refresh           # Incremental crawl -> resolve -> classify -> index -> report
+npm run audit-db          # Full-corpus SQLite integrity invariant gate (zero API keys)
+npm run canary-links      # Live upstream reachability & soft-404 canary probe
+npm run test:corpus       # Stratified REST + MCP + CLI verification matrix against target DB
 npm run export-public-db  # Export metadata-only public SQLite snapshot (strips raw SKILL.md)
 npm run takedown -- --id <objectId-or-url> --reason <reason>
 ```

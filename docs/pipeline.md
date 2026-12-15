@@ -82,6 +82,25 @@ npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 npx tsx src/pipeline/repair-sources.ts --dry-run
 npx tsx src/pipeline/repair-sources.ts --resolve-skillhub --resolve-clawhub --pin-github
 
-# Atomically export a metadata-only public snapshot (strips raw third-party SKILL.md bodies, clears excluded_fingerprints, and rebuilds FTS5)
+# Atomically export a metadata-only public snapshot (runs pre-export DB audit by default; pass --skip-audit to override)
 npm run export-public-db -- --out data/corpus/skills-public-index.db
+
+# Layer 1: Full-corpus SQLite invariant gate (zero API keys, ~1s on 9,300+ objects)
+npm run audit-db -- --db=data/corpus/skills-v3.db
+
+# Layer 2: Live upstream reachability & soft-404 canary (Top 25 + stratified 6-platform sample)
+npm run canary-links -- --db=data/corpus/skills-v3.db
+
+# Layer 3: Real-corpus REST + MCP + CLI matrix verification (zero API keys)
+npm run test:corpus -- --db=data/corpus/skills-v3.db
 ```
+
+---
+
+## 3. Data Integrity & Verification Gates
+
+`daily-refresh.ts` automatically runs local integrity repair (`repairV3Sources`) and invariant auditing (`auditV3Db`) at the end of every refresh, and `export-public-db.ts` blocks snapshot export if any hard invariant fails:
+
+1. **Full-Corpus Invariant Gate (`src/pipeline/audit-db.ts`, `npm run audit-db`)**: verifies zero orphan primary versions, zero `is_primary` mismatches, zero duplicate same-repo GitHub rows per version, zero `source_count`/`version_count` drift, zero malformed/unencoded URLs, zero residual 2-segment SkillHub URLs, zero duplicate install tab labels, and valid taxonomy enums across every object in the database.
+2. **Live Upstream Link Canary (`src/pipeline/canary-links.ts`, `npm run canary-links`)**: probes Top-N downloaded skills plus a deterministic stratified sample across all upstream platforms, detecting platform-specific soft-404s (such as SkillHub `<15 KB` empty HTML shells and ClawHub `409` / `404` API responses).
+3. **Real-Corpus API & CLI Matrix (`src/pipeline/verify-corpus.ts`, `npm run test:corpus`)**: boots the real in-process Hono server against the target database and verifies `GET /objects/:id`, `/wiki`, `/skills/:id`, `/file`, `/access`, `POST /mcp`, and `packages/cli` (`info` + explicit `--version`) across top, multi-source, multi-version, and all-platform samples.

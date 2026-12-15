@@ -38,13 +38,13 @@ flowchart LR
     INSTALL["Install Resolver (Canonical Lookup + Fixed-Origin Probes + 5m Cache)"]
     MCP["Streamable HTTP MCP Server (/mcp: search_skills, get_skill)"]
     SEARCH["2-Stage Hybrid Search Engine (FTS5 + Cosine + Lazy Gate)"]
-    SPA["Vanilla Web SPA (Links-Only Public View)"]
+    SPA["Vanilla Bilingual Web SPA (EN/ZH, Native Upstream CLI)"]
   end
 
   subgraph Consumers["Clients & Downstream Services"]
     WEB["skillplexity.com (Browser Users)"]
-    AGENTS["AI Coding Agents (Codex, Claude Code, OpenClaw via MCP / REST)"]
-    EVAL["Downstream skill-eval (Authenticated Compat Endpoints)"]
+    AGENTS["AI Coding Agents & CLI (Codex, Claude Code, OpenClaw via MCP / REST / CLI)"]
+    EVAL["Downstream skill-eval (Compat Endpoints)"]
   end
 
   Sources --> CRAWL --> STAGING --> RESOLVE
@@ -58,7 +58,7 @@ flowchart LR
 
   DB --> API
   DB --> INSTALL
-  OBJ -.->|"Private opt-in / Bearer token only"| API
+  OBJ -.->|"Optional companion file inspection (ENABLE_FILE_INSPECTION)"| API
   BRIDGE --> LIMIT --> API
   LIMIT --> MCP
   API --> SEARCH
@@ -166,7 +166,7 @@ Instead of independent access-gate fields that can contradict each other, Skillp
 | **Asset Class** (`asset_class`) | Multi-label | `stock`, `fund_etf`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx` | Multi-label (`>= 0.65`); Crypto lives strictly here, not in Market |
 | **Investment Philosophy** (`family`) | Multi-label | `value`, `growth`, `indexing`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` | Always populated; defaults to `Neutral` when no specific philosophy `>= 0.65` |
 | **Access Model** (`access_pricing`) | Single | `free`, `free_with_key`, `freemium`, `paid` | Derived by masked joint argmax; indicates credential/subscription constraints and syncs `auth_tier` (`no`/`optional`/`yes`) |
-| **Language** (`language`) | Single | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other` | Any non-English human prose selects that language; `en` only for purely English text |
+| **Language** (`language`) | Single | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other` | Any non-English human prose selects that language; `reconcileSkillLanguage()` reconciles CJK names/summaries so mixed-language skills are never misclassified as `en` |
 
 ---
 
@@ -195,7 +195,7 @@ flowchart TD
 ```
 
 * **`cleanPackageSha256`**: Strips platform-injected wrappers (`_meta.json`, `_skillhub_meta.json`, `skill-card.md`, `.DS_Store`, `__MACOSX/`) before hashing, so identical skill packages hosted on GitHub, ClawHub, and SkillHub always collapse to one version hash.
-* **Version-Scoped Source Provenance**: `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)` rather than `(object_id, platform, url)` so upgraded versions on version-invariant URLs (ClawHub, SkillHub, branch-based SkillsMP) always preserve their own version-bound source rows while `objects.source_count` counts distinct `(platform, url)` listings.
+* **Version-Scoped Source Provenance & Integrity Gates**: `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)`, normalizes unsafe GitHub path characters, preserves existing `is_primary` flags on non-winning version upserts, and runs `repairV3Sources()` + `auditV3Db()` at the end of every refresh so `objects.source_count` stays synchronized with distinct `(platform, url)` listings, duplicate same-repo GitHub entries per version are collapsed to the best installable/pinned path, and primary versions always remain linked to active sources.
 * **No Suspect Merges**: Cross-platform version linking requires deterministic proof (Step 1) or high-confidence Decision API lineage confirmation (`>= 0.92`, Step 2), eliminating false merges across unrelated skills.
 
 ---

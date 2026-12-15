@@ -2,6 +2,8 @@
 
 Design and implementation specification for Skillplexity · Accepted · 2026-12-14 · Baseline `47c5aec`
 
+> Note: This document records the accepted Skill Lab API & MCP design specification. Subsequent additions—including source-based native upstream install commands in the web UI, the zero-dependency `packages/cli` (`npx skillplexity`), and the 3-layer integrity/verification gates—are documented in [`api.md`](./api.md), [`architecture.md`](./architecture.md), and [`pipeline.md`](./pipeline.md).
+
 ## Product decision
 
 An investor asks an agent to find a free skill that compares three years of US 10-K filings without an API key. The agent should show a small ranked shortlist, explain which requirements the evidence supports, and offer a way to install one specific skill from its publisher. A local client can complete the installation after confirmation. A chat client without local tools hands the user a command or a source page.

@@ -226,9 +226,9 @@ export const SKILL_DECISION_QUESTIONS: Record<string, DecisionQuestion> = {
   primary_language: {
     type: "choice",
     instructions:
-      "Which human language is required to read this skill's description and SKILL.md? Rule: if ANY non-English human prose appears in the description or SKILL.md, pick that non-English language (even when mixed with English). Pick 'en' ONLY if the prose is purely English.",
+      "Which human language is required to read this skill's name, description, and SKILL.md? Rule: if ANY non-English human prose appears in the skill name, description, or SKILL.md, pick that non-English language (even when mixed with English). Pick 'en' ONLY if the name, description, and prose are purely English.",
     criteria: {
-      en: "Purely English human prose — an English-only reader can read the entire description and SKILL.md without needing another language.",
+      en: "Purely English skill name and human prose — an English-only reader can read the skill name, description, and SKILL.md without needing another language.",
       zh: "Contains ANY Chinese prose (Simplified or Traditional), even if mixed with English.",
       es: "Contains ANY Spanish prose (Español), even if mixed with English.",
       fr: "Contains ANY French prose (Français), even if mixed with English.",
@@ -503,6 +503,25 @@ function choiceProbsFromAnswer(
   const mappedChoice = keyMap ? (keyMap[ans.choice] ?? ans.choice) : ans.choice;
   out[mappedChoice] = ans.confidence > 0 ? ans.confidence : 1;
   return out;
+}
+
+export function reconcileSkillLanguage(
+  modelLanguage: V3Language,
+  name: string,
+  summary = "",
+): V3Language {
+  const n = name || "";
+  if (/[\uac00-\ud7af]/.test(n)) return "ko";
+  if (/[\u3040-\u30ff]/.test(n)) return "ja";
+  if (/[\u4e00-\u9fff]/.test(n)) return modelLanguage === "ja" ? "ja" : "zh";
+
+  const s = summary || "";
+  if ((s.match(/[\uac00-\ud7af]/g) || []).length >= 4) return "ko";
+  if ((s.match(/[\u3040-\u30ff]/g) || []).length >= 4) return "ja";
+  if ((s.match(/[\u4e00-\u9fff]/g) || []).length >= 15) {
+    return modelLanguage === "ja" ? "ja" : "zh";
+  }
+  return modelLanguage;
 }
 
 export interface DerivedV3Classification {

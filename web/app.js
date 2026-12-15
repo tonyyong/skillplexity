@@ -234,6 +234,324 @@ function md(text) {
   return html;
 }
 
+const SUPPORTED_CATALOG_LANGS = new Set(["en", "zh", "es", "fr", "ja", "ko"]);
+
+const EN_DICT = {
+  langToggleZh: "ZH",
+  title: "Skillplexity — Investor Skill Library",
+  navLibrary: "Investor Skill Library",
+  navConnect: "Connect & Install",
+  themeTitle: "Toggle theme",
+  footerTagline: "Skillplexity — Open-Source Investor Skill Library",
+  footerConnect: "Connect & Install",
+  footerUpdates: "Daily Refresh",
+  footerAttribution: "Attribution",
+  footerRemoval: "Content Removal / Opt-Out",
+  heroTitle: "Investor Skill Library",
+  heroMetaSuffix: "investment AI agent skills · 6 platforms · 6 languages · Updated daily",
+  searchPlaceholder: "Search by investing task, indicator, strategy, or API…",
+  searchBtn: "Search",
+  clearSearch: "Clear search",
+  tryLabel: "Try:",
+  searchSamples: [
+    "hedge fund 13F institutional holdings",
+    "earnings call transcript & guidance analysis",
+    "unusual options flow & implied volatility",
+    "Polymarket prediction market arbitrage",
+  ],
+  quickSkill: "Skill",
+  quickMcp: "MCP",
+  quickGuide: "Guide →",
+  copy: "Copy",
+  copied: "Copied ✓",
+  copyFailed: "Copy failed",
+  copyPrompt: "Copy prompt",
+  dailyReportLink: "Daily refresh report →",
+  loadingSkills: "Loading skills…",
+  searchUnavailable: "Search is unavailable. Is the API running?",
+  noMatches: "No highly relevant investment skills found for ",
+  nothingToShow: "Nothing to show.",
+  skillsUnit: "skills",
+  moreAvailable: " (more available)",
+  endOfMatches: "End of relevant matches",
+  firstPage: "« First",
+  prevPage: "‹ Prev",
+  nextPage: "Next ›",
+  lastPage: "Last »",
+  pageLabel: "Page",
+  ofLabel: "of",
+  pagesUnit: "",
+  highLikelihoodZero: "0 high-likelihood matches for ",
+  highLikelihoodMatch: "high-likelihood matches for ",
+  backToLibrary: "‹ Back to Investor Skill Library",
+  loadingSkill: "Loading skill…",
+  skillNotFound: "Skill not found.",
+  installPanelTitle: "Install in Your Agent",
+  installHintPrefix: "Choose your agent above to verify the upstream source and generate a ready-to-copy install command, or see the",
+  installGuideLink: "Connect & Install guide",
+  verifyingUpstream: "Verifying upstream source for {agent}…",
+  rateLimited: "Upstream verification is temporarily rate-limited. Wait a moment and retry, or open the upstream source link below.",
+  installUnavailable: "Install resolution is currently unavailable. Inspect the upstream source links below.",
+  noHandoff: "No installation handoff returned. See the upstream source links below.",
+  verifiedUpstream: "verified upstream",
+  viewUpstream: "View upstream source ↗",
+  openUpstream: "Open Upstream Source ↗",
+  providerLabel: "provider",
+  publisherLabel: "publisher",
+  licenseLabel: "license",
+  packageFiles: "Package files",
+  metadata: "Metadata",
+  noMetadata: "No detailed metadata available.",
+  sourcesTitle: "Sources",
+  sourcesForVersion: "Sources for {ver}",
+  noSources: "No upstream source links available for this version.",
+  primaryNotBundled: "Primary skill document is not bundled in this index snapshot. Visit the upstream source link below.",
+  primaryNotStored: "Primary skill document not stored locally. See the upstream source links below.",
+  noFileTree: "No file tree.",
+  readonlyTreeNote: "Only the primary document is previewed publicly; companion files are listed for structure only. Visit the upstream source link below to inspect full files.",
+  versionLabel: "Version",
+  sourcesUnit: "sources",
+  downloadsUnit: "downloads",
+  installsUnit: "installs",
+  installReasons: {
+    agent_required: "Select an agent above to generate a verified install command.",
+    unsupported_agent: "This upstream platform does not provide a native CLI installer for this agent. Inspect and install from the upstream publisher page.",
+    ambiguous_source: "Multiple upstream sources exist without a single canonical package path. Review the upstream publisher page directly.",
+    unpinned_version: "Upstream source is not pinned to an immutable commit SHA. Inspect the upstream publisher page before installing.",
+    check_failed: "Upstream verification could not be completed right now. Try again shortly or open the upstream publisher page directly.",
+    no_source: "No verified upstream source URL is recorded for this version.",
+    version_missing: "This version is no longer available in the catalog.",
+    provider_removed: "The upstream package was removed or opted out by its publisher.",
+  },
+  types: {
+    "": "Any skill category",
+    tool: "Tools",
+    knowledge: "Methodology",
+    hybrid: "Hybrid",
+  },
+  markets: {
+    "": "Any market",
+    CN_A: "CN_A",
+    HK: "HK",
+    US: "US",
+    CA: "CA",
+    GLOBAL: "Global",
+  },
+  assets: {
+    "": "Any asset class",
+    stock: "Stock",
+    fund_etf: "Fund / ETF",
+    bond: "Bond",
+    option: "Option",
+    futures: "Futures",
+    commodity: "Commodity",
+    crypto: "Crypto",
+    fx: "FX",
+  },
+  families: {
+    "": "Any investment philosophy",
+    value: "Value",
+    growth: "Growth",
+    indexing: "Indexing",
+    arbitrage: "Arbitrage",
+    "market-timing": "Timing",
+    charting: "Charting",
+    information: "Info-driven",
+    alternatives: "Alternatives",
+    Neutral: "Neutral",
+  },
+  pricing: {
+    "": "Any access tier",
+    free: "Free",
+    free_with_key: "Free with Key",
+    freemium: "Freemium",
+    paid: "Paid API",
+  },
+  languages: {
+    "": "Any language",
+    en: "English",
+    zh: "Chinese",
+    es: "Spanish",
+    fr: "French",
+    ja: "Japanese",
+    ko: "Korean",
+    other: "Other",
+  },
+  updated: {
+    "": "Any updated",
+    "1d": "Last 24 hours",
+    "7d": "Last 7 days",
+    "30d": "Last 30 days",
+    "90d": "Past 3 months",
+  },
+  connect: {
+    eyebrow: "30-Second Agent Setup",
+    title: "Connect & Install Skillplexity",
+    subtitle: "Give your AI coding or research agent direct access to verified investment skills. Install the discovery skill once, connect the zero-setup Remote MCP server, or call the REST API directly.",
+    opt1Step: "Option 1 · Recommended",
+    opt1Title: "Install the Discovery Skill",
+    opt1Badge: "Works across 5 agents",
+    opt1Desc: "Installs find-investment-skills into your agent harness. Your agent will search Skillplexity with exact market, asset class, and access-constraint filters, verify upstream commits, and ask your consent before installing any third-party skill.",
+    opt1Note: "Requires Node.js (npx). Once installed, ask your agent naturally — click any example prompt below to copy it:",
+    skillTabUniversal: "Universal",
+    starterPrompts: [
+      [
+        "Smart Money · 13F & Form 4",
+        "Find a free skill that tracks hedge fund 13F holdings or SEC Form 4 insider buying with no paid API key, and verify its upstream source before installing.",
+      ],
+      [
+        "Earnings Intelligence",
+        "Search Skillplexity for earnings call transcript and guidance analysis skills, compare their required API keys, and shortlist the top 3.",
+      ],
+      [
+        "Options & Event-Driven",
+        "Find skills for unusual options flow or Polymarket prediction market arbitrage, show their access constraints and licenses, and ask before installing.",
+      ],
+    ],
+    opt2Step: "Option 2 · Zero Local Server",
+    opt2Title: "Connect Remote MCP",
+    opt2Desc: "Connect any MCP-compatible client directly to Skillplexity’s read-only Streamable HTTP MCP server. No API key, no Docker container, and no local index download required.",
+    mcpNotes: {
+      "claude-code": "Run once in your terminal. Works immediately with zero local server setup.",
+      codex: "Registers the streamable HTTP endpoint in your Codex MCP config.",
+      json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
+      opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
+    },
+    toolSearchDesc: "Hybrid multilingual search across 7 investing filters (market, asset class, category, philosophy, access constraints, language, freshness).",
+    toolGetDesc: "Returns canonical metadata, version history, static API-key & dependency profile, and a verified upstream install handoff.",
+    opt3Step: "Option 3 · Custom Workflows & Evals",
+    opt3Title: "Direct REST API",
+    opt3Link: "Full API Reference →",
+    opt3Desc: "Query the public JSON endpoints directly from scripts, evaluation benchmarks, or custom research pipelines.",
+    trustEyebrow: "Trust & Transparency",
+    trustTitle: "How Skillplexity Keeps Discovery Safe",
+    trustCards: [
+      [
+        "Code-Inspected",
+        "Packages are statically scanned for required API keys, environment variables, and script dependencies.",
+      ],
+      [
+        "Verified & Locked Versions",
+        "Every install command checks the original publisher and pins an exact version before handoff.",
+      ],
+      [
+        "Clear API & Cost Labels",
+        "Every skill shows upfront whether it runs free, needs a free API key, or relies on a paid third-party data plan.",
+      ],
+    ],
+  },
+  metaKeys: {
+    id: "ID",
+    objectId: "Object ID",
+    category: "Skill category",
+    language: "Language",
+    philosophy: "Investment philosophy",
+    markets: "Markets",
+    assetClasses: "Asset classes",
+    pricing: "Access tier",
+    requiredKeys: "Required keys",
+    version: "Version",
+    totalSources: "Total sources",
+    totalDownloads: "Total downloads",
+    totalInstalls: "Total installs",
+    versions: "Versions",
+    firstSeen: "First seen",
+    lastUpdated: "Last updated",
+  },
+  sourceMetaKeys: {
+    platform: "platform",
+    url: "url",
+    publisher: "publisher",
+    repo: "repo",
+    stars: "stars",
+    forks: "forks",
+    downloads: "downloads",
+    installs: "installs",
+    license: "license",
+    files: "files",
+    lastSeen: "last seen",
+  },
+  fileUnavailable: "“{file}” is not available in local storage. Visit the upstream repository to view full source files.",
+  fileLoadFailed: "Failed to load “{file}”.",
+  safetyLabel: "safety",
+  aiEvalLabel: "AI eval",
+  updates: {
+    title: "Daily refresh report",
+    loadingHistory: "Loading refresh history…",
+    noReport: "No refresh report yet — it appears after the first scheduled refresh.",
+    runHistory: "Run history",
+    loadingReport: "Loading report…",
+    unavailable: "Report unavailable.",
+    archivedMeta: "{n} scheduled runs archived · newest first · click a row to inspect",
+    colRunAt: "run at (UTC)",
+    colNet: "net",
+    colCorpus: "corpus",
+    colDelta: "added / removed",
+    colStatus: "status",
+    deployedLabel: "deployed",
+    summaryLabel: "summary",
+    evaluatedLabel: "evaluated",
+    realChurnMeta: "{real} real · {churn} churn",
+    reingestedLabel: "↻ re-ingested",
+    reportPrefix: "Report — ",
+    addedHeading: "Added",
+    updatedHeading: "Updated — same skill, new content id",
+    removedHeading: "Removed",
+    noneThisRun: "none this run",
+    summaryOnlyNote: "Historical run archived as summary only.",
+    autoGenerated: "Auto-generated by the daily incremental refresh pipeline.",
+  },
+};
+
+function detectBrowserDefaults() {
+  const savedUi = storageGet("ss-ui-lang");
+  if (savedUi === "en" || savedUi === "zh") {
+    return { uiLang: savedUi, catalogLang: savedUi };
+  }
+  const rawList =
+    Array.isArray(navigator.languages) && navigator.languages.length
+      ? navigator.languages
+      : [navigator.language || "en"];
+  for (const raw of rawList) {
+    const code = String(raw || "").toLowerCase().split(/[-_]/)[0];
+    if (code === "zh") return { uiLang: "zh", catalogLang: "zh" };
+    if (SUPPORTED_CATALOG_LANGS.has(code)) return { uiLang: "en", catalogLang: code };
+  }
+  return { uiLang: "en", catalogLang: "en" };
+}
+
+const initialLocale = detectBrowserDefaults();
+let uiLang = initialLocale.uiLang;
+let zhDict = null;
+let zhDictPromise = null;
+let autoLanguageDefault = true;
+
+function loadZhDict() {
+  if (zhDict) return Promise.resolve(zhDict);
+  if (!zhDictPromise) {
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=103`)
+      .then((d) => {
+        if (d && typeof d === "object") {
+          zhDict = d;
+          const zhBtn = $("#lang-btn-zh");
+          if (zhBtn && d.langToggleZh) zhBtn.textContent = d.langToggleZh;
+          return d;
+        }
+        zhDictPromise = null;
+        return null;
+      })
+      .catch(() => {
+        zhDictPromise = null;
+        return null;
+      });
+  }
+  return zhDictPromise;
+}
+
+function L() {
+  return uiLang === "zh" && zhDict ? zhDict : EN_DICT;
+}
+
 const lib = {
   q: "",
   market: "",
@@ -241,95 +559,21 @@ const lib = {
   contentType: "",
   family: "",
   accessPricing: "",
-  language: "",
+  language: initialLocale.catalogLang,
   updatedWithin: "",
   page: 1,
 };
 
-const LIB_MARKETS = [["CN_A", "CN_A"], ["HK", "HK"], ["US", "US"], ["CA", "CA"], ["GLOBAL", "Global"]];
-const MARKET_LABEL = { CN_A: "CN_A", HK: "HK", US: "US", CA: "CA", GLOBAL: "Global" };
-const LIB_ASSETS = [
-  ["", "Any asset class"],
-  ["stock", "Stock"],
-  ["fund_etf", "Fund / ETF"],
-  ["bond", "Bond"],
-  ["option", "Option"],
-  ["futures", "Futures"],
-  ["commodity", "Commodity"],
-  ["crypto", "Crypto"],
-  ["fx", "FX"],
-];
-const ASSET_LABEL = {
-  stock: "Stock",
-  fund_etf: "Fund / ETF",
-  bond: "Bond",
-  option: "Option",
-  futures: "Futures",
-  commodity: "Commodity",
-  crypto: "Crypto",
-  fx: "FX",
-};
-const LIB_TYPES = [
-  ["", "Any skill category"],
-  ["tool", "Tools"],
-  ["knowledge", "Methodology"],
-  ["hybrid", "Hybrid"],
-];
-const CATEGORY_LABEL = { tool: "Tool", knowledge: "Methodology", hybrid: "Hybrid" };
-const LIB_FAMILIES = [
-  ["", "Any investment philosophy"],
-  ["value", "Value"],
-  ["growth", "Growth"],
-  ["indexing", "Indexing"],
-  ["arbitrage", "Arbitrage"],
-  ["market-timing", "Timing"],
-  ["charting", "Charting"],
-  ["information", "Info-driven"],
-  ["alternatives", "Alternatives"],
-  ["Neutral", "Neutral"],
-];
-const LIB_PRICING_TIERS = [
-  ["", "Any pricing"],
-  ["free", "Free"],
-  ["free_with_key", "Free with Key"],
-  ["freemium", "Freemium"],
-  ["paid", "Paid"],
-];
-const LIB_LANGUAGES = [
-  ["", "Any language"],
-  ["en", "English"],
-  ["zh", "Chinese"],
-  ["es", "Spanish"],
-  ["fr", "French"],
-  ["ja", "Japanese"],
-  ["ko", "Korean"],
-  ["other", "Other"],
-];
-const LIB_UPDATED = [
-  ["", "Any updated"],
-  ["1d", "Last 24 hours"],
-  ["7d", "Last 7 days"],
-  ["30d", "Last 30 days"],
-  ["90d", "Past 3 months"],
-];
-const LANG_LABEL = {
-  en: "English",
-  zh: "Chinese",
-  es: "Spanish",
-  fr: "French",
-  ja: "Japanese",
-  ko: "Korean",
-  other: "Other",
-};
-const PRICING_LABEL = {
-  free: "Free",
-  free_with_key: "Free with Key",
-  freemium: "Freemium",
-  paid: "Paid",
-};
+const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "CA", "GLOBAL"];
+const LIB_ASSET_KEYS = ["", "stock", "fund_etf", "bond", "option", "futures", "commodity", "crypto", "fx"];
+const LIB_TYPE_KEYS = ["", "tool", "knowledge", "hybrid"];
+const LIB_FAMILY_KEYS = ["", "value", "growth", "indexing", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
+const LIB_PRICING_KEYS = ["", "free", "free_with_key", "freemium", "paid"];
+const LIB_LANGUAGE_KEYS = ["", "en", "zh", "es", "fr", "ja", "ko", "other"];
+const LIB_UPDATED_KEYS = ["", "1d", "7d", "30d", "90d"];
 
 const pricingOf = (t) => {
-  if (t?.accessPricing && PRICING_LABEL[t.accessPricing]) return t.accessPricing;
+  if (t?.accessPricing && EN_DICT.pricing[t.accessPricing]) return t.accessPricing;
   const auth = t?.authTier || "no";
   const cost = t?.costStatus || "free";
   if (cost === "paid") return "paid";
@@ -337,46 +581,329 @@ const pricingOf = (t) => {
   return auth === "no" ? "free" : "free_with_key";
 };
 
+const labelOf = (group, key) => L()[group]?.[key] ?? EN_DICT[group]?.[key] ?? key;
+
 const objectHref = (id) => `#/object/${encodeURIComponent(id)}`;
+const INSTALL_AGENTS = [
+  ["codex", "Codex"],
+  ["claude-code", "Claude Code"],
+  ["antigravity", "Antigravity"],
+  ["pi", "Pi"],
+  ["openclaw", "OpenClaw"],
+];
+const QUICK_COMMANDS = {
+  skill: "npx skills add tonyyong/skillplexity --skill find-investment-skills",
+  mcp: "claude mcp add --transport http skillplexity https://skillplexity.com/mcp",
+};
+const CONNECT_SKILL_TABS = [
+  ["universal", "Universal", "npx skills add tonyyong/skillplexity --skill find-investment-skills"],
+  ["codex", "Codex", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a codex"],
+  ["claude-code", "Claude Code", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a claude-code"],
+  ["antigravity", "Antigravity", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a antigravity"],
+  ["pi", "Pi", "npx skills add tonyyong/skillplexity --skill find-investment-skills -a pi"],
+];
+const CONNECT_MCP_TABS = [
+  [
+    "claude-code",
+    "Claude Code",
+    "claude mcp add --transport http skillplexity https://skillplexity.com/mcp",
+  ],
+  [
+    "codex",
+    "Codex",
+    "codex mcp add skillplexity --url https://skillplexity.com/mcp",
+  ],
+  [
+    "json",
+    "Cursor / Windsurf / Antigravity",
+    JSON.stringify(
+      {
+        mcpServers: {
+          skillplexity: {
+            url: "https://skillplexity.com/mcp",
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  ],
+  [
+    "opencode",
+    "OpenCode",
+    JSON.stringify(
+      {
+        mcp: {
+          servers: {
+            skillplexity: {
+              type: "remote",
+              url: "https://skillplexity.com/mcp",
+            },
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  ],
+];
+
 let libRequest = 0;
 let objRequest = 0;
 let mdRequest = 0;
-let fileInspectionEnabledPromise = null;
+let installRequest = 0;
+let updRequest = 0;
+let updDetailRequest = 0;
+let langSwitchSeq = 0;
+let quickMode = "skill";
+let healthPromise = null;
+
+function applyStaticChrome() {
+  const d = L();
+  document.documentElement.lang = uiLang === "zh" ? "zh-CN" : "en";
+  document.title = d.title;
+  const setText = (sel, txt) => {
+    const el = $(sel);
+    if (el && txt != null) el.textContent = txt;
+  };
+  setText("#nav-library", d.navLibrary);
+  setText("#nav-connect", d.navConnect);
+  setText("#footer-tagline", d.footerTagline);
+  setText("#footer-connect", d.footerConnect);
+  setText("#footer-updates", d.footerUpdates);
+  setText("#footer-attribution", d.footerAttribution);
+  setText("#footer-removal", d.footerRemoval);
+  const themeBtn = $("#theme-toggle");
+  if (themeBtn) {
+    themeBtn.title = d.themeTitle;
+    themeBtn.setAttribute("aria-label", d.themeTitle);
+  }
+  const zhBtn = $("#lang-btn-zh");
+  if (zhBtn && zhDict?.langToggleZh) zhBtn.textContent = zhDict.langToggleZh;
+  document.querySelectorAll(".lang-btn[data-ui-lang]").forEach((btn) => {
+    const isActive = btn.dataset.uiLang === uiLang;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+  });
+}
+
+async function setUiLang(nextLang) {
+  if (nextLang !== "en" && nextLang !== "zh") return;
+  const seq = ++langSwitchSeq;
+  if (nextLang === "zh") {
+    const loaded = await loadZhDict();
+    if (seq !== langSwitchSeq) return;
+    if (!loaded) {
+      applyStaticChrome();
+      return;
+    }
+  } else if (seq !== langSwitchSeq) {
+    return;
+  }
+  uiLang = nextLang;
+  storageSet("ss-ui-lang", nextLang);
+  lib.language = nextLang;
+  lib.page = 1;
+  autoLanguageDefault = true;
+  applyStaticChrome();
+  route();
+}
+
+function bindTablistKeyboard(root) {
+  if (!root) return;
+  const tabs = [...root.querySelectorAll('[role="tab"]')];
+  if (tabs.length < 2) return;
+  tabs.forEach((tab, idx) => {
+    tab.addEventListener("keydown", (e) => {
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
+      }
+    });
+  });
+}
+
+function getHealth() {
+  if (!healthPromise) {
+    healthPromise = getJSON(`${API}/health`)
+      .then((h) => {
+        if (!h) healthPromise = null;
+        return h;
+      })
+      .catch(() => {
+        healthPromise = null;
+        return null;
+      });
+  }
+  return healthPromise;
+}
 
 function isFileInspectionEnabled() {
-  if (!fileInspectionEnabledPromise) {
-    fileInspectionEnabledPromise = getJSON(`${API}/health`)
-      .then((h) => Boolean(h && h.fileInspectionEnabled === true))
-      .catch(() => false);
+  return getHealth().then((h) => Boolean(h && h.fileInspectionEnabled === true));
+}
+
+function syncNav(active) {
+  document.querySelectorAll(".nav-links a[data-nav]").forEach((a) => {
+    a.classList.toggle("active", a.dataset.nav === active);
+  });
+}
+
+function quoteShellArg(token) {
+  const s = String(token ?? "");
+  if (/^[A-Za-z0-9_./:@+=-]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+function formatArgv(argv) {
+  return (argv || []).map(quoteShellArg).join(" ");
+}
+
+function formatCountBadge(n) {
+  const num = Number(n) || 0;
+  return num > 0 ? num.toLocaleString("en-US") : "9,300+";
+}
+
+function copyText(text, btn) {
+  const d = L();
+  const showState = (label, isSuccess) => {
+    if (!btn) return;
+    if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent || d.copy;
+    btn.textContent = label;
+    btn.classList.toggle("copied", isSuccess);
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.textContent = btn.dataset.origLabel || d.copy;
+      btn.classList.remove("copied");
+    }, 1800);
+  };
+  const markCopied = () => showState(d.copied, true);
+  const markFailed = () => showState(d.copyFailed, false);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard
+      .writeText(text)
+      .then(markCopied)
+      .catch(() => fallbackCopy(text, markCopied, markFailed));
+  } else {
+    fallbackCopy(text, markCopied, markFailed);
   }
-  return fileInspectionEnabledPromise;
+}
+
+function fallbackCopy(text, onDone, onFail) {
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  let ta = null;
+  let ok = false;
+  try {
+    ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+    if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus({ preventScroll: true });
+  }
+  if (ok) {
+    if (onDone) onDone();
+  } else if (onFail) {
+    onFail();
+  }
 }
 
 async function renderLibrary() {
+  syncNav("library");
+  const d = L();
+  const initialCmd = QUICK_COMMANDS[quickMode] || QUICK_COMMANDS.skill;
+  const samples = d.searchSamples || EN_DICT.searchSamples;
+  const optHtml = (keys, group, cur) =>
+    keys.map((k) => `<option value="${esc(k)}" ${cur === k ? "selected" : ""}>${esc(labelOf(group, k))}</option>`).join("");
   app.innerHTML = `<div class="wrap">
     <div class="lib-hero">
+      <h1 class="hero-title">${esc(d.heroTitle)}</h1>
+      <p class="hero-meta"><strong id="hero-skill-count">9,300+</strong> ${esc(d.heroMetaSuffix)}</p>
       <form id="lib-form" class="lib-search-box">
-        <input id="lib-q" type="search" placeholder="Search investment skills, markets, indicators, APIs…" value="${esc(lib.q)}" autocomplete="off" />
-        <button type="button" id="lib-clear-q" class="lib-clear-btn" aria-label="Clear search"${lib.q ? "" : " hidden"}>✕</button>
-        <button type="submit">Search</button>
+        <input id="lib-q" type="search" placeholder="${esc(d.searchPlaceholder)}" value="${esc(lib.q)}" autocomplete="off" />
+        <button type="button" id="lib-clear-q" class="lib-clear-btn" aria-label="${esc(d.clearSearch)}"${lib.q ? "" : " hidden"}>✕</button>
+        <button type="submit">${esc(d.searchBtn)}</button>
       </form>
+      <div class="hero-samples" aria-label="${esc(d.tryLabel)}">
+        <span class="hero-samples-label">${esc(d.tryLabel)}</span>
+        ${samples.map((q) => `<button type="button" class="sample-chip" data-sample-q="${esc(q)}">${esc(q)}</button>`).join("")}
+      </div>
+      <div class="quick-strip">
+        <div class="quick-tabs" role="tablist" aria-label="Quick install method">
+          <button type="button" role="tab" aria-selected="${quickMode === "skill" ? "true" : "false"}" class="quick-tab${quickMode === "skill" ? " active" : ""}" data-quick="skill">${esc(d.quickSkill)}</button>
+          <button type="button" role="tab" aria-selected="${quickMode === "mcp" ? "true" : "false"}" class="quick-tab${quickMode === "mcp" ? " active" : ""}" data-quick="mcp">${esc(d.quickMcp)}</button>
+        </div>
+        <code id="quick-cmd">${esc(initialCmd)}</code>
+        <button type="button" id="quick-copy" class="copy-btn">${esc(d.copy)}</button>
+        <a class="quick-guide-link" href="#/connect">${esc(d.quickGuide)}</a>
+      </div>
     </div>
     <div class="lib-filters">
-      <select id="lib-type" class="sort">${LIB_TYPES.map(([v, l]) => `<option value="${v}" ${lib.contentType === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <select id="lib-market" class="sort">${[["", "Any market"], ...LIB_MARKETS].map(([v, l]) => `<option value="${v}" ${lib.market === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <select id="lib-asset" class="sort">${LIB_ASSETS.map(([v, l]) => `<option value="${v}" ${lib.assetClass === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <select id="lib-family" class="sort">${LIB_FAMILIES.map(([v, l]) => `<option value="${v}" ${lib.family === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <select id="lib-pricing" class="sort">${LIB_PRICING_TIERS.map(([v, l]) => `<option value="${v}" ${lib.accessPricing === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <select id="lib-lang" class="sort">${LIB_LANGUAGES.map(([v, l]) => `<option value="${v}" ${lib.language === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <select id="lib-updated" class="sort">${LIB_UPDATED.map(([v, l]) => `<option value="${v}" ${lib.updatedWithin === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <select id="lib-type" class="sort">${optHtml(LIB_TYPE_KEYS, "types", lib.contentType)}</select>
+      <select id="lib-market" class="sort">${optHtml(LIB_MARKET_KEYS, "markets", lib.market)}</select>
+      <select id="lib-asset" class="sort">${optHtml(LIB_ASSET_KEYS, "assets", lib.assetClass)}</select>
+      <select id="lib-family" class="sort">${optHtml(LIB_FAMILY_KEYS, "families", lib.family)}</select>
+      <select id="lib-pricing" class="sort">${optHtml(LIB_PRICING_KEYS, "pricing", lib.accessPricing)}</select>
+      <select id="lib-lang" class="sort">${optHtml(LIB_LANGUAGE_KEYS, "languages", lib.language)}</select>
+      <select id="lib-updated" class="sort">${optHtml(LIB_UPDATED_KEYS, "updated", lib.updatedWithin)}</select>
     </div>
     <div class="lib-meta-row">
       <span id="lib-note"></span>
-      <a href="#/updates">Daily refresh report →</a>
+      <a href="#/updates">${esc(d.dailyReportLink)}</a>
     </div>
     <div id="lib-results"></div>
     <div id="lib-pager" class="pager"></div>
   </div>`;
+
+  getHealth().then((h) => {
+    const countEl = $("#hero-skill-count");
+    if (countEl && h && typeof h.objects === "number" && h.objects > 0) {
+      countEl.textContent = formatCountBadge(h.objects);
+    }
+  });
+
+  document.querySelectorAll(".sample-chip[data-sample-q]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = btn.dataset.sampleQ || "";
+      lib.q = q;
+      const qEl = $("#lib-q");
+      if (qEl) qEl.value = q;
+      const clr = $("#lib-clear-q");
+      if (clr) clr.hidden = !q;
+      resetLoad();
+    });
+  });
+
+  bindTablistKeyboard($(".quick-tabs"));
+  document.querySelectorAll(".quick-tab[data-quick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.quick;
+      if (!QUICK_COMMANDS[mode]) return;
+      quickMode = mode;
+      document.querySelectorAll(".quick-tab[data-quick]").forEach((b) => {
+        const isActive = b.dataset.quick === mode;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-selected", isActive ? "true" : "false");
+      });
+      const codeEl = $("#quick-cmd");
+      if (codeEl) codeEl.textContent = QUICK_COMMANDS[mode];
+    });
+  });
+  $("#quick-copy")?.addEventListener("click", (e) => {
+    copyText(QUICK_COMMANDS[quickMode] || QUICK_COMMANDS.skill, e.currentTarget);
+  });
 
   const resetLoad = () => {
     lib.page = 1;
@@ -402,13 +929,19 @@ async function renderLibrary() {
   $("#lib-type").addEventListener("change", (e) => { lib.contentType = e.target.value; resetLoad(); });
   $("#lib-family").addEventListener("change", (e) => { lib.family = e.target.value; resetLoad(); });
   $("#lib-pricing").addEventListener("change", (e) => { lib.accessPricing = e.target.value; resetLoad(); });
-  $("#lib-lang").addEventListener("change", (e) => { lib.language = e.target.value; resetLoad(); });
+  $("#lib-lang").addEventListener("change", (e) => {
+    autoLanguageDefault = false;
+    lib.language = e.target.value;
+    resetLoad();
+  });
   $("#lib-updated").addEventListener("change", (e) => { lib.updatedWithin = e.target.value; resetLoad(); });
   await loadLibrary();
 }
 
 async function loadLibrary() {
   const mine = ++libRequest;
+  const expectedHash = location.hash;
+  const d = L();
   const p = new URLSearchParams({ page: String(lib.page), limit: "24" });
   if (lib.q) p.set("q", lib.q);
   if (lib.market) p.set("market", lib.market);
@@ -419,27 +952,46 @@ async function loadLibrary() {
   if (lib.language) p.set("language", lib.language);
   if (lib.updatedWithin) p.set("updatedWithin", lib.updatedWithin);
 
-  $("#lib-results").innerHTML = `<div class="loading">Loading skills…</div>`;
+  $("#lib-results").innerHTML = `<div class="loading">${esc(d.loadingSkills)}</div>`;
   const res = await getJSON(`${API}/objects/search?${p}`);
-  if (mine !== libRequest) return;
+  if (mine !== libRequest || location.hash !== expectedHash) return;
   const el = $("#lib-results");
   const note = $("#lib-note");
   const pager = $("#lib-pager");
   if (!el || !note) return;
   if (!res) {
-    el.innerHTML = `<div class="empty">Search is unavailable. Is the API running?</div>`;
+    el.innerHTML = `<div class="empty">${esc(d.searchUnavailable)}</div>`;
+    return;
+  }
+
+  const shouldRelaxAutoLang =
+    autoLanguageDefault &&
+    Boolean(lib.language) &&
+    !lib.market &&
+    !lib.assetClass &&
+    !lib.contentType &&
+    !lib.family &&
+    !lib.accessPricing &&
+    !lib.updatedWithin &&
+    (!res.data || res.data.length === 0);
+  if (shouldRelaxAutoLang) {
+    autoLanguageDefault = false;
+    lib.language = "";
+    const langSel = $("#lib-lang");
+    if (langSel) langSel.value = "";
+    await loadLibrary();
     return;
   }
 
   const isSearchMode = res.mode === "search" || Boolean(lib.q);
   note.textContent = isSearchMode
     ? res.abstained
-      ? `0 high-likelihood matches for “${lib.q}”`
-      : `Page ${res.page} · ${fmt(res.data.length)} high-likelihood match${res.data.length === 1 ? "" : "es"} for “${lib.q}”${res.hasMore ? " (more available)" : ""}`
-    : `${fmt(res.total)} skills`;
+      ? `${d.highLikelihoodZero}“${lib.q}”`
+      : `${d.pageLabel} ${res.page}${d.pagesUnit} · ${fmt(res.data.length)} ${d.highLikelihoodMatch}“${lib.q}”${res.hasMore ? d.moreAvailable : ""}`
+    : `${fmt(res.total)} ${d.skillsUnit}`;
 
   if (!res.data.length) {
-    el.innerHTML = `<div class="empty">${esc(res.reason || (lib.q ? `No highly relevant investment skills found for “${lib.q}”.` : "Nothing to show."))}</div>`;
+    el.innerHTML = `<div class="empty">${esc(res.reason || (lib.q ? `${d.noMatches}“${lib.q}”.` : d.nothingToShow))}</div>`;
     if (pager) pager.innerHTML = "";
     return;
   }
@@ -455,8 +1007,8 @@ async function loadLibrary() {
       const hasMore = Boolean(res.hasMore);
       pager.innerHTML =
         hasPrev || hasMore
-          ? `<button id="lib-prev" ${!hasPrev ? "disabled" : ""}>‹ Prev</button><span>Page ${res.page}${hasMore ? "" : " · End of relevant matches"}</span><button id="lib-next" ${!hasMore ? "disabled" : ""}>Next ›</button>`
-          : `<span>End of relevant matches</span>`;
+          ? `<button id="lib-prev" ${!hasPrev ? "disabled" : ""}>${esc(d.prevPage)}</button><span>${esc(d.pageLabel)} ${res.page}${esc(d.pagesUnit)}${hasMore ? "" : ` · ${esc(d.endOfMatches)}`}</span><button id="lib-next" ${!hasMore ? "disabled" : ""}>${esc(d.nextPage)}</button>`
+          : `<span>${esc(d.endOfMatches)}</span>`;
       $("#lib-prev")?.addEventListener("click", () => {
         if (lib.page <= 1) return;
         lib.page -= 1;
@@ -473,8 +1025,8 @@ async function loadLibrary() {
       const totalPages = Math.max(1, res.totalPages || 1);
       pager.innerHTML =
         totalPages > 1
-          ? `<button id="lib-first" ${res.page <= 1 ? "disabled" : ""}>« First</button><button id="lib-prev" ${res.page <= 1 ? "disabled" : ""}>‹ Prev</button><span>Page <input id="lib-page-jump" class="pager-jump" type="number" min="1" max="${totalPages}" value="${res.page}" aria-label="Page number" /> of ${fmt(totalPages)}</span><button id="lib-next" ${res.page >= totalPages ? "disabled" : ""}>Next ›</button><button id="lib-last" ${res.page >= totalPages ? "disabled" : ""}>Last »</button>`
-          : `<span>${fmt(res.total)} skills</span>`;
+          ? `<button id="lib-first" ${res.page <= 1 ? "disabled" : ""}>${esc(d.firstPage)}</button><button id="lib-prev" ${res.page <= 1 ? "disabled" : ""}>${esc(d.prevPage)}</button><span>${esc(d.pageLabel)} <input id="lib-page-jump" class="pager-jump" type="number" min="1" max="${totalPages}" value="${res.page}" aria-label="Page number" /> ${esc(d.ofLabel)} ${fmt(totalPages)}${esc(d.pagesUnit)}</span><button id="lib-next" ${res.page >= totalPages ? "disabled" : ""}>${esc(d.nextPage)}</button><button id="lib-last" ${res.page >= totalPages ? "disabled" : ""}>${esc(d.lastPage)}</button>`
+          : `<span>${fmt(res.total)} ${esc(d.skillsUnit)}</span>`;
       const goPage = (n) => {
         const target = Math.max(1, Math.min(totalPages, Number(n) || 1));
         if (target === lib.page) return;
@@ -498,15 +1050,15 @@ function libCard(h) {
   );
   const assets = [...new Set(t.assetClasses || [])].filter((a) => a && a !== "n/a");
   const pricing = pricingOf(t);
-  const pricingBadge = `<span class="badge-pricing p-${esc(pricing)}">${esc(PRICING_LABEL[pricing] || pricing)}</span>`;
+  const pricingBadge = `<span class="badge-pricing p-${esc(pricing)}">${esc(labelOf("pricing", pricing))}</span>`;
   const typeBadge = t.contentType
-    ? `<span class="badge-cat">${esc(CATEGORY_LABEL[t.contentType] || t.contentType)}</span>`
+    ? `<span class="badge-cat">${esc(labelOf("types", t.contentType))}</span>`
     : "";
   const marketBadge = markets.length
-    ? `<span class="badge-mkt">${esc(markets.map((m) => MARKET_LABEL[m] || m).join(" · "))}</span>`
+    ? `<span class="badge-mkt">${esc(markets.map((m) => labelOf("markets", m)).join(" · "))}</span>`
     : "";
   const assetBadge = assets.length
-    ? `<span class="badge-ast">${esc(assets.slice(0, 2).map((a) => ASSET_LABEL[a] || a).join(" · "))}</span>`
+    ? `<span class="badge-ast">${esc(assets.slice(0, 2).map((a) => labelOf("assets", a)).join(" · "))}</span>`
     : "";
   const desc = h.summary || "";
   const dlCount = h.downloads ?? h.installs;
@@ -534,11 +1086,12 @@ function libCard(h) {
 async function renderDetail(id) {
   const mine = ++objRequest;
   const expectedHash = location.hash;
-  app.innerHTML = `<div class="detail"><div class="loading">Loading skill…</div></div>`;
+  const d = L();
+  app.innerHTML = `<div class="detail"><div class="loading">${esc(d.loadingSkill)}</div></div>`;
   const s = await getJSON(`${API}/skills/${encodeURIComponent(id)}`);
   if (mine !== objRequest || location.hash !== expectedHash) return;
   if (!s || s.error) {
-    app.innerHTML = `<div class="detail"><a class="back" href="#/">‹ Back to skills</a><div class="empty">Skill not found.</div></div>`;
+    app.innerHTML = `<div class="detail"><a class="back" href="#/">${esc(d.backToLibrary)}</a><div class="empty">${esc(d.skillNotFound)}</div></div>`;
     return;
   }
   const object = await getJSON(`${API}/objects/resolve?skillId=${encodeURIComponent(s.id)}`);
@@ -558,7 +1111,8 @@ async function renderDetail(id) {
 async function renderObject(objectId, versionId) {
   const mine = ++objRequest;
   const expectedHash = location.hash;
-  app.innerHTML = `<div class="detail"><div class="loading">Loading skill…</div></div>`;
+  const d = L();
+  app.innerHTML = `<div class="detail"><div class="loading">${esc(d.loadingSkill)}</div></div>`;
   const [v, o, allowFiles] = await Promise.all([
     getJSON(
       `${API}/objects/${encodeURIComponent(objectId)}/wiki${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`,
@@ -568,7 +1122,7 @@ async function renderObject(objectId, versionId) {
   ]);
   if (mine !== objRequest || location.hash !== expectedHash) return;
   if (!v || v.error) {
-    app.innerHTML = `<div class="detail"><a class="back" href="#/">‹ Back to skills</a><div class="empty">Skill not found.</div></div>`;
+    app.innerHTML = `<div class="detail"><a class="back" href="#/">${esc(d.backToLibrary)}</a><div class="empty">${esc(d.skillNotFound)}</div></div>`;
     return;
   }
   const verMatch = (v.versions || []).find((x) => x.versionId === v.versionId);
@@ -579,19 +1133,20 @@ async function renderObject(objectId, versionId) {
 }
 
 function objectSourceCard(os) {
+  const sm = L().sourceMetaKeys || EN_DICT.sourceMetaKeys;
   const safe = safeUrl(os.url);
   const metaRows = [
-    ["platform", os.platform],
-    ["url", os.url, safe],
-    ["publisher", os.publisher],
-    ["downloads", os.downloads != null ? fmt(os.downloads) : null],
-    ["installs", os.installs != null ? fmt(os.installs) : null],
-    ["last seen", os.lastSeen ? fmtDate(os.lastSeen) : null],
+    [sm.platform, os.platform],
+    [sm.url, os.url, safe],
+    [sm.publisher, os.publisher],
+    [sm.downloads, os.downloads != null ? fmt(os.downloads) : null],
+    [sm.installs, os.installs != null ? fmt(os.installs) : null],
+    [sm.lastSeen, os.lastSeen ? fmtDate(os.lastSeen) : null],
   ]
     .filter(([, val]) => val != null && val !== "" && val !== "—")
     .map(
       ([k, val, href]) =>
-        `<tr><td class="k">${k}</td><td class="v ${!href && typeof val === "string" && val.length > 20 ? "mono" : ""}">${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(String(val).slice(0, 80))}</a>` : esc(val)}</td></tr>`,
+        `<tr><td class="k">${esc(k)}</td><td class="v ${!href && typeof val === "string" && val.length > 20 ? "mono" : ""}">${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(String(val).slice(0, 80))}</a>` : esc(val)}</td></tr>`,
     )
     .join("");
   return `<div class="source-card">
@@ -602,28 +1157,30 @@ function objectSourceCard(os) {
 }
 
 function sourceCard(src) {
+  const sm = L().sourceMetaKeys || EN_DICT.sourceMetaKeys;
   const gm = src.githubMeta ?? {};
   const meta = [
-    ["platform", src.platform],
-    ["url", src.url, safeUrl(src.url)],
-    ["repo", src.repo],
-    ["stars", gm.stars != null ? gm.stars : "—"],
-    ["forks", gm.forks != null ? gm.forks : "—"],
-    ["downloads", gm.downloads != null ? fmt(gm.downloads) : "—"],
-    ["license", gm.license || "—"],
-    ["files", (src.files ?? []).length],
+    [sm.platform, src.platform],
+    [sm.url, src.url, safeUrl(src.url)],
+    [sm.repo, src.repo],
+    [sm.stars, gm.stars != null ? gm.stars : "—"],
+    [sm.forks, gm.forks != null ? gm.forks : "—"],
+    [sm.downloads, gm.downloads != null ? fmt(gm.downloads) : "—"],
+    [sm.license, gm.license || "—"],
+    [sm.files, (src.files ?? []).length],
   ];
   const metaHtml = meta
     .filter(([, v]) => v != null && v !== "" && v !== "—")
     .map(([k, v, href]) => {
       const val = String(v).slice(0, 80);
       const safe = safeUrl(href);
-      return `<tr><td class="k">${k}</td><td class="v ${!safe && typeof v === "string" && v.length > 20 ? "mono" : ""}">${safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(val)}</a>` : esc(val)}</td></tr>`;
+      return `<tr><td class="k">${esc(k)}</td><td class="v ${!safe && typeof v === "string" && v.length > 20 ? "mono" : ""}">${safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(val)}</a>` : esc(val)}</td></tr>`;
     })
     .join("");
 
+  const d = L();
   const safety = src.safety
-    ? `<div style="margin-top:8px"><span class="pill ${src.safety.rating === "benign" ? "ok" : ""}">safety: ${esc(src.safety.rating)}</span>${(src.safety.reports || [])
+    ? `<div style="margin-top:8px"><span class="pill ${src.safety.rating === "benign" ? "ok" : ""}">${esc(d.safetyLabel || "safety")}: ${esc(src.safety.rating)}</span>${(src.safety.reports || [])
         .map((r) => {
           const ru = safeUrl(r.url);
           const label = `${esc(r.lab)}:${esc(r.status || r.statusText || "?")}`;
@@ -636,7 +1193,7 @@ function sourceCard(src) {
 
   const evalDims = src.sourceEvaluation?.dimensions;
   const evalHtml = evalDims
-    ? `<div style="margin-top:8px"><div class="faint" style="font-size:12px;margin-bottom:4px">AI eval (${esc(src.sourceEvaluation.source)}):</div>${Object.entries(evalDims).map(([k, d]) => `<span class="pill" title="${esc(d.reason || "")}">${esc(k)}</span>`).join("")}</div>`
+    ? `<div style="margin-top:8px"><div class="faint" style="font-size:12px;margin-bottom:4px">${esc(d.aiEvalLabel || "AI eval")} (${esc(src.sourceEvaluation.source)}):</div>${Object.entries(evalDims).map(([k, item]) => `<span class="pill" title="${esc(item.reason || "")}">${esc(k)}</span>`).join("")}</div>`
     : "";
 
   return `<div class="source-card">
@@ -648,6 +1205,8 @@ function sourceCard(src) {
 }
 
 function renderEnrichedDetail(s, v, o, allowFiles = false) {
+  const d = L();
+  const mk = d.metaKeys || EN_DICT.metaKeys;
   const objVersionsById = new Map((o?.versions || []).map((ov) => [ov.versionId, ov]));
   const rawVersions = (v?.versions && v.versions.length ? v.versions : o?.versions) || [];
   const versions = rawVersions.map((ver) => {
@@ -692,7 +1251,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   const marketsTool = (t.toolCoverageMarkets || []).filter((m) => m && m !== "UNKNOWN" && m !== "CROSS_MARKET" && m !== "CRYPTO");
   const allMarkets = [...new Set([...marketsTool, ...marketsMethod])];
   const families = (t.families || []).filter((f) => f && f !== "Unknown");
-  const familyText = families.length ? families.join(", ") : "Neutral";
+  const familyText = families.length ? families.map((f) => labelOf("families", f)).join(", ") : labelOf("families", "Neutral");
   const assetClasses = [
     ...new Set([
       ...(t.assetClasses || []).filter((a) => a && a !== "n/a"),
@@ -701,32 +1260,34 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   ];
   const envVars = (t.envVars || []).filter(Boolean);
   const verSummary = activeVersion ? activeVersion.displayLabel : s?.currentVersion || null;
-  const marketText = allMarkets.map((m) => MARKET_LABEL[m] || m).join(", ");
-  const assetText = assetClasses.map((a) => ASSET_LABEL[a] || a).join(", ");
+  const marketText = allMarkets.map((m) => labelOf("markets", m)).join(", ");
+  const assetText = assetClasses.map((a) => labelOf("assets", a)).join(", ");
   const pricing = pricingOf(t);
   const totalDownloads = o?.downloads ?? s?.stats?.totalDownloads;
   const totalInstalls = o?.installs ?? s?.stats?.totalInstalls;
+  const contentTypeRaw = t.contentType || s?.audit?.contentType;
+  const langRaw = s?.classification?.language;
 
   const metaRows = [
-    ["ID", s?.id, true],
-    ["Object ID", o?.objectId || v?.objectId, true],
-    ["Skill category", CATEGORY_LABEL[t.contentType || s?.audit?.contentType] || t.contentType || s?.audit?.contentType, false],
-    ["Language", LANG_LABEL[s?.classification?.language] || s?.classification?.language, false],
-    ["Investment philosophy", familyText, false],
-    ["Markets", marketText, false],
-    ["Asset classes", assetText, false],
-    ["Pricing", PRICING_LABEL[pricing], false],
-    ["Required keys", envVars.join(", "), true],
-    ["Version", verSummary, false],
-    ["Total sources", totalObjectSources > 0 ? totalObjectSources : null, false],
-    ["Total downloads", totalDownloads != null ? fmt(totalDownloads) : null, false],
-    ["Total installs", totalInstalls != null ? fmt(totalInstalls) : null, false],
-    ["Versions", versions.length || (s?.versions ?? []).length || null, false],
-    ["First seen", s?.stats?.firstSeen ? fmtDate(s.stats.firstSeen) : null, false],
-    ["Last updated", (activeVersion?.publishedAt || s?.stats?.lastUpdated) ? fmtDate(activeVersion?.publishedAt || s?.stats?.lastUpdated) : null, false],
+    [mk.id, s?.id, true],
+    [mk.objectId, o?.objectId || v?.objectId, true],
+    [mk.category, contentTypeRaw ? labelOf("types", contentTypeRaw) : null, false],
+    [mk.language, langRaw ? labelOf("languages", langRaw) : null, false],
+    [mk.philosophy, familyText, false],
+    [mk.markets, marketText, false],
+    [mk.assetClasses, assetText, false],
+    [mk.pricing, labelOf("pricing", pricing), false],
+    [mk.requiredKeys, envVars.join(", "), true],
+    [mk.version, verSummary, false],
+    [mk.totalSources, totalObjectSources > 0 ? totalObjectSources : null, false],
+    [mk.totalDownloads, totalDownloads != null ? fmt(totalDownloads) : null, false],
+    [mk.totalInstalls, totalInstalls != null ? fmt(totalInstalls) : null, false],
+    [mk.versions, versions.length || (s?.versions ?? []).length || null, false],
+    [mk.firstSeen, s?.stats?.firstSeen ? fmtDate(s.stats.firstSeen) : null, false],
+    [mk.lastUpdated, (activeVersion?.publishedAt || s?.stats?.lastUpdated) ? fmtDate(activeVersion?.publishedAt || s?.stats?.lastUpdated) : null, false],
   ]
     .filter(([, val]) => val != null && val !== "" && val !== "—")
-    .map(([k, val, mono]) => `<tr><td class="k">${k}</td><td class="v ${mono ? "mono" : ""}">${esc(val)}</td></tr>`)
+    .map(([k, val, mono]) => `<tr><td class="k">${esc(k)}</td><td class="v ${mono ? "mono" : ""}">${esc(val)}</td></tr>`)
     .join("");
 
   const rawTags = [...new Set((s?.classification?.tags || []).map((x) => String(x || "").trim().replace(/^#+/, "")).filter(Boolean))];
@@ -738,7 +1299,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   const primaryPlatform = first.platform || activeVersion?.platforms?.[0] || o?.sources?.[0]?.platform;
   const verControl =
     versions.length > 1
-      ? `<label>Version <select id="obj-version" class="sort">${versions.map((x) => `<option value="${esc(x.versionId)}" ${x.versionId === activeVersionId ? "selected" : ""}>${esc(x.displayLabel)}</option>`).join("")}</select></label>`
+      ? `<label>${esc(d.versionLabel)} <select id="obj-version" class="sort">${versions.map((x) => `<option value="${esc(x.versionId)}" ${x.versionId === activeVersionId ? "selected" : ""}>${esc(x.displayLabel)}</option>`).join("")}</select></label>`
       : activeVersion
         ? `<span class="pill">${esc(activeVersion.displayLabel)}</span>`
         : "";
@@ -747,44 +1308,73 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   const showPrimaryDoc = v ? (activeVersion?.hasOwnFiles ?? v.hasOwnFiles) !== false : true;
   const sourcesTitle =
     activeVersion && versions.length > 1
-      ? `Sources for ${activeVersion.shortLabel} (${activeSourcesCount})`
-      : `Sources (${activeSourcesCount})`;
-  const primaryColumnHtml = `<div class="section"><h2>${esc(entryPath)}</h2><div id="md" class="mdview">${s && showPrimaryDoc ? "Loading…" : s ? '<p class="faint">Primary skill document is not bundled in this index snapshot. Visit the upstream source link below.</p>' : '<p class="faint">Primary skill document not stored.</p>'}</div></div>
-        <div class="section"><h2>Package files</h2><div id="tree" class="tree"></div></div>`;
+      ? `${d.sourcesForVersion.replace("{ver}", activeVersion.shortLabel)} (${activeSourcesCount})`
+      : `${d.sourcesTitle} (${activeSourcesCount})`;
+  const primaryColumnHtml = `<div class="section"><h2>${esc(entryPath)}</h2><div id="md" class="mdview">${s && showPrimaryDoc ? esc(d.loadingSkill) : s ? `<p class="faint">${esc(d.primaryNotBundled)}</p>` : `<p class="faint">${esc(d.primaryNotStored)}</p>`}</div></div>
+        <div class="section"><h2>${esc(d.packageFiles)}</h2><div id="tree" class="tree"></div></div>`;
+
+  const objId = v?.objectId || o?.objectId;
+  const installPanelHtml = objId
+    ? `<div class="install-panel" id="install-panel">
+      <div class="install-panel-head">
+        <span class="install-panel-title">${esc(d.installPanelTitle)}</span>
+        <div class="agent-tabs" role="group" aria-label="Select target agent">
+          ${INSTALL_AGENTS.map(([key, label]) => `<button type="button" class="agent-tab" aria-pressed="false" data-install-agent="${esc(key)}">${esc(label)}</button>`).join("")}
+        </div>
+      </div>
+      <div class="install-body" id="install-body" aria-live="polite">
+        <div class="install-hint">${esc(d.installHintPrefix)} <a href="#/connect">${esc(d.installGuideLink)}</a>.</div>
+      </div>
+    </div>`
+    : "";
 
   app.innerHTML = `<div class="detail">
-    <a class="back" href="#/">‹ Back to skills</a>
+    <a class="back" href="#/">${esc(d.backToLibrary)}</a>
     <div class="detail-head">
       <h1 class="detail-name">${esc(s?.name || v?.name || o?.name || "")}</h1>
       <div class="detail-sub">
         ${author ? `<span>@${esc(author)}</span>` : ""}
         ${primaryPlatform ? `<span class="badge-src ${srcClass(primaryPlatform)}">${esc(primaryPlatform)}</span>` : ""}
-        ${totalObjectSources > 1 ? `<span class="badge-multi">${totalObjectSources} sources</span>` : ""}
-        ${totalDownloads != null ? `<span class="stat">↓ ${fmt(totalDownloads)} downloads</span>` : ""}
-        ${totalInstalls ? `<span class="stat">${fmt(totalInstalls)} installs</span>` : ""}
+        ${totalObjectSources > 1 ? `<span class="badge-multi">${totalObjectSources} ${esc(d.sourcesUnit)}</span>` : ""}
+        ${totalDownloads != null ? `<span class="stat">↓ ${fmt(totalDownloads)} ${esc(d.downloadsUnit)}</span>` : ""}
+        ${totalInstalls ? `<span class="stat">${fmt(totalInstalls)} ${esc(d.installsUnit)}</span>` : ""}
         ${verControl}
       </div>
     </div>
     <div class="detail-desc">${esc(s?.classification?.aiSummary || s?.description || v?.description || "")}</div>
     ${tagsHtml}
+    ${installPanelHtml}
     <div class="detail-grid">
       <div>
         ${primaryColumnHtml}
       </div>
       <div>
-        <div class="section"><h2>Metadata</h2>${metaRows ? `<table class="meta">${metaRows}</table>` : '<p class="faint">No detailed metadata available.</p>'}</div>
+        <div class="section"><h2>${esc(d.metadata)}</h2>${metaRows ? `<table class="meta">${metaRows}</table>` : `<p class="faint">${esc(d.noMetadata)}</p>`}</div>
       </div>
     </div>
-    <div class="section"><h2>${esc(sourcesTitle)}</h2>${activeSourcesCount ? sourcesHtml : '<p class="faint">No upstream source links available for this version.</p>'}</div>
+    <div class="section"><h2>${esc(sourcesTitle)}</h2>${activeSourcesCount ? sourcesHtml : `<p class="faint">${esc(d.noSources)}</p>`}</div>
   </div>`;
 
   const verSel = $("#obj-version");
-  const objId = v?.objectId || o?.objectId;
   if (verSel && objId) {
     verSel.addEventListener("change", (e) => go(`#/object/${encodeURIComponent(objId)}/${encodeURIComponent(e.target.value)}`));
   }
+  if (objId) {
+    document.querySelectorAll(".agent-tab[data-install-agent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const agent = btn.dataset.installAgent;
+        document.querySelectorAll(".agent-tab[data-install-agent]").forEach((b) => {
+          const isActive = b.dataset.installAgent === agent;
+          b.classList.toggle("active", isActive);
+          b.setAttribute("aria-pressed", isActive ? "true" : "false");
+        });
+        loadInstallHandoff(objId, activeVersionId, agent);
+      });
+    });
+  }
 
   ++mdRequest;
+  ++installRequest;
   const treeFiles = (s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
   if (s && showPrimaryDoc) {
     renderSkillMd(s.id, entryPath);
@@ -792,9 +1382,78 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   renderTree(s?.id || "", treeFiles, entryPath, allowFiles);
 }
 
+async function loadInstallHandoff(objectId, versionId, agent) {
+  const mine = ++installRequest;
+  const expectedHash = location.hash;
+  const d = L();
+  const body = $("#install-body");
+  if (!body) return;
+  body.innerHTML = `<div class="install-hint">${esc(d.verifyingUpstream.replace("{agent}", agent))}</div>`;
+  const params = new URLSearchParams({ agent });
+  if (versionId) params.set("versionId", versionId);
+  try {
+    const r = await fetch(`${API}/api/objects/${encodeURIComponent(objectId)}/install?${params}`);
+    if (mine !== installRequest || location.hash !== expectedHash) return;
+    const target = $("#install-body");
+    if (!target) return;
+    if (r.status === 429) {
+      target.innerHTML = `<div class="install-hint">${esc(d.rateLimited)}</div>`;
+      return;
+    }
+    if (!r.ok) {
+      target.innerHTML = `<div class="install-hint">${esc(d.installUnavailable)}</div>`;
+      return;
+    }
+    const data = await r.json();
+    if (mine !== installRequest || location.hash !== expectedHash) return;
+    const inst = data?.installation;
+    if (!inst) {
+      target.innerHTML = `<div class="install-hint">${esc(d.noHandoff)}</div>`;
+      return;
+    }
+    const safeSrc = safeUrl(inst.sourceUrl);
+    if (inst.status === "verified" && Array.isArray(inst.argv) && inst.argv.length > 0) {
+      const cmd = formatArgv(inst.argv);
+      const metaBits = [
+        inst.provider ? `${d.providerLabel}: ${inst.provider}` : null,
+        inst.publisher ? `${d.publisherLabel}: @${inst.publisher}` : null,
+        inst.license ? `${d.licenseLabel}: ${inst.license}` : null,
+      ].filter(Boolean);
+      target.innerHTML = `<div class="code-bar">
+          <code id="install-cmd">${esc(cmd)}</code>
+          <button type="button" id="install-copy-btn" class="copy-btn">${esc(d.copy)}</button>
+        </div>
+        <div class="install-meta">
+          <span class="pill ok">${esc(d.verifiedUpstream)}</span>
+          ${metaBits.map((b) => `<span>${esc(b)}</span>`).join("")}
+          ${safeSrc ? `<a href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer">${esc(d.viewUpstream)}</a>` : ""}
+        </div>`;
+      $("#install-copy-btn")?.addEventListener("click", (e) => copyText(cmd, e.currentTarget));
+      return;
+    }
+    const reasonText =
+      d.installReasons?.[inst.reason] ||
+      EN_DICT.installReasons[inst.reason] ||
+      d.installUnavailable;
+    if (safeSrc) {
+      target.innerHTML = `<div class="install-link-row">
+        <span class="install-hint">${esc(reasonText)}</span>
+        <a class="install-link-btn" href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer">${esc(d.openUpstream)}</a>
+      </div>`;
+    } else {
+      target.innerHTML = `<div class="install-hint">${esc(reasonText)}</div>`;
+    }
+  } catch {
+    if (mine !== installRequest || location.hash !== expectedHash) return;
+    const target = $("#install-body");
+    if (target) target.innerHTML = `<div class="install-hint">${esc(d.installUnavailable)}</div>`;
+  }
+}
+
 async function renderSkillMd(id, filePath) {
   const mine = ++mdRequest;
   const expectedHash = location.hash;
+  const d = L();
   try {
     const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`);
     if (mine !== mdRequest || location.hash !== expectedHash) return;
@@ -806,12 +1465,12 @@ async function renderSkillMd(id, filePath) {
       el.innerHTML = md(txt);
       if (el.previousElementSibling) el.previousElementSibling.textContent = filePath;
     } else {
-      el.innerHTML = `<p class="faint">Primary skill document not stored locally. See the upstream source links below.</p>`;
+      el.innerHTML = `<p class="faint">${esc(d.primaryNotStored)}</p>`;
     }
   } catch {
     if (mine !== mdRequest || location.hash !== expectedHash) return;
     const el = $("#md");
-    if (el) el.innerHTML = `<p class="faint">Primary skill document not stored locally.</p>`;
+    if (el) el.innerHTML = `<p class="faint">${esc(d.primaryNotStored)}</p>`;
   }
 }
 
@@ -824,9 +1483,10 @@ function isPrimaryTreeFile(filePath, entryPath) {
 
 function renderTree(id, files, entryPath = "SKILL.md", allowCompanionFiles = false) {
   const el = $("#tree");
+  const d = L();
   if (!el) return;
   if (!files || !files.length) {
-    el.innerHTML = `<div class="faint" style="padding:12px">No file tree.</div>`;
+    el.innerHTML = `<div class="faint" style="padding:12px">${esc(d.noFileTree)}</div>`;
     return;
   }
   let hasReadonlyCompanion = false;
@@ -836,7 +1496,7 @@ function renderTree(id, files, entryPath = "SKILL.md", allowCompanionFiles = fal
       const clickable = isPrimary || allowCompanionFiles;
       if (!clickable) hasReadonlyCompanion = true;
       const cls = clickable ? `tree-file${isPrimary ? " active" : ""}` : "tree-file readonly";
-      const titleAttr = clickable ? "" : ' title="Companion file preview is disabled on public deployments; view via upstream source link below"';
+      const titleAttr = clickable ? "" : ` title="${esc(d.readonlyTreeNote)}"`;
       return `<div class="${cls}"${clickable ? ` data-file-id="${esc(id)}" data-file-path="${esc(f.path)}"` : ""}${titleAttr}>
        <span class="path">${esc(f.path)}</span>
        <span class="sz">${fmt(f.size)}b</span>
@@ -847,7 +1507,7 @@ function renderTree(id, files, entryPath = "SKILL.md", allowCompanionFiles = fal
   if (hasReadonlyCompanion) {
     el.insertAdjacentHTML(
       "beforeend",
-      `<div class="tree-note">Only the primary document is previewed publicly; companion files are listed for structure only. Visit the upstream source link below to inspect full files.</div>`,
+      `<div class="tree-note">${esc(d.readonlyTreeNote)}</div>`,
     );
   }
   el.querySelectorAll(".tree-file[data-file-path]").forEach((row) => {
@@ -875,22 +1535,28 @@ async function viewFile(id, filePath, rowEl, entryPath = "SKILL.md") {
       target.innerHTML = isMd ? md(txt) : `<pre><code>${esc(txt)}</code></pre>`;
       if (target.previousElementSibling) target.previousElementSibling.textContent = filePath;
     } else {
-      target.innerHTML = `<p class="faint">“${esc(filePath)}” is not available in local storage. Visit the upstream repository to view full source files.</p>`;
+      const d = L();
+      target.innerHTML = `<p class="faint">${esc((d.fileUnavailable || EN_DICT.fileUnavailable).replace("{file}", filePath))}</p>`;
     }
   } catch {
     if (mine !== mdRequest || location.hash !== expectedHash) return;
+    const d = L();
     const target = $("#md");
-    if (target) target.innerHTML = `<p class="faint">Failed to load “${esc(filePath)}”.</p>`;
+    if (target) target.innerHTML = `<p class="faint">${esc((d.fileLoadFailed || EN_DICT.fileLoadFailed).replace("{file}", filePath))}</p>`;
   }
 }
 
 const updState = { id: null };
 
 async function renderUpdates() {
-  app.innerHTML = `<div class="wrap"><div class="loading">Loading refresh history…</div></div>`;
+  const mine = ++updRequest;
+  const expectedHash = location.hash;
+  const u = L().updates || EN_DICT.updates;
+  app.innerHTML = `<div class="wrap"><div class="loading">${esc(u.loadingHistory)}</div></div>`;
   const list = await getJSON(`${API}/update-reports`);
+  if (mine !== updRequest || location.hash !== expectedHash) return;
   if (!list || list.error || !list.data?.length) {
-    app.innerHTML = `<div class="wrap"><div class="empty">No refresh report yet — it appears after the first scheduled refresh.</div></div>`;
+    app.innerHTML = `<div class="wrap"><div class="empty">${esc(u.noReport)}</div></div>`;
     return;
   }
   const rows = list.data;
@@ -902,20 +1568,20 @@ async function renderUpdates() {
       <td>${esc((r.runAt || r.id).replace("T", " ").slice(0, 19))}</td>
       <td class="${(r.netDelta ?? 0) >= 0 ? "ok-t" : "bad-t"}">${r.netDelta >= 0 ? "+" : ""}${esc(r.netDelta ?? "—")}</td>
       <td>${esc(r.corpusBefore ?? "—")} → ${esc(r.corpusAfter ?? "—")}</td>
-      <td>+${esc(r.addedCount ?? 0)} / -${esc(r.deletedCount ?? 0)}${typeof r.removedRealCount === "number" && r.deletedCount ? ` <span class="faint">(${esc(r.removedRealCount)} real · ${esc(r.churnedCount ?? 0)} churn)</span>` : ""}</td>
-      <td>${r.deploy === "deployed" ? '<span class="pill ok">deployed</span>' : `<span class="pill">${esc(r.deploy || "—")}</span>`}</td>
-      <td>${r.summaryOnly ? '<span class="faint">summary</span>' : ""}</td>
+      <td>+${esc(r.addedCount ?? 0)} / -${esc(r.deletedCount ?? 0)}${typeof r.removedRealCount === "number" && r.deletedCount ? ` <span class="faint">(${esc((u.realChurnMeta || EN_DICT.updates.realChurnMeta).replace("{real}", String(r.removedRealCount)).replace("{churn}", String(r.churnedCount ?? 0)))})</span>` : ""}</td>
+      <td>${r.deploy === "deployed" ? `<span class="pill ok">${esc(u.deployedLabel || "deployed")}</span>` : `<span class="pill">${esc(r.deploy || "—")}</span>`}</td>
+      <td>${r.summaryOnly ? `<span class="faint">${esc(u.summaryLabel || "summary")}</span>` : ""}</td>
     </tr>`,
     )
     .join("");
   app.innerHTML = `<div class="wrap rep">
-    <h1 class="page-h">Daily refresh report</h1>
-    <div class="rep-meta">${list.total} scheduled run${list.total === 1 ? "" : "s"} archived · newest first · click a row to inspect</div>
+    <h1 class="page-h">${esc(u.title)}</h1>
+    <div class="rep-meta">${esc(u.archivedMeta.replace("{n}", String(list.total)))}</div>
     <div class="rep-section">
-      <h2>Run history</h2>
-      <table class="meta upd-history"><thead><tr><th>run at (UTC)</th><th>net</th><th>corpus</th><th>added / removed</th><th>status</th><th></th></tr></thead><tbody>${rowHtml}</tbody></table>
+      <h2>${esc(u.runHistory)}</h2>
+      <div class="table-scroll"><table class="meta upd-history"><thead><tr><th>${esc(u.colRunAt)}</th><th>${esc(u.colNet)}</th><th>${esc(u.colCorpus)}</th><th>${esc(u.colDelta)}</th><th>${esc(u.colStatus)}</th><th></th></tr></thead><tbody>${rowHtml}</tbody></table></div>
     </div>
-    <div id="upd-detail" class="rep-section"><div class="faint">Loading report…</div></div>
+    <div id="upd-detail" class="rep-section"><div class="faint">${esc(u.loadingReport)}</div></div>
   </div>`;
   document.querySelectorAll("[data-upd]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -929,12 +1595,18 @@ async function renderUpdates() {
 }
 
 async function loadUpdateReport(id) {
+  const mine = ++updDetailRequest;
+  const expectedHash = location.hash;
+  const u = L().updates || EN_DICT.updates;
   const detail = document.getElementById("upd-detail");
   if (!detail) return;
-  detail.innerHTML = `<div class="faint">Loading report…</div>`;
+  detail.innerHTML = `<div class="faint">${esc(u.loadingReport)}</div>`;
   const r = await getJSON(`${API}/update-reports/${encodeURIComponent(id)}`);
+  if (mine !== updDetailRequest || location.hash !== expectedHash) return;
+  const target = document.getElementById("upd-detail");
+  if (!target) return;
   if (!r || r.error) {
-    detail.innerHTML = `<div class="empty">Report unavailable.</div>`;
+    target.innerHTML = `<div class="empty">${esc(u.unavailable)}</div>`;
     return;
   }
   const cap = (arr, n) => arr.slice(0, n);
@@ -949,37 +1621,37 @@ async function loadUpdateReport(id) {
       ? "re-ingested under a new content id (skill continues — not a removal)"
       : "reason not recorded");
   const skillRow = (s) =>
-    `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span>${s.assetClass ? `<span class="badge-ac">${esc(s.assetClass)}</span>` : ""}<span>${esc(s.name)}</span>${s.updated ? `<span class="pill" style="font-size:10px">↻ re-ingested</span>` : ""}</div>`;
+    `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span>${s.assetClass ? `<span class="badge-ac">${esc(s.assetClass)}</span>` : ""}<span>${esc(s.name)}</span>${s.updated ? `<span class="pill" style="font-size:10px">${esc(u.reingestedLabel || "↻ re-ingested")}</span>` : ""}</div>`;
   const removedRow = (s) =>
     `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span><span>${esc(s.name)}</span><span class="pill ${isChurn(s) ? "" : "warn"}" style="font-size:10px;max-width:460px;white-space:normal;text-align:left">${esc(reasonOf(s))}</span></div>`;
   const churned = deleted.filter(isChurn);
   const removed = deleted.filter((s) => !isChurn(s));
 
-  detail.innerHTML = `
-    <h2>Report — ${esc(r.runAt || id)}</h2>
-    <div class="rep-meta">corpus ${esc(r.corpusBefore ?? "—")} → ${esc(r.corpusAfter ?? "—")} (net ${r.netDelta >= 0 ? "+" : ""}${esc(r.netDelta ?? "—")}) · evaluated ${esc(r.classifiedNew ?? 0)}</div>
+  target.innerHTML = `
+    <h2>${esc(u.reportPrefix)}${esc(r.runAt || id)}</h2>
+    <div class="rep-meta">${esc(u.colCorpus)} ${esc(r.corpusBefore ?? "—")} → ${esc(r.corpusAfter ?? "—")} (${esc(u.colNet)} ${r.netDelta >= 0 ? "+" : ""}${esc(r.netDelta ?? "—")}) · ${esc(u.evaluatedLabel || "evaluated")} ${esc(r.classifiedNew ?? 0)}</div>
     ${
       r.summaryOnly
-        ? `<div class="faint">Historical run archived as summary only.</div>`
+        ? `<div class="faint">${esc(u.summaryOnlyNote)}</div>`
         : `
     <div class="rep-meta" style="margin-top:8px">
       <div class="rep-stages">${Object.entries(r.stages || {}).map(([k, v]) => `<span class="pill ${v === "ok" ? "ok" : ""}">${esc(k)}: ${esc(v)}</span>`).join("")}</div>
     </div>
-    <h3 style="margin-top:12px">Added (${added.length})</h3>
-    <div class="rep-list">${added.length ? cap(added, 60).map(skillRow).join("") : '<span class="faint">none this run</span>'}</div>
-    ${added.length > 60 ? `<div class="faint">…and ${added.length - 60} more</div>` : ""}
+    <h3 style="margin-top:12px">${esc(u.addedHeading)} (${added.length})</h3>
+    <div class="rep-list">${added.length ? cap(added, 60).map(skillRow).join("") : `<span class="faint">${esc(u.noneThisRun)}</span>`}</div>
+    ${added.length > 60 ? `<div class="faint">…+${added.length - 60}</div>` : ""}
     ${
       churned.length
-        ? `<h3 style="margin-top:12px">Updated — same skill, new content id (${churned.length})</h3>
+        ? `<h3 style="margin-top:12px">${esc(u.updatedHeading)} (${churned.length})</h3>
     <div class="rep-list">${cap(churned, 60).map(removedRow).join("")}</div>
-    ${churned.length > 60 ? `<div class="faint">…and ${churned.length - 60} more</div>` : ""}`
+    ${churned.length > 60 ? `<div class="faint">…+${churned.length - 60}</div>` : ""}`
         : ""
     }
-    <h3 style="margin-top:12px">Removed (${removed.length})</h3>
-    <div class="rep-list">${removed.length ? cap(removed, 60).map(removedRow).join("") : '<span class="faint">none this run</span>'}</div>
-    ${removed.length > 60 ? `<div class="faint">…and ${removed.length - 60} more</div>` : ""}`
+    <h3 style="margin-top:12px">${esc(u.removedHeading)} (${removed.length})</h3>
+    <div class="rep-list">${removed.length ? cap(removed, 60).map(removedRow).join("") : `<span class="faint">${esc(u.noneThisRun)}</span>`}</div>
+    ${removed.length > 60 ? `<div class="faint">…+${removed.length - 60}</div>` : ""}`
     }
-    <div class="faint rep-foot">Auto-generated by the daily incremental refresh pipeline.</div>`;
+    <div class="faint rep-foot">${esc(u.autoGenerated)}</div>`;
 }
 
 function safeDecode(s) {
@@ -990,11 +1662,184 @@ function safeDecode(s) {
   }
 }
 
+function renderConnect() {
+  syncNav("connect");
+  const d = L();
+  const c = d.connect || EN_DICT.connect;
+  let activeSkillTab = CONNECT_SKILL_TABS[0][0];
+  let activeMcpTab = CONNECT_MCP_TABS[0][0];
+  const prompts = c.starterPrompts || EN_DICT.connect.starterPrompts;
+  const trustCards = c.trustCards || EN_DICT.connect.trustCards;
+  const restSearchCmd =
+    'curl -fsSG https://skillplexity.com/api/objects/search \\\n  --data-urlencode "q=hedge fund 13F institutional holdings" \\\n  --data "market=US&accessPricing=free&limit=5"';
+  const restInstallCmd =
+    'curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"';
+  const skillTabLabel = (id, label) => (id === "universal" ? c.skillTabUniversal || label : label);
+  const mcpNoteFor = (id) => c.mcpNotes?.[id] || EN_DICT.connect.mcpNotes[id] || "";
+
+  app.innerHTML = `<div class="wrap connect-wrap">
+    <div class="connect-hero">
+      <div class="hero-eyebrow">${esc(c.eyebrow)}</div>
+      <h1>${esc(c.title)}</h1>
+      <p>${esc(c.subtitle)}</p>
+    </div>
+
+    <section class="connect-card">
+      <div class="connect-card-head">
+        <div>
+          <div class="connect-step">${esc(c.opt1Step)}</div>
+          <h2>${esc(c.opt1Title)}</h2>
+        </div>
+        <span class="pill ok">${esc(c.opt1Badge)}</span>
+      </div>
+      <p class="connect-card-desc">${esc(c.opt1Desc)}</p>
+      <div class="tab-row" role="tablist" aria-label="Skill CLI target agent">
+        ${CONNECT_SKILL_TABS.map(([id, label], idx) => `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" class="tab-btn${idx === 0 ? " active" : ""}" data-skill-tab="${esc(id)}">${esc(skillTabLabel(id, label))}</button>`).join("")}
+      </div>
+      <div class="code-bar">
+        <code id="connect-skill-cmd">${esc(CONNECT_SKILL_TABS[0][2])}</code>
+        <button type="button" id="connect-skill-copy" class="copy-btn">${esc(d.copy)}</button>
+      </div>
+      <div class="connect-note">${esc(c.opt1Note)}</div>
+      <div class="prompt-list">
+        ${prompts
+          .map(
+            ([tag, text], idx) => `<div class="prompt-card">
+            <div class="prompt-text">“${esc(text)}”</div>
+            <div class="prompt-foot">
+              <span class="prompt-tag">${esc(tag)}</span>
+              <button type="button" class="copy-btn" data-prompt-idx="${idx}">${esc(d.copyPrompt)}</button>
+            </div>
+          </div>`,
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="connect-card">
+      <div class="connect-card-head">
+        <div>
+          <div class="connect-step">${esc(c.opt2Step)}</div>
+          <h2>${esc(c.opt2Title)}</h2>
+        </div>
+        <span class="pill">https://skillplexity.com/mcp</span>
+      </div>
+      <p class="connect-card-desc">${esc(c.opt2Desc)}</p>
+      <div class="tab-row" role="tablist" aria-label="MCP client">
+        ${CONNECT_MCP_TABS.map(([id, label], idx) => `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" class="tab-btn${idx === 0 ? " active" : ""}" data-mcp-tab="${esc(id)}">${esc(label)}</button>`).join("")}
+      </div>
+      <div class="code-block">
+        <pre id="connect-mcp-cmd">${esc(CONNECT_MCP_TABS[0][2])}</pre>
+        <button type="button" id="connect-mcp-copy" class="copy-btn">${esc(d.copy)}</button>
+      </div>
+      <div class="connect-note" id="connect-mcp-note">${esc(mcpNoteFor(CONNECT_MCP_TABS[0][0]))}</div>
+      <div class="tool-list">
+        <div class="tool-item">
+          <code>search_skills</code>
+          <p>${esc(c.toolSearchDesc)}</p>
+        </div>
+        <div class="tool-item">
+          <code>get_skill</code>
+          <p>${esc(c.toolGetDesc)}</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="connect-card">
+      <div class="connect-card-head">
+        <div>
+          <div class="connect-step">${esc(c.opt3Step)}</div>
+          <h2>${esc(c.opt3Title)}</h2>
+        </div>
+        <a href="https://github.com/tonyyong/skillplexity/blob/main/docs/api.md" target="_blank" rel="noopener noreferrer">${esc(c.opt3Link)}</a>
+      </div>
+      <p class="connect-card-desc">${esc(c.opt3Desc)}</p>
+      <div class="code-block" style="margin-bottom:10px">
+        <pre>${esc(restSearchCmd)}</pre>
+        <button type="button" id="connect-rest-search-copy" class="copy-btn">${esc(d.copy)}</button>
+      </div>
+      <div class="code-block">
+        <pre>${esc(restInstallCmd)}</pre>
+        <button type="button" id="connect-rest-install-copy" class="copy-btn">${esc(d.copy)}</button>
+      </div>
+    </section>
+
+    <section class="connect-card">
+      <div class="connect-step">${esc(c.trustEyebrow)}</div>
+      <h2>${esc(c.trustTitle)}</h2>
+      <div class="trust-grid">
+        ${trustCards
+          .map(
+            ([title, desc]) => `<div class="trust-card">
+          <h3>${esc(title)}</h3>
+          <p>${esc(desc)}</p>
+        </div>`,
+          )
+          .join("")}
+      </div>
+    </section>
+  </div>`;
+
+  document.querySelectorAll('.tab-row[role="tablist"]').forEach((tl) => bindTablistKeyboard(tl));
+  document.querySelectorAll("[data-skill-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.skillTab;
+      const entry = CONNECT_SKILL_TABS.find((t) => t[0] === id);
+      if (!entry) return;
+      activeSkillTab = id;
+      document.querySelectorAll("[data-skill-tab]").forEach((b) => {
+        const isActive = b.dataset.skillTab === id;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-selected", isActive ? "true" : "false");
+      });
+      const el = $("#connect-skill-cmd");
+      if (el) el.textContent = entry[2];
+    });
+  });
+  $("#connect-skill-copy")?.addEventListener("click", (e) => {
+    const entry = CONNECT_SKILL_TABS.find((t) => t[0] === activeSkillTab) || CONNECT_SKILL_TABS[0];
+    copyText(entry[2], e.currentTarget);
+  });
+
+  document.querySelectorAll("[data-prompt-idx]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      const entry = prompts[Number(btn.dataset.promptIdx)];
+      if (entry) copyText(entry[1], e.currentTarget);
+    });
+  });
+
+  document.querySelectorAll("[data-mcp-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.mcpTab;
+      const entry = CONNECT_MCP_TABS.find((t) => t[0] === id);
+      if (!entry) return;
+      activeMcpTab = id;
+      document.querySelectorAll("[data-mcp-tab]").forEach((b) => {
+        const isActive = b.dataset.mcpTab === id;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-selected", isActive ? "true" : "false");
+      });
+      const cmdEl = $("#connect-mcp-cmd");
+      const noteEl = $("#connect-mcp-note");
+      if (cmdEl) cmdEl.textContent = entry[2];
+      if (noteEl) noteEl.textContent = mcpNoteFor(id);
+    });
+  });
+  $("#connect-mcp-copy")?.addEventListener("click", (e) => {
+    const entry = CONNECT_MCP_TABS.find((t) => t[0] === activeMcpTab) || CONNECT_MCP_TABS[0];
+    copyText(entry[2], e.currentTarget);
+  });
+
+  $("#connect-rest-search-copy")?.addEventListener("click", (e) => copyText(restSearchCmd, e.currentTarget));
+  $("#connect-rest-install-copy")?.addEventListener("click", (e) => copyText(restInstallCmd, e.currentTarget));
+}
+
 function route() {
   const h = location.hash.replace(/^#/, "").split("?")[0] || "/";
   const m = h.match(/^\/skill\/(.+)$/);
   const om = h.match(/^\/object\/([^/]+)(?:\/([^/]+))?$/);
   if (m) {
+    syncNav("library");
     const legacyId = safeDecode(m[1]);
     const expectedHash = location.hash;
     getJSON(`${API}/objects/resolve?skillId=${encodeURIComponent(legacyId)}`).then((resolved) => {
@@ -1003,8 +1848,12 @@ function route() {
       else renderDetail(legacyId);
     });
   } else if (om) {
+    syncNav("library");
     renderObject(safeDecode(om[1]), om[2] ? safeDecode(om[2]) : "");
+  } else if (h === "/connect" || h === "/install") {
+    renderConnect();
   } else if (h === "/updates") {
+    syncNav("library");
     renderUpdates();
   } else {
     renderLibrary();
@@ -1023,6 +1872,27 @@ function initTheme() {
   };
 }
 
-initTheme();
-window.addEventListener("hashchange", route);
-route();
+function initLangSwitch() {
+  document.querySelectorAll(".lang-btn[data-ui-lang]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.uiLang;
+      if (target && target !== uiLang) setUiLang(target);
+    });
+  });
+}
+
+async function boot() {
+  initTheme();
+  initLangSwitch();
+  if (uiLang === "zh") {
+    const loaded = await loadZhDict();
+    if (!loaded) uiLang = "en";
+  } else {
+    loadZhDict();
+  }
+  applyStaticChrome();
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+boot();

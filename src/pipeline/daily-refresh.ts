@@ -18,6 +18,7 @@ import {
   buildSkillDecisionInput,
   DEFAULT_V3_THRESHOLDS,
   deriveV3Classification,
+  reconcileSkillLanguage,
   SKILL_DECISION_QUESTIONS,
   V3_DECISION_PROMPT_VERSION,
 } from "../core/decision-questions.js";
@@ -840,6 +841,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       try {
         const res = await client.decide(input, SKILL_DECISION_QUESTIONS);
         const derived = deriveV3Classification(res.answers, DEFAULT_V3_THRESHOLDS);
+        derived.language = reconcileSkillLanguage(derived.language, c.obj.name, c.summary);
         if (derived.admitted) {
           batchAdmitted.push({
             c,
@@ -885,7 +887,10 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             language: derived.language,
             skillMd: c.primaryVer.ext.skillMd,
           });
-          if (res.summary) c.summary = res.summary;
+          if (res.summary) {
+            c.summary = res.summary;
+            derived.language = reconcileSkillLanguage(derived.language, c.obj.name, c.summary);
+          }
           if (res.tags.length > 0) c.tags = res.tags;
         } catch (err) {
           console.warn(

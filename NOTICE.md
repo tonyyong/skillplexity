@@ -20,6 +20,10 @@ Skillplexity is an **indexing, classification, and discovery engine** for public
 
 If you are the author or copyright holder of an indexed skill and want it **removed**, **delisted**, or have its **attribution corrected**, please follow the procedure in [`DATA_POLICY.md`](./DATA_POLICY.md). Valid requests are processed promptly and permanently block the skill from future automated crawls.
 
+## 4. Brand & Trademark Notice
+
+The MIT License covers the project's original software, schema, taxonomy, interface, and documentation, and does not grant trademark or branding rights. The **Skillplexity** name, visual identity, logos, and `skillplexity.com` brand marks remain the property of the project author. If you self-host, fork, or redistribute modified versions publicly, please replace the brand name and visual marks so your deployment is clearly distinguished from the official `skillplexity.com` service.
+
 ---
 
 *Disclaimer: This notice describes project policy and operational safeguards; it does not constitute formal legal advice.*

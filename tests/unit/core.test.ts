@@ -7,6 +7,7 @@ import {
   deriveV3Classification,
   detectMissingPackageFiles,
   extractEnvVarNames,
+  reconcileSkillLanguage,
 } from "../../src/core/decision-questions.js";
 import { dotInt8, l2Normalize, quantizeInt8, type DecisionAnswer } from "../../src/core/gemini-client.js";
 import {
@@ -278,5 +279,14 @@ describe("cross-platform version resolution", () => {
 
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 400: prohibited_content"))).toBe(true);
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 429: rate limit prohibited_content"))).toBe(false);
+  });
+
+  it("reconciles skill language when name or summary uses CJK/Kana/Hangul scripts", () => {
+    expect(reconcileSkillLanguage("en", "\u80a1\u7968\u57fa\u672c\u9762\u5206\u6790 Skill", "English summary")).toBe("zh");
+    expect(reconcileSkillLanguage("ja", "\u682a\u5f0f\u5206\u6790", "Japanese summary")).toBe("ja");
+    expect(reconcileSkillLanguage("en", "\u682a\u5f0f\u30c1\u30e3\u30fc\u30c8", "English summary")).toBe("ja");
+    expect(reconcileSkillLanguage("en", "\uc8fc\uc2dd \ubd84\uc11d Skill", "English summary")).toBe("ko");
+    expect(reconcileSkillLanguage("en", "Finance Report Analyzer", "\u8be5\u6280\u80fd\u4ece\u7528\u6237\u4e0a\u4f20\u7684\u6587\u4ef6\u4e2d\u63d0\u53d6\u8d22\u52a1\u6570\u636e\u5e76\u751f\u6210\u5206\u6790\u62a5\u544a")).toBe("zh");
+    expect(reconcileSkillLanguage("en", "allstock-data", "Stock market data skill for A\u80a1, HK, and US equities.")).toBe("en");
   });
 });

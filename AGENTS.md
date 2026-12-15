@@ -37,7 +37,7 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 
 ### Always
 - Work on a feature branch or worktree and merge via Pull Request (`Squash and Merge`).
-- Write 100% pure English in all code, tests, and config files (`README.zh-CN.md` is the only non-English file).
+- Write 100% pure English in all code, tests, and config files (`README.zh-CN.md` and `web/i18n/*.json` are the only localized files).
 - Keep all production source, test, web, and config files strictly free of code comments; put architectural explanations in `docs/`.
 - Run `npm run typecheck`, `npm run lint`, `npm test`, and an independent code review before finishing any task.
 - Update `docs/` whenever routes, env vars, schema, or pipeline behavior change.
@@ -52,5 +52,5 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 ### Never
 - Never push directly to `main`.
 - Never commit `.env`, API keys, `data/corpus/`, raw third-party `SKILL.md` archives, personal filesystem paths, GCP project IDs, or personal Cloud Run deployment scripts.
-- Never add code comments or non-English prose in `src/`, `web/`, `tests/`, or `config/`.
+- Never add code comments or non-English prose in `src/`, `web/` (outside `web/i18n/*.json`), `tests/`, or `config/`.
 - Never expose third-party package downloads publicly.

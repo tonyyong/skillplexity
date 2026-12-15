@@ -2,11 +2,80 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**The open discovery catalog and search engine for investment-domain AI agent skills.**
+[![Live Catalog](https://img.shields.io/badge/Live-skillplexity.com-e0623a?style=flat-square)](https://skillplexity.com)
+[![Curated Skills](https://img.shields.io/badge/Skills-9%2C300%2B-3fb950?style=flat-square)](https://skillplexity.com)
+[![Remote MCP](https://img.shields.io/badge/MCP-skillplexity.com%2Fmcp-58a6ff?style=flat-square)](https://skillplexity.com/#/connect)
+[![Platforms](https://img.shields.io/badge/Platforms-6-a371f7?style=flat-square)](https://skillplexity.com)
+[![Languages](https://img.shields.io/badge/Languages-6-2dd4bf?style=flat-square)](https://skillplexity.com)
+[![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=flat-square)](./LICENSE)
 
-**9,300+ curated investment skills** · **6 upstream platforms** · **6-language discovery** · **7 structured investing dimensions** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)**
+**The open-source Investor Skill Library and discovery engine for investment-domain AI agent skills.**
 
-![Skillplexity — Investment Skill Library](./docs/assets/homepage.png)
+**9,300+ curated investment skills** · **6 upstream platforms** · **6-language discovery** · **7 structured investing dimensions** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)** · Setup guide at **[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
+
+![Skillplexity — Investor Skill Library](./docs/assets/homepage.png)
+
+---
+
+## Use With Your AI Agent (30 Seconds)
+
+Plug Skillplexity into **Codex**, **Claude Code**, **Antigravity**, **Pi**, **Cursor**, **Windsurf**, or any MCP-compatible agent — zero API keys and zero local servers required.
+
+### 1. Install the Discovery Skill (Recommended)
+
+Gives your agent the [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) workflow to search with strict market/asset/pricing filters, inspect required API keys, verify pinned commits, and ask your consent before installing any skill:
+
+```bash
+# Universal installer (interactive agent selection)
+npx skills add tonyyong/skillplexity --skill find-investment-skills
+
+# Or target a specific agent directly:
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a codex
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a claude-code
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a antigravity
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a pi
+```
+
+Then ask your agent naturally:
+* *"Find a free skill that tracks hedge fund 13F holdings or SEC Form 4 insider buying with no paid API key, and verify its upstream source before installing."*
+* *"Search Skillplexity for earnings call transcript and guidance analysis skills, compare their required API keys, and shortlist the top 3."*
+* *"Find skills for unusual options flow or Polymarket prediction market arbitrage, show their access constraints and licenses, and ask before installing."*
+
+### 2. Connect Remote MCP (`https://skillplexity.com/mcp`)
+
+Read-only Streamable HTTP MCP server exposing `search_skills` and `get_skill`:
+
+```bash
+# Claude Code (one-liner)
+claude mcp add --transport http skillplexity https://skillplexity.com/mcp
+
+# Codex CLI (one-liner)
+codex mcp add skillplexity --url https://skillplexity.com/mcp
+```
+
+For **Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`), or **Antigravity** (`~/.gemini/config/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "skillplexity": {
+      "url": "https://skillplexity.com/mcp"
+    }
+  }
+}
+```
+
+### 3. Direct REST API
+
+```bash
+# Search verified investment skills
+curl -fsSG https://skillplexity.com/api/objects/search \
+  --data-urlencode "q=hedge fund 13F institutional holdings" \
+  --data "market=US&accessPricing=free&limit=5"
+
+# Resolve a verified upstream install command for Codex / Claude Code / Antigravity / Pi / OpenClaw
+curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
+```
 
 ---
 
@@ -19,7 +88,7 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
 * General skill directories mix real investing tools with unrelated coding helpers, thin marketing blurbs, and broken stubs missing their scripts or data.
 * Investors cannot filter by what actually matters to a decision: *Which market? Which asset class? Tool or investing methodology? Runs out of the box, requires an API key, or sits behind a paid subscription?*
 
-**Our goal** is to maintain an open, barrier-free **Investment Skill Library** so anyone building or using investing agents can discover trustworthy skills in seconds, compare versions across platforms, and go straight to the author's original source — while providing a clean, structured API foundation for downstream evaluation frameworks, MCP servers, and agent workflows.
+**Our goal** is to maintain an open, barrier-free **Investor Skill Library** so anyone building or using investing agents can discover trustworthy skills in seconds, compare versions across platforms, and install safely from the author's original source — while providing a clean, structured API and MCP foundation for downstream evaluation frameworks and agent workflows.
 
 ---
 
@@ -31,17 +100,17 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
   * **Market**: `CN_A` · `HK` · `US` · `CA` · `Global`
   * **Asset Class**: `Stock` · `Fund / ETF` · `Bond` · `Option` · `Futures` · `Commodity` · `Crypto` · `FX`
   * **Investment Philosophy**: `Value` · `Growth` · `Indexing` · `Arbitrage` · `Timing` · `Charting` · `Info-driven` · `Alternatives` · `Neutral`
-  * **Access Model**: `Free` (no key required) · `Free with Key` (free API key) · `Freemium` (free tier + paid upgrades) · `Paid` (paid API/subscription)
+  * **Access & Cost Constraints**: `Free` (no key required) · `Free with Key` (free API key) · `Freemium` (free tier + paid upgrades) · `Paid` (paid API/subscription)
   * **Language**: `English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
 * **Cross-Lingual High-Precision Search (EN, ZH, JA, KO, ES, FR)**: Understands multilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise.
+* **One-Click Verified Install Handoffs**: Pick your agent (`codex`, `claude-code`, `antigravity`, `pi`, or `openclaw`) right on any skill detail page or via API to verify the upstream source, pin exact 40-char GitHub commits, and copy a shell-free install command.
 * **Inspect Primary Skill Docs & Directory Structure**: Preview each skill's primary entry document (`SKILL.md` or custom entry doc) and package directory structure directly in the web UI, with direct links to upstream publishers.
 * **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
-* **Integrate via REST API, Remote MCP, or First-Party Discovery Skill**: Search via `GET https://skillplexity.com/api/objects/search`, resolve verified upstream install handoffs for **5 agents** (`codex`, `claude-code`, `openclaw`, `antigravity`, `pi`) via `GET https://skillplexity.com/api/objects/:objectId/install`, connect remote MCP clients to `https://skillplexity.com/mcp` (`search_skills`, `get_skill`), or use the bundled [`skills/find-investment-skills/SKILL.md`](./skills/find-investment-skills/SKILL.md) workflow.
 
 ---
 
-## Quickstart
+## Self-Host & Local Development
 
 Requires **Node.js 24+**.
 
@@ -52,7 +121,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000/` — the server boots immediately with a bundled demo catalog so you can try search, filters, and detail views with zero API keys.
+Open `http://localhost:3000/` — the server boots immediately with a bundled demo catalog so you can try search, filters, install handoffs, and detail views with zero API keys.
 
 To load the full 9,300+ skill metadata index snapshot or enable semantic hybrid search:
 
@@ -94,7 +163,7 @@ skillplexity/
 │   └── identity/         # Canonical types, fingerprinting, and semver utilities
 ├── skills/               # First-party discovery skill (find-investment-skills)
 ├── data/curation/        # 6-language ontology relevance seeds, blocklist, and discovery queries
-├── web/                  # Vanilla SPA (Skill Library, Detail, Daily Refresh Reports)
+├── web/                  # Vanilla SPA (Investor Skill Library, Connect & Install, Detail, Daily Refresh)
 ├── data/demo/            # Compact synthetic demo database for zero-key local runs & CI
 ├── deploy/               # macOS launchd daily-refresh template
 ├── tests/                # Unit, regression, and deployment smoke tests

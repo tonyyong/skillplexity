@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { except } from "hono/combine";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import {
@@ -23,6 +24,21 @@ import {
   type SearchFilters,
 } from "../core/search-engine.js";
 import {
+  InstallResolver,
+  isSupportedAgent,
+  type InstallResolverOptions,
+  type TargetAgent,
+} from "./install.js";
+import {
+  createSkillplexityMcpHandler,
+  type SearchExecutionResult,
+} from "./mcp.js";
+import {
+  extractClientKey,
+  SlidingWindowRateLimiter,
+  type RateLimitConfig,
+} from "./rate-limit.js";
+import {
   extractFileFromZipBytes,
   getGcsBucketName,
   PackageStorageUpstreamError,
@@ -36,10 +52,11 @@ function isPublicPackageDownloadEnabled(): boolean {
   return process.env.ENABLE_PACKAGE_DOWNLOAD?.trim().toLowerCase() === "true";
 }
 
-function isPackageDownloadAllowed(authHeader: string | undefined): boolean {
-  if (isPublicPackageDownloadEnabled()) {
-    return true;
-  }
+function isPublicFileInspectionEnabled(): boolean {
+  return process.env.ENABLE_FILE_INSPECTION?.trim().toLowerCase() === "true";
+}
+
+function isValidDownloadBearer(authHeader: string | undefined): boolean {
   const token = process.env.PACKAGE_DOWNLOAD_TOKEN?.trim();
   if (!token || !authHeader) return false;
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
@@ -47,6 +64,22 @@ function isPackageDownloadAllowed(authHeader: string | undefined): boolean {
   const a = crypto.createHash("sha256").update(match[1]).digest();
   const b = crypto.createHash("sha256").update(token).digest();
   return crypto.timingSafeEqual(a, b);
+}
+
+function isPackageDownloadAllowed(authHeader: string | undefined): boolean {
+  return isPublicPackageDownloadEnabled() || isValidDownloadBearer(authHeader);
+}
+
+function isFileInspectionAllowed(authHeader: string | undefined): boolean {
+  return isPublicFileInspectionEnabled() || isValidDownloadBearer(authHeader);
+}
+
+function fileInspectionHeaders(): Record<string, string> {
+  const isPublic = isPublicFileInspectionEnabled();
+  return {
+    "Content-Type": "text/plain; charset=utf-8",
+    ...(isPublic ? {} : { "Cache-Control": "private, no-store", Vary: "Authorization" }),
+  };
 }
 
 function safeDownloadFilename(zipKey: string): string {
@@ -261,9 +294,64 @@ export interface V3AppOptions {
   dbPath?: string;
   geminiClient?: GeminiV3Client | null;
   enableLogger?: boolean;
+  installResolver?: InstallResolver;
+  installResolverOptions?: InstallResolverOptions;
+  ingressRateLimit?: RateLimitConfig;
+  probeRateLimit?: RateLimitConfig;
+  extraAllowedMcpOrigins?: readonly string[];
 }
 
-export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseSync; startupMs: number } {
+interface QuerySearchExecution {
+  cards: V3ObjectCard[];
+  likelihoodById: Map<string, number>;
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasMore: boolean;
+  abstained: boolean;
+  reason?: string;
+  poolSize?: number;
+  stage1Ms?: number;
+  stage2Ms?: number;
+}
+
+const ALLOWED_INSTALL_QUERY_KEYS = new Set(["versionId", "agent"]);
+
+function parseInstallQuery(
+  rawUrl: string,
+): { ok: true; versionId?: string; agent: TargetAgent | null } | { ok: false; message: string } {
+  const url = new URL(rawUrl);
+  const seen = new Set<string>();
+  for (const [key, value] of url.searchParams.entries()) {
+    if (!ALLOWED_INSTALL_QUERY_KEYS.has(key)) {
+      return { ok: false, message: `Unknown query parameter "${key}".` };
+    }
+    if (seen.has(key)) {
+      return { ok: false, message: `Repeated query parameter "${key}".` };
+    }
+    seen.add(key);
+    if (!value.trim()) {
+      return { ok: false, message: `Query parameter "${key}" must not be empty.` };
+    }
+  }
+  const versionId = url.searchParams.get("versionId")?.trim() || undefined;
+  const rawAgent = url.searchParams.get("agent")?.trim();
+  if (rawAgent !== undefined) {
+    if (!isSupportedAgent(rawAgent)) {
+      return { ok: false, message: `Unsupported agent "${rawAgent}".` };
+    }
+    return { ok: true, versionId, agent: rawAgent };
+  }
+  return { ok: true, versionId, agent: null };
+}
+
+export function createV3App(opts: V3AppOptions = {}): {
+  app: Hono;
+  db: DatabaseSync;
+  startupMs: number;
+  installResolver: InstallResolver;
+} {
   const tBoot = Date.now();
   const dbPath = opts.dbPath ?? resolveV3DbPath();
   const db = openV3Db(dbPath, true);
@@ -276,10 +364,22 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
         ? new GeminiV3Client()
         : null;
   const searchEngine = client ? new HybridSearchEngine(db, client, searchDocs) : null;
+  const ingressLimiter = new SlidingWindowRateLimiter(
+    opts.ingressRateLimit ?? { maxRequests: 120, windowMs: 60_000 },
+  );
+  const probeLimiter = new SlidingWindowRateLimiter(
+    opts.probeRateLimit ?? { maxRequests: 30, windowMs: 60_000 },
+  );
+  const installResolver =
+    opts.installResolver ??
+    new InstallResolver({
+      probeLimiter,
+      ...(opts.installResolverOptions ?? {}),
+    });
   const startupMs = Date.now() - tBoot;
 
   const app = new Hono();
-  app.use("*", cors());
+  app.use("*", except("/mcp", cors()));
   if (opts.enableLogger !== false) {
     app.use("*", logger());
   }
@@ -291,6 +391,7 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
       engine: "skill-library-v3",
       objects: count,
       hybridSearchReady: searchEngine !== null,
+      fileInspectionEnabled: isPublicFileInspectionEnabled(),
       gcsBucket: getGcsBucketName(),
       startupMs,
     });
@@ -309,39 +410,12 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
     });
   });
 
-  app.get("/objects/search", async (c) => {
-    const q = (c.req.query("q") ?? "").trim();
-    const page = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
-    const limit = Math.max(1, Math.min(50, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
-    const sortParam = c.req.query("sort");
-    const sort: "downloads" | "quality" | "recent" =
-      sortParam === "quality" || sortParam === "recent" ? sortParam : "downloads";
-
-    const filters: SearchFilters = {
-      market: c.req.query("market") || undefined,
-      contentType: c.req.query("contentType") || undefined,
-      family: c.req.query("family") || undefined,
-      authTier: c.req.query("authTier") || undefined,
-      accessPricing: c.req.query("accessPricing") || undefined,
-      assetClass: c.req.query("assetClass") || undefined,
-      language: c.req.query("language") || undefined,
-      updatedWithin: c.req.query("updatedWithin") || undefined,
-    };
-
-    if (!q) {
-      const res = browseV3Objects(db, { ...filters, sort }, page, limit);
-      return c.json({
-        mode: "browse",
-        total: res.total,
-        page: res.page,
-        limit: res.pageSize,
-        totalPages: res.totalPages,
-        hasMore: res.page < res.totalPages,
-        abstained: false,
-        data: res.items.map((card) => cardToSearchResult(card)),
-      });
-    }
-
+  const executeQuerySearch = async (
+    q: string,
+    filters: SearchFilters,
+    page: number,
+    limit: number,
+  ): Promise<QuerySearchExecution> => {
     if (searchEngine) {
       try {
         const sr = await searchEngine.search(q, filters, { page, pageSize: limit });
@@ -350,9 +424,9 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
           sr.items.map((h) => h.objectId),
         );
         const likelihoodById = new Map(sr.items.map((h) => [h.objectId, h.likelihood]));
-        return c.json({
-          mode: "search",
-          query: q,
+        return {
+          cards,
+          likelihoodById,
           page: sr.page,
           limit: sr.pageSize,
           total: sr.verifiedSoFar,
@@ -363,8 +437,7 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
           poolSize: sr.poolSize,
           stage1Ms: sr.stage1Ms,
           stage2Ms: sr.stage2Ms,
-          data: cards.map((card) => cardToSearchResult(card, likelihoodById.get(card.objectId))),
-        });
+        };
       } catch (err) {
         console.error("[v3/search] Gemini hybrid search fallback to FTS5:", err);
       }
@@ -376,7 +449,16 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
       .filter((t) => t.length >= 2 || /[\u4e00-\u9fff]/u.test(t))
       .slice(0, 12);
     if (tokens.length === 0) {
-      return c.json({ mode: "search", query: q, page, limit, total: 0, totalPages: 1, hasMore: false, abstained: true, data: [] });
+      return {
+        cards: [],
+        likelihoodById: new Map(),
+        page,
+        limit,
+        total: 0,
+        totalPages: 1,
+        hasMore: false,
+        abstained: true,
+      };
     }
     const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
     const sqlClauses = ["objects_fts MATCH ?"];
@@ -437,18 +519,80 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
       rows.map((r) => r.object_id),
     );
     const totalPages = Math.max(1, Math.ceil(totalRow.total / limit));
-    return c.json({
-      mode: "search",
-      query: q,
+    return {
+      cards,
+      likelihoodById: new Map(),
       page,
       limit,
       total: totalRow.total,
       totalPages,
       hasMore: page < totalPages,
       abstained: totalRow.total === 0,
-      data: cards.map((card) => cardToSearchResult(card)),
+    };
+  };
+
+  const handleObjectsSearch = async (c: Context): Promise<Response> => {
+    const q = (c.req.query("q") ?? "").trim();
+    const page = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
+    const limit = Math.max(1, Math.min(50, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
+    const sortParam = c.req.query("sort");
+    const sort: "downloads" | "quality" | "recent" =
+      sortParam === "quality" || sortParam === "recent" ? sortParam : "downloads";
+
+    const filters: SearchFilters = {
+      market: c.req.query("market") || undefined,
+      contentType: c.req.query("contentType") || undefined,
+      family: c.req.query("family") || undefined,
+      authTier: c.req.query("authTier") || undefined,
+      accessPricing: c.req.query("accessPricing") || undefined,
+      assetClass: c.req.query("assetClass") || undefined,
+      language: c.req.query("language") || undefined,
+      updatedWithin: c.req.query("updatedWithin") || undefined,
+    };
+
+    if (!q) {
+      const res = browseV3Objects(db, { ...filters, sort }, page, limit);
+      return c.json({
+        mode: "browse",
+        total: res.total,
+        page: res.page,
+        limit: res.pageSize,
+        totalPages: res.totalPages,
+        hasMore: res.page < res.totalPages,
+        abstained: false,
+        data: res.items.map((card) => cardToSearchResult(card)),
+      });
+    }
+
+    const quota = ingressLimiter.check(extractClientKey(c.req.raw.headers));
+    if (!quota.allowed) {
+      c.header("Retry-After", String(quota.retryAfterSeconds));
+      return c.json(
+        { error: { code: "rate_limited", message: "Ingress quota exceeded." } },
+        429,
+      );
+    }
+
+    const out = await executeQuerySearch(q, filters, page, limit);
+    return c.json({
+      mode: "search",
+      query: q,
+      page: out.page,
+      limit: out.limit,
+      total: out.total,
+      totalPages: out.totalPages,
+      hasMore: out.hasMore,
+      abstained: out.abstained,
+      ...(out.reason !== undefined ? { reason: out.reason } : {}),
+      ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
+      ...(out.stage1Ms !== undefined ? { stage1Ms: out.stage1Ms } : {}),
+      ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
+      data: out.cards.map((card) => cardToSearchResult(card, out.likelihoodById.get(card.objectId))),
     });
-  });
+  };
+
+  app.get("/objects/search", handleObjectsSearch);
+  app.get("/api/objects/search", handleObjectsSearch);
 
   app.get("/objects/resolve", (c) => {
     const skillId = (c.req.query("skillId") ?? "").trim();
@@ -460,8 +604,8 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
     return c.json({ skillId, objectId: leg.object_id, versionId: leg.version_id });
   });
 
-  app.get("/objects/:objectId", (c) => {
-    const objectId = c.req.param("objectId");
+  const handleGetObject = (c: Context): Response => {
+    const objectId = c.req.param("objectId") ?? "";
     const resolved = resolveObjectAndVersion(db, objectId);
     if (!resolved) return c.json({ error: "Object not found" }, 404);
     const { obj, allVersions } = resolved;
@@ -496,7 +640,7 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
         isPrimary: v.is_primary === 1,
         downloads: v.downloads,
         platforms: platformsByVer.get(v.version_id) ?? [],
-        hasOwnFiles: Boolean(v.skill_md || v.zip_key),
+        hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(v.skill_md || v.zip_key),
       })),
       sources: sources.map((s) => ({
         versionId: s.version_id,
@@ -511,7 +655,59 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
         lastSeen: s.fetched_at || null,
       })),
     });
-  });
+  };
+
+  const handleInstallResolve = async (c: Context): Promise<Response> => {
+    c.header("Cache-Control", "no-store");
+    const parsedQuery = parseInstallQuery(c.req.url);
+    if (!parsedQuery.ok) {
+      return c.json(
+        { error: { code: "invalid_parameter", message: parsedQuery.message } },
+        400,
+      );
+    }
+
+    const clientKey = extractClientKey(c.req.raw.headers);
+    const quota = ingressLimiter.check(clientKey);
+    if (!quota.allowed) {
+      c.header("Retry-After", String(quota.retryAfterSeconds));
+      return c.json(
+        { error: { code: "rate_limited", message: "Ingress quota exceeded." } },
+        429,
+      );
+    }
+
+    const objectId = c.req.param("objectId") ?? "";
+    try {
+      const outcome = await installResolver.resolve(db, {
+        objectId,
+        versionId: parsedQuery.versionId,
+        agent: parsedQuery.agent,
+        clientKey,
+        signal: c.req.raw.signal,
+      });
+      if (!outcome.ok) {
+        if (outcome.retryAfterSeconds !== undefined) {
+          c.header("Retry-After", String(outcome.retryAfterSeconds));
+        }
+        return c.json(
+          { error: { code: outcome.code, message: outcome.message } },
+          outcome.status,
+        );
+      }
+      return c.json(outcome.response, 200);
+    } catch {
+      return c.json(
+        { error: { code: "service_unavailable", message: "Install resolution temporarily unavailable." } },
+        503,
+      );
+    }
+  };
+
+  app.get("/objects/:objectId/install", handleInstallResolve);
+  app.get("/api/objects/:objectId/install", handleInstallResolve);
+  app.get("/objects/:objectId", handleGetObject);
+  app.get("/api/objects/:objectId", handleGetObject);
 
   app.get("/objects/:objectId/wiki", (c) => {
     const objectId = c.req.param("objectId");
@@ -529,7 +725,7 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
       name: obj.name,
       author: obj.author || null,
       description: obj.summary,
-      hasOwnFiles: Boolean(version.skill_md || version.zip_key),
+      hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(version.skill_md || version.zip_key),
       versions: allVersions.map((v) => ({
         versionId: v.version_id,
         skillId: v.skill_id,
@@ -537,7 +733,7 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
         publishedAt: v.published_at || null,
         selectionReason: v.selection_reason || null,
         isPrimary: v.is_primary === 1,
-        hasOwnFiles: Boolean(v.skill_md || v.zip_key),
+        hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(v.skill_md || v.zip_key),
       })),
       taxonomy: {
         contentType: obj.content_type,
@@ -783,6 +979,9 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
   });
 
   app.get("/skills/:id/file", async (c) => {
+    if (!isFileInspectionAllowed(c.req.header("authorization"))) {
+      return c.json({ error: "File inspection is disabled on public deployments" }, 403);
+    }
     const id = c.req.param("id");
     const reqPath = (c.req.query("path") ?? "SKILL.md").replace(/^\/+/, "");
     if (!reqPath || reqPath.includes("..")) {
@@ -798,7 +997,7 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
       (reqLower === "skill.md" || reqLower === entryLower || reqLower.endsWith("/skill.md")) &&
       version.skill_md.length > 0
     ) {
-      return c.text(version.skill_md, 200, { "Content-Type": "text/plain; charset=utf-8" });
+      return c.text(version.skill_md, 200, fileInspectionHeaders());
     }
 
     if (!version.zip_key) {
@@ -822,9 +1021,7 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
     if (!extracted) {
       return c.json({ error: `File "${reqPath}" not found in package` }, 404);
     }
-    return c.text(Buffer.from(extracted.bytes).toString("utf8"), 200, {
-      "Content-Type": "text/plain; charset=utf-8",
-    });
+    return c.text(Buffer.from(extracted.bytes).toString("utf8"), 200, fileInspectionHeaders());
   });
 
   app.get("/update-reports", (c) => {
@@ -867,6 +1064,37 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
     return c.json(parseJsonSafe<Record<string, unknown>>(row.report_json, {}));
   });
 
+  const mcpHandler = createSkillplexityMcpHandler({
+    db,
+    installResolver,
+    ingressLimiter,
+    extraAllowedOrigins: opts.extraAllowedMcpOrigins,
+    executeSearch: async (query, filters, page, limit): Promise<SearchExecutionResult> => {
+      const out = await executeQuerySearch(query, filters, page, limit);
+      return {
+        results: out.cards.map((card) => {
+          const likelihood = out.likelihoodById.get(card.objectId);
+          return {
+            objectId: card.objectId,
+            versionId: card.primaryVersionId,
+            name: card.name,
+            summary: card.summary,
+            versionLabel: card.primaryVersionLabel || null,
+            accessPricing: card.accessPricing,
+            authTier: card.authTier,
+            language: card.language,
+            ...(likelihood !== undefined ? { likelihood: Number(likelihood.toFixed(3)) } : {}),
+          };
+        }),
+        page: out.page,
+        hasMore: out.hasMore,
+        abstained: out.abstained,
+      };
+    },
+  });
+
+  app.all("/mcp", (c) => mcpHandler(c.req.raw));
+
   const serveStaticFile = (baseDir: string, rel: string): Response | null => {
     const clean = rel.replace(/^\/+/, "");
     if (!clean || clean.includes("..")) return null;
@@ -897,5 +1125,5 @@ export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseS
     return c.json({ error: "Not found" }, 404);
   });
 
-  return { app, db, startupMs };
+  return { app, db, startupMs, installResolver };
 }

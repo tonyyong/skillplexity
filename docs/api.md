@@ -1,6 +1,6 @@
-# HTTP API Reference
+# HTTP API & Remote MCP Reference
 
-The Skillplexity HTTP server (`src/server/index.ts`, powered by Hono) serves both the JSON API and the static SPA from a single origin.
+The Skillplexity HTTP server (`src/server/index.ts`, powered by Hono) serves the JSON REST API, remote Streamable HTTP MCP endpoint (`/mcp`), and static SPA from a single canonical origin.
 
 Base URL (local): `http://localhost:3000`
 Base URL (production): `https://skillplexity.com`
@@ -10,14 +10,15 @@ Base URL (production): `https://skillplexity.com`
 ## 1. Health & Corpus Metadata
 
 ### `GET /health`
-Returns server readiness, object count, hybrid search state, optional object-storage bucket name, and cold-start time.
+Returns server readiness, object count, hybrid search state, public file-inspection status, optional object-storage bucket name, and cold-start time.
 
 ```json
 {
   "ok": true,
   "engine": "skill-library-v3",
-  "objects": 2864,
+  "objects": 2878,
   "hybridSearchReady": true,
+  "fileInspectionEnabled": false,
   "gcsBucket": "",
   "startupMs": 42
 }
@@ -28,14 +29,14 @@ Returns corpus totals, facet counts across all dimensions, and `meta` key-value 
 
 ---
 
-## 2. Search & Object Endpoints (Primary SPA API)
+## 2. Skill Lab API & Search Endpoints
 
-### `GET /objects/search`
-Unified browse and hybrid search endpoint.
+### `GET /api/objects/search` (alias: `GET /objects/search`)
+Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit bucket with `/mcp` (returning `429` with `Retry-After` when exceeded).
 
 | Query Parameter | Type | Description |
 | :--- | :--- | :--- |
-| `q` | string | Optional search query. Omit for `< 5 ms` pure SQLite browse mode; provide for 2-stage hybrid search. |
+| `q` | string | Optional search query. Omit for `< 5 ms` pure SQLite browse mode; provide for 2-stage hybrid search (or offline FTS5 fallback). |
 | `page` | integer | 1-based page number (default `1`). |
 | `limit` | integer | Page size, `1..50` (default `24`). |
 | `sort` | enum | `downloads` (default), `quality`, `recent` (applies to browse mode). |
@@ -94,8 +95,51 @@ Unified browse and hybrid search endpoint.
 }
 ```
 
-### `GET /objects/:objectId`
-Returns canonical object metadata, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`), and upstream `sources[]`.
+### `GET /api/objects/:objectId` (alias: `GET /objects/:objectId`)
+Returns canonical object metadata, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `hasOwnFiles`), and upstream `sources[]`.
+
+### `GET /api/objects/:objectId/install` (alias: `GET /objects/:objectId/install`)
+Read-only installation source resolver. Returns `Cache-Control: no-store`.
+
+| Query Parameter | Required | Description |
+| :--- | :--- | :--- |
+| `versionId` | No | Exact `versionId` belonging to `objectId`. Defaults to `objects.primary_version_id`. |
+| `agent` | No | Target local client: `codex`, `claude-code`, or `openclaw`. Omit to receive a validated `link_only` page (`reason: "agent_required"`). |
+
+Unknown, empty, or repeated query parameters are rejected with `400`.
+
+**Response (`200 OK`)**:
+```json
+{
+  "objectId": "obj:example",
+  "versionId": "ver:example",
+  "versionLabel": "1.0.0",
+  "agent": "openclaw",
+  "installation": {
+    "status": "verified",
+    "reason": null,
+    "provider": "clawhub",
+    "publisher": "example",
+    "sourceUrl": "https://clawhub.ai/example/filing-reader",
+    "license": null,
+    "checkedAt": "2026-12-14T16:00:00.000Z",
+    "argv": ["openclaw", "skills", "install", "@example/filing-reader", "--version", "1.0.0"]
+  }
+}
+```
+
+* `installation.status`:
+  * `verified` — upstream identity and version were confirmed via fixed-origin metadata checks and `argv` contains shell-free validated arguments.
+  * `link_only` — validated canonical `sourceUrl` with `argv: null` and `reason` (`agent_required`, `unsupported_agent`, `ambiguous_source`, `unpinned_version`, `check_failed`).
+  * `unavailable` — no usable source (`no_source`, `version_missing`, `provider_removed`, `check_failed`), `sourceUrl: null`, `argv: null`.
+
+**Errors**:
+Structured JSON `{"error":{"code":"...","message":"..."}}`:
+* `400` `invalid_parameter` — invalid `objectId`, unknown/empty/repeated query parameter, or unsupported `agent`.
+* `404` `unknown_object` — canonical `objectId` not found or excluded by takedown records.
+* `404` `unknown_version` — explicit `versionId` does not belong to `objectId`.
+* `429` `rate_limited` — local ingress or provider-probe quota exceeded (includes `Retry-After`).
+* `503` `service_unavailable` — local service outage.
 
 ### `GET /objects/:objectId/wiki?versionId=...`
 Returns structured taxonomy projection (`contentType`, `accessPricing`, `authTier`, `markets`, `assetClasses`, `families`, `envVars`) and version list for a specific object/version.
@@ -105,9 +149,22 @@ Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.
 
 ---
 
-## 3. Downstream Service Endpoints
+## 3. Remote MCP Endpoint (`/mcp`)
 
-These endpoints preserve wire-format compatibility for downstream catalogs and evaluation integrations:
+Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com/mcp` (stateless JSON responses).
+
+* **Security & Transport**:
+  * Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise).
+  * Requires `Content-Type: application/json` (`415` otherwise), caps body size at 256 KB (`413`), shares ingress rate limits with `/api/objects/search` (`429` + `Retry-After`), and returns `405` for unsupported HTTP methods.
+* **Tools**:
+  * `search_skills` — input `{ query, market?, assetClass?, contentType?, family?, authTier?, accessPricing?, language?, updatedWithin?, page?, limit? }` (`limit` 1..10, default 5, strict schema rejecting unknown keys); output `{ results[], page, hasMore, abstained }` matching REST search IDs and order.
+  * `get_skill` — input `{ objectId, versionId?, agent? }` (strict schema); output combines installation resolution with `name`, `summary`, `objectClassification` (`accessPricing`, `authTier`, `envVars`), and `versionScan` (`dependencies: { pip, npm } | null`, strictly `null` when unscanned). Never exposes file manifests, storage keys, or raw `SKILL.md` contents.
+
+---
+
+## 4. Downstream Service Endpoints
+
+These endpoints preserve wire-format compatibility for downstream catalogs and evaluation integrations (`skill-eval`):
 
 | Endpoint | Purpose |
 | :--- | :--- |
@@ -118,15 +175,19 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 
 ---
 
-## 4. Indexed Documentation Inspection
+## 5. Private File Inspection & Package Downloads (Disabled Publicly)
 
 ### `GET /skills/:id/file?path=SKILL.md`
-* When running a self-hosted corpus that includes indexed `SKILL.md` text, serves `SKILL.md` directly from SQLite (`< 1 ms`).
-* On metadata-only public index snapshots (where third-party file bodies are stripped), returns `404` and directs clients to the upstream `provenance.sources[].url`. Path traversal (`..`) is rejected with `400`.
+* **Disabled by default (`403`)** on public deployments before any SQLite content or object-storage read.
+* Enabled only on private self-hosted deployments with `ENABLE_FILE_INSPECTION=true` **or** authenticated internal callers presenting `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
+* Path traversal (`..`) is rejected with `400` when authorized.
+
+### `GET /skills/:id/package.zip` & `GET /objects/:objectId/versions/:versionId/package.zip`
+* **Disabled by default (`403`)** publicly; gated by `ENABLE_PACKAGE_DOWNLOAD=true` or `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
 
 ---
 
-## 5. Daily Refresh Reports
+## 6. Daily Refresh Reports
 
 * `GET /update-reports` — Lists the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `addedCount`, `deletedCount`).
 * `GET /update-report` — Returns the full JSON of the latest daily refresh report.

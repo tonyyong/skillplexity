@@ -962,13 +962,13 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     const existingSrcKeys = new Set(
       (
         v3Db
-          .prepare("SELECT platform, url FROM object_sources WHERE object_id = ?")
-          .all(targetObjectId) as { platform: string; url: string }[]
-      ).map((s) => `${s.platform}|${s.url}`),
+          .prepare("SELECT version_id, platform, url FROM object_sources WHERE object_id = ?")
+          .all(targetObjectId) as { version_id: string | null; platform: string; url: string }[]
+      ).map((s) => `${s.version_id ?? ""}|${s.platform}|${s.url}`),
     );
     for (const v of c.versions) {
       for (const s of v.skill.provenance.sources) {
-        const key = `${s.platform}|${s.url}`;
+        const key = `${v.versionId}|${s.platform}|${s.url}`;
         if (existingSrcKeys.has(key)) continue;
         existingSrcKeys.add(key);
         insSrc.run(
@@ -996,7 +996,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     ).c;
     const srcCount = (
       v3Db
-        .prepare("SELECT count(*) AS c FROM object_sources WHERE object_id = ?")
+        .prepare("SELECT count(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?")
         .get(targetObjectId) as { c: number }
     ).c;
     v3Db

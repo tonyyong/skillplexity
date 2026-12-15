@@ -79,15 +79,18 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     dbHandle.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
     delete process.env.ENABLE_PACKAGE_DOWNLOAD;
+    delete process.env.ENABLE_FILE_INSPECTION;
     delete process.env.PACKAGE_DOWNLOAD_TOKEN;
   });
 
   it("serves health, stats, and static SPA assets", async () => {
+    delete process.env.ENABLE_FILE_INSPECTION;
     const h = await app.request("/health");
     expect(h.status).toBe(200);
-    const hJson = (await h.json()) as { ok: boolean; objects: number };
+    const hJson = (await h.json()) as { ok: boolean; objects: number; fileInspectionEnabled: boolean };
     expect(hJson.ok).toBe(true);
     expect(hJson.objects).toBe(15);
+    expect(hJson.fileInspectionEnabled).toBe(false);
 
     const s = await app.request("/stats");
     expect(s.status).toBe(200);
@@ -149,27 +152,50 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     expect(missJson.data).toHaveLength(0);
   });
 
-  it("supports multi-version object inspection and version-scoped file reading", async () => {
+  it("supports multi-version object inspection and guards file reading publicly", async () => {
+    delete process.env.ENABLE_FILE_INSPECTION;
+    delete process.env.PACKAGE_DOWNLOAD_TOKEN;
+
     const objRes = await app.request(`/objects/${encodeURIComponent(secObjectId)}`);
     expect(objRes.status).toBe(200);
-    const objJson = (await objRes.json()) as { versions: { versionId: string }[] };
+    const objJson = (await objRes.json()) as { versions: { versionId: string; hasOwnFiles: boolean }[] };
     expect(objJson.versions.length).toBe(2);
+    expect(objJson.versions.every((v) => v.hasOwnFiles === false)).toBe(true);
 
     const prevWiki = await app.request(
       `/objects/${encodeURIComponent(secObjectId)}/wiki?versionId=${encodeURIComponent(secPrevVersionId)}`,
     );
     expect(prevWiki.status).toBe(200);
-    const prevWikiJson = (await prevWiki.json()) as { primarySkillId: string; versionId: string };
+    const prevWikiJson = (await prevWiki.json()) as { primarySkillId: string; versionId: string; hasOwnFiles: boolean };
     expect(prevWikiJson.versionId).toBe(secPrevVersionId);
+    expect(prevWikiJson.hasOwnFiles).toBe(false);
 
-    const prevMd = await app.request(
+    const publicFileDenied = await app.request(
       `/skills/${encodeURIComponent(prevWikiJson.primarySkillId)}/file?path=SKILL.md`,
     );
-    expect(prevMd.status).toBe(200);
-    expect(await prevMd.text()).toContain("v2.0.0");
+    expect(publicFileDenied.status).toBe(403);
+
+    process.env.ENABLE_FILE_INSPECTION = "true";
+    try {
+      const enabledHealth = await app.request("/health");
+      const enabledHealthJson = (await enabledHealth.json()) as { fileInspectionEnabled: boolean };
+      expect(enabledHealthJson.fileInspectionEnabled).toBe(true);
+
+      const prevMd = await app.request(
+        `/skills/${encodeURIComponent(prevWikiJson.primarySkillId)}/file?path=SKILL.md`,
+      );
+      expect(prevMd.status).toBe(200);
+      expect(await prevMd.text()).toContain("v2.0.0");
+    } finally {
+      delete process.env.ENABLE_FILE_INSPECTION;
+    }
   });
 
-  it("preserves all 5 skill-eval compatibility contracts and protects package.zip downloads", async () => {
+  it("preserves all 5 skill-eval compatibility contracts and protects file and package.zip downloads", async () => {
+    delete process.env.ENABLE_PACKAGE_DOWNLOAD;
+    delete process.env.ENABLE_FILE_INSPECTION;
+    delete process.env.PACKAGE_DOWNLOAD_TOKEN;
+
     const browse = await app.request("/browse?limit=5&accessPricing=free");
     expect(browse.status).toBe(200);
     const browseJson = (await browse.json()) as { total: number; data: { id: string; objectId: string }[] };
@@ -196,22 +222,35 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     expect(accessJson.access.auth_tier).toBe("yes");
     expect(accessJson.access.external_api.required).toBe(true);
 
-    const fileRes = await app.request(
+    const publicFileBlocked = await app.request(
       `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
     );
-    expect(fileRes.status).toBe(200);
-    expect(await fileRes.text()).toContain("iv=0.28");
+    expect(publicFileBlocked.status).toBe(403);
+
+    process.env.PACKAGE_DOWNLOAD_TOKEN = "internal-eval-secret";
+
+    const authedFile = await app.request(
+      `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
+      { headers: { Authorization: "Bearer internal-eval-secret" } },
+    );
+    expect(authedFile.status).toBe(200);
+    expect(authedFile.headers.get("cache-control")).toBe("private, no-store");
+    expect(authedFile.headers.get("vary")).toBe("Authorization");
+    expect(await authedFile.text()).toContain("iv=0.28");
 
     const traversal = await app.request(
       `/skills/${encodeURIComponent(optionsSkillId)}/file?path=../secret.txt`,
+      { headers: { Authorization: "Bearer internal-eval-secret" } },
     );
     expect(traversal.status).toBe(400);
 
-    delete process.env.ENABLE_PACKAGE_DOWNLOAD;
-    process.env.PACKAGE_DOWNLOAD_TOKEN = "internal-eval-secret";
-
     const blocked = await app.request(`/skills/${encodeURIComponent(optionsSkillId)}/package.zip`);
     expect(blocked.status).toBe(403);
+
+    const objZipBlocked = await app.request(
+      `/objects/${encodeURIComponent(optionsObjectId)}/versions/${encodeURIComponent(secPrevVersionId)}/package.zip`,
+    );
+    expect(objZipBlocked.status).toBe(403);
 
     const wrongToken = await app.request(`/skills/${encodeURIComponent(optionsSkillId)}/package.zip`, {
       headers: { Authorization: "Bearer wrong-token" },
@@ -226,8 +265,230 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     expect(authed.headers.get("cache-control")).toBe("private, no-store");
     expect(authed.headers.get("vary")).toBe("Authorization");
 
+    delete process.env.PACKAGE_DOWNLOAD_TOKEN;
+
     const malformed = await app.request("/skills/%ZZ");
     expect(malformed.status).toBe(404);
+  });
+
+  it("enforces Skill Lab /api/objects/* install resolution, version isolation, takedown invalidation, timeouts, and rate limits", async () => {
+    const installDbPath = path.join(tmpDir, "install-reg.db");
+    const optOutPath = path.join(tmpDir, "install-opt-out.json");
+    fs.copyFileSync(testDbPath, installDbPath);
+
+    const commitV1 = "1".repeat(40);
+    const commitV2 = "2".repeat(40);
+    const wdb = new DatabaseSync(installDbPath);
+    const secPrimary = (
+      wdb
+        .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
+        .get(secObjectId) as { primary_version_id: string }
+    ).primary_version_id;
+    wdb
+      .prepare("UPDATE object_sources SET url = ?, author = 'demo-quant' WHERE object_id = ? AND version_id = ?")
+      .run(
+        `https://github.com/demo-quant/sec-edgar/blob/${commitV2}/skills/v2/SKILL.md`,
+        secObjectId,
+        secPrimary,
+      );
+    wdb
+      .prepare("UPDATE object_versions SET root_dir = 'skills/v2', frontmatter_name = 'sec-edgar' WHERE version_id = ?")
+      .run(secPrimary);
+
+    const optPrimary = (
+      wdb
+        .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
+        .get(optionsObjectId) as { primary_version_id: string }
+    ).primary_version_id;
+    wdb
+      .prepare("UPDATE object_sources SET url = ?, author = 'vol-research' WHERE object_id = ? AND version_id = ?")
+      .run("https://clawhub.ai/vol-research/us-options-iv-surface", optionsObjectId, optPrimary);
+    wdb.close();
+
+    let simulateTimeout = false;
+    const created = createV3App({
+      dbPath: installDbPath,
+      geminiClient: null,
+      enableLogger: false,
+      ingressRateLimit: { maxRequests: 25, windowMs: 60_000 },
+      installResolverOptions: {
+        optOutPath,
+        fetchProvider: (req) => {
+          if (simulateTimeout) {
+            return Promise.reject(new Error("timeout"));
+          }
+          if (req.provider === "github") {
+            return Promise.resolve({
+              status: 200,
+              bodyText: JSON.stringify([{ name: "SKILL.md", type: "file" }]),
+            });
+          }
+          return Promise.resolve({
+            status: 200,
+            bodyText: JSON.stringify({
+              skill: { slug: "us-options-iv-surface" },
+              owner: { handle: "vol-research" },
+              latestVersion: { version: "1.4.2" },
+            }),
+          });
+        },
+      },
+    });
+
+    try {
+      const apiSearch = await created.app.request("/api/objects/search?q=EDGAR&limit=5");
+      expect(apiSearch.status).toBe(200);
+      const apiObj = await created.app.request(`/api/objects/${encodeURIComponent(secObjectId)}`);
+      expect(apiObj.status).toBe(200);
+
+      const legacyDenied = await created.app.request(
+        `/api/objects/${encodeURIComponent(optionsSkillId)}/install?agent=openclaw`,
+      );
+      expect(legacyDenied.status).toBe(404);
+      const legacyJson = (await legacyDenied.json()) as { error: { code: string } };
+      expect(legacyJson.error.code).toBe("unknown_object");
+
+      const placeholderDenied = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?versionId=v2&agent=codex`,
+      );
+      expect(placeholderDenied.status).toBe(404);
+      expect(((await placeholderDenied.json()) as { error: { code: string } }).error.code).toBe("unknown_version");
+
+      const crossObjectDenied = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?versionId=${encodeURIComponent(optPrimary)}&agent=codex`,
+      );
+      expect(crossObjectDenied.status).toBe(404);
+      expect(((await crossObjectDenied.json()) as { error: { code: string } }).error.code).toBe("unknown_version");
+
+      const badParam = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?unknown=1`,
+      );
+      expect(badParam.status).toBe(400);
+      expect(((await badParam.json()) as { error: { code: string } }).error.code).toBe("invalid_parameter");
+
+      const repeatedParam = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?agent=codex&agent=openclaw`,
+      );
+      expect(repeatedParam.status).toBe(400);
+
+      const missingSource = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?versionId=${encodeURIComponent(secPrevVersionId)}&agent=codex`,
+      );
+      expect(missingSource.status).toBe(200);
+      expect(missingSource.headers.get("cache-control")).toBe("no-store");
+      const missingJson = (await missingSource.json()) as {
+        versionId: string;
+        installation: { status: string; reason: string; argv: unknown };
+      };
+      expect(missingJson.versionId).toBe(secPrevVersionId);
+      expect(missingJson.installation.status).toBe("unavailable");
+      expect(missingJson.installation.reason).toBe("no_source");
+      expect(missingJson.installation.argv).toBeNull();
+
+      const wdb2 = new DatabaseSync(installDbPath);
+      wdb2
+        .prepare(
+          `INSERT INTO object_sources (
+            object_id, version_id, platform, url, raw_id, author, downloads,
+            stars, forks, license, safety_json, ai_eval_json, fetched_at
+          ) VALUES (?, ?, 'github', ?, '', 'demo-quant', 10, NULL, NULL, 'MIT', NULL, NULL, '2026-12-01T00:00:00Z')`,
+        )
+        .run(
+          secObjectId,
+          secPrevVersionId,
+          `https://github.com/demo-quant/sec-edgar/blob/${commitV1}/skills/v1/SKILL.md`,
+        );
+      wdb2
+        .prepare("UPDATE object_versions SET root_dir = 'skills/v1', frontmatter_name = 'sec-edgar' WHERE version_id = ?")
+        .run(secPrevVersionId);
+      wdb2.close();
+
+      const pinnedPrev = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?versionId=${encodeURIComponent(secPrevVersionId)}&agent=codex`,
+      );
+      expect(pinnedPrev.status).toBe(200);
+      const pinnedPrevJson = (await pinnedPrev.json()) as {
+        versionId: string;
+        installation: { status: string; sourceUrl: string; argv: string[] };
+      };
+      expect(pinnedPrevJson.versionId).toBe(secPrevVersionId);
+      expect(pinnedPrevJson.installation.status).toBe("verified");
+      expect(pinnedPrevJson.installation.sourceUrl).toContain(commitV1);
+
+      const wdbPrimaryFlip = new DatabaseSync(installDbPath);
+      wdbPrimaryFlip
+        .prepare("UPDATE objects SET primary_version_id = ? WHERE object_id = ?")
+        .run(secPrevVersionId, secObjectId);
+      wdbPrimaryFlip.close();
+
+      const explicitOldPrimary = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?versionId=${encodeURIComponent(secPrimary)}&agent=codex`,
+      );
+      expect(explicitOldPrimary.status).toBe(200);
+      const explicitOldPrimaryJson = (await explicitOldPrimary.json()) as {
+        versionId: string;
+        installation: { status: string; sourceUrl: string };
+      };
+      expect(explicitOldPrimaryJson.versionId).toBe(secPrimary);
+      expect(explicitOldPrimaryJson.installation.sourceUrl).toContain(commitV2);
+
+      const warmed = await created.app.request(
+        `/api/objects/${encodeURIComponent(optionsObjectId)}/install?agent=openclaw`,
+      );
+      expect(warmed.status).toBe(200);
+      expect(((await warmed.json()) as { installation: { status: string } }).installation.status).toBe("verified");
+
+      executeTakedown({
+        idOrUrl: optionsObjectId,
+        reason: "author-request",
+        dbPath: installDbPath,
+        optOutPath,
+        packagesDir: tmpDir,
+        deleteGcs: false,
+      });
+
+      const afterTakedown = await created.app.request(
+        `/api/objects/${encodeURIComponent(optionsObjectId)}/install?agent=openclaw`,
+      );
+      expect(afterTakedown.status).toBe(404);
+      expect(((await afterTakedown.json()) as { error: { code: string } }).error.code).toBe("unknown_object");
+
+      created.installResolver.clearCache();
+      simulateTimeout = true;
+      const timedOut = await created.app.request(
+        `/api/objects/${encodeURIComponent(secObjectId)}/install?agent=codex`,
+      );
+      expect(timedOut.status).toBe(200);
+      const timedOutJson = (await timedOut.json()) as {
+        installation: { status: string; reason: string; argv: unknown };
+      };
+      expect(timedOutJson.installation.status).toBe("link_only");
+      expect(timedOutJson.installation.reason).toBe("check_failed");
+      expect(timedOutJson.installation.argv).toBeNull();
+    } finally {
+      created.db.close();
+    }
+
+    const throttled = createV3App({
+      dbPath: installDbPath,
+      geminiClient: null,
+      enableLogger: false,
+      ingressRateLimit: { maxRequests: 1, windowMs: 60_000 },
+    });
+    try {
+      const ok1 = await throttled.app.request(`/api/objects/${encodeURIComponent(secObjectId)}/install`, {
+        headers: { "X-Forwarded-For": "198.51.100.7" },
+      });
+      expect(ok1.status).toBe(200);
+
+      const limited = await throttled.app.request(`/api/objects/${encodeURIComponent(secObjectId)}/install`, {
+        headers: { "X-Forwarded-For": "198.51.100.7" },
+      });
+      expect(limited.status).toBe(429);
+      expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    } finally {
+      throttled.db.close();
+    }
   });
 
   it("serves daily update reports", async () => {

@@ -11,13 +11,42 @@ const { app, startupMs } = createV3App();
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
+function resolveRequestProto(rawProto: string | string[] | undefined): "http" | "https" {
+  const first = (Array.isArray(rawProto) ? rawProto[0] : rawProto)?.split(",")[0]?.trim().toLowerCase();
+  return first === "https" ? "https" : "http";
+}
+
+function toNodeResponseHeaders(headers: Headers): Record<string, string | string[]> {
+  const map = new Map<string, string | string[]>();
+  headers.forEach((value, key) => {
+    const existing = map.get(key);
+    if (existing === undefined) {
+      map.set(key, value);
+    } else if (Array.isArray(existing)) {
+      existing.push(value);
+    } else {
+      map.set(key, [existing, value]);
+    }
+  });
+  return Object.fromEntries(map);
+}
+
 const server = createServer((req, res) => {
   void (async () => {
+    const abortCtrl = new AbortController();
+    const onDisconnect = (): void => {
+      if (!res.writableEnded) {
+        abortCtrl.abort(new Error("client_disconnected"));
+      }
+    };
+    req.once("aborted", onDisconnect);
+    res.once("close", onDisconnect);
+
     try {
       const method = req.method ?? "GET";
       const chunks: Buffer[] = [];
       let totalBytes = 0;
-      if (method !== "GET" && method !== "HEAD") {
+      if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
         for await (const chunk of req) {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
           totalBytes += buf.byteLength;
@@ -34,28 +63,33 @@ const server = createServer((req, res) => {
         if (typeof v === "string") headers.set(k, v);
         else if (Array.isArray(v)) headers.set(k, v.join(", "));
       }
-      const url = `http://${req.headers.host ?? `localhost:${port}`}${req.url ?? "/"}`;
+      const proto = resolveRequestProto(req.headers["x-forwarded-proto"]);
+      const url = `${proto}://${req.headers.host ?? `localhost:${port}`}${req.url ?? "/"}`;
+      const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && chunks.length > 0;
       const webReq = new Request(url, {
         method,
         headers,
-        body: method === "GET" || method === "HEAD" ? undefined : Buffer.concat(chunks),
+        body: hasBody ? Buffer.concat(chunks) : undefined,
+        signal: abortCtrl.signal,
       });
       const webRes = await app.fetch(webReq);
-      const resHeaders: Record<string, string> = {};
-      webRes.headers.forEach((v, k) => {
-        resHeaders[k] = v;
-      });
-      res.writeHead(webRes.status, resHeaders);
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(webRes.status, toNodeResponseHeaders(webRes.headers));
       if (method === "HEAD" || !webRes.body) {
         res.end();
         return;
       }
       const nodeStream = Readable.fromWeb(webRes.body as unknown as NodeWebReadableStream);
+      const onStreamClose = (): void => {
+        nodeStream.destroy();
+      };
+      res.once("close", onStreamClose);
       nodeStream.on("error", () => {
         if (!res.writableEnded) res.end();
       });
       nodeStream.pipe(res);
     } catch (err) {
+      if (abortCtrl.signal.aborted) return;
       console.error("[v3/server] request error:", err);
       if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "application/json" });
@@ -63,6 +97,9 @@ const server = createServer((req, res) => {
       if (!res.writableEnded) {
         res.end(JSON.stringify({ error: "Internal server error" }));
       }
+    } finally {
+      req.off("aborted", onDisconnect);
+      res.off("close", onDisconnect);
     }
   })();
 });

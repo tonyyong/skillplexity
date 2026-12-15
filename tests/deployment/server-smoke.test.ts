@@ -49,6 +49,7 @@ describe("deployment smoke tests", () => {
         PORT: String(port),
         SKILLS_DB_PATH: path.join(PROJECT_ROOT, "data/demo/skills-demo.db"),
         ENABLE_PACKAGE_DOWNLOAD: "false",
+        ENABLE_FILE_INSPECTION: "false",
         GEMINI_API_KEY: "",
       },
       stdio: "ignore",
@@ -65,10 +66,16 @@ describe("deployment smoke tests", () => {
   it("boots standalone server against demo DB and passes live HTTP smoke checks", async () => {
     const healthRes = await fetch(`${baseUrl}/health`);
     expect(healthRes.status).toBe(200);
-    const health = (await healthRes.json()) as { ok: boolean; objects: number; hybridSearchReady: boolean };
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      objects: number;
+      hybridSearchReady: boolean;
+      fileInspectionEnabled: boolean;
+    };
     expect(health.ok).toBe(true);
     expect(health.objects).toBe(15);
     expect(health.hybridSearchReady).toBe(false);
+    expect(health.fileInspectionEnabled).toBe(false);
 
     const indexRes = await fetch(`${baseUrl}/`);
     expect(indexRes.status).toBe(200);
@@ -81,18 +88,99 @@ describe("deployment smoke tests", () => {
     expect(jsRes.status).toBe(200);
     expect(jsRes.headers.get("content-type")).toContain("javascript");
 
-    const browseRes = await fetch(`${baseUrl}/objects/search?limit=5`);
+    const browseRes = await fetch(`${baseUrl}/api/objects/search?limit=5`);
     expect(browseRes.status).toBe(200);
-    const browse = (await browseRes.json()) as { total: number; data: { primarySkillId: string }[] };
+    const browse = (await browseRes.json()) as {
+      total: number;
+      data: { objectId: string; primarySkillId: string; versions: { versionId: string }[] }[];
+    };
     expect(browse.total).toBe(15);
     expect(browse.data.length).toBe(5);
 
-    const skillId = browse.data[0].primarySkillId;
+    const first = browse.data[0];
+    const skillId = first.primarySkillId;
     const accessRes = await fetch(`${baseUrl}/skills/${encodeURIComponent(skillId)}/access`);
     expect(accessRes.status).toBe(200);
 
+    const fileBlocked = await fetch(`${baseUrl}/skills/${encodeURIComponent(skillId)}/file?path=SKILL.md`);
+    expect(fileBlocked.status).toBe(403);
+
     const zipBlocked = await fetch(`${baseUrl}/skills/${encodeURIComponent(skillId)}/package.zip`);
     expect(zipBlocked.status).toBe(403);
+
+    const verZipBlocked = await fetch(
+      `${baseUrl}/objects/${encodeURIComponent(first.objectId)}/versions/${encodeURIComponent(first.versions[0].versionId)}/package.zip`,
+    );
+    expect(verZipBlocked.status).toBe(403);
+
+    const installRes = await fetch(`${baseUrl}/api/objects/${encodeURIComponent(first.objectId)}/install`);
+    expect(installRes.status).toBe(200);
+    expect(installRes.headers.get("cache-control")).toBe("no-store");
+    const installJson = (await installRes.json()) as { installation: { status: string; reason: string } };
+    expect(installJson.installation.status).toBe("link_only");
+    expect(installJson.installation.reason).toBe("agent_required");
+
+    const mcpInit = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "smoke", version: "1.0.0" },
+        },
+      }),
+    });
+    expect(mcpInit.status).toBe(200);
+    expect(mcpInit.headers.get("content-type")).toContain("application/json");
+
+    const mcpGet = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "get_skill", arguments: { objectId: first.objectId } },
+      }),
+    });
+    expect(mcpGet.status).toBe(200);
+    const mcpGetRaw = await mcpGet.text();
+    expect(mcpGetRaw).not.toContain("zip_key");
+    expect(mcpGetRaw).not.toContain("file_tree_json");
+
+    const mcpBadOrigin = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Origin: "https://untrusted.example",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+    });
+    expect(mcpBadOrigin.status).toBe(403);
+
+    const mcpUnsupported = await fetch(`${baseUrl}/mcp`, { method: "PUT" });
+    expect(mcpUnsupported.status).toBe(405);
+
+    const oversized = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: { pad: "x".repeat(300_000) } }),
+    });
+    expect(oversized.status).toBe(413);
   });
 
   it("ships required open-source packaging, docs, and hygiene guarantees", () => {
@@ -112,6 +200,8 @@ describe("deployment smoke tests", () => {
       "docs/pipeline.md",
       "docs/api.md",
       "docs/deployment.md",
+      "docs/skill-lab-api.md",
+      "skills/find-investment-skills/SKILL.md",
       "deploy/com.skillplexity.daily-refresh.plist.example",
       ".github/ISSUE_TEMPLATE/content-removal.yml",
     ];
@@ -125,6 +215,7 @@ describe("deployment smoke tests", () => {
     const dockerfile = fs.readFileSync(path.join(PROJECT_ROOT, "Dockerfile"), "utf8");
     expect(dockerfile).toContain("FROM node:24-bookworm-slim");
     expect(dockerfile).toContain("ENABLE_PACKAGE_DOWNLOAD=false");
+    expect(dockerfile).toContain("ENABLE_FILE_INSPECTION=false");
     expect(dockerfile).not.toContain("atlas-builder");
   });
 });

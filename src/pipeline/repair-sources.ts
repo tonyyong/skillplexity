@@ -786,6 +786,26 @@ async function resolveLegacyClawHubHandles(
 
   await mapWithConcurrency(tasks, 2, async (task) => {
     try {
+      if (task.candidates.length > 0) {
+        const verifiedCands: { handle: string; slug: string; displayName: string | null }[] = [];
+        for (const cand of task.candidates) {
+          const hit = await probeSkill(task.slug, cand);
+          if (hit.status === 200 && hit.handle && hit.slug) {
+            verifiedCands.push({ handle: hit.handle, slug: hit.slug, displayName: hit.displayName ?? null });
+          }
+        }
+        if (verifiedCands.length === 1) {
+          out.set(`${task.slug.toLowerCase()}|obj:${task.objectId}`, verifiedCands[0]);
+          return;
+        }
+        if (verifiedCands.length > 1 && task.author) {
+          const exact = verifiedCands.find((c) => c.handle.toLowerCase() === task.author.toLowerCase());
+          if (exact) {
+            out.set(`${task.slug.toLowerCase()}|obj:${task.objectId}`, exact);
+            return;
+          }
+        }
+      }
       const bare = await probeSkill(task.slug);
       if (bare.status === 200 && bare.handle && bare.slug) {
         out.set(task.slug.toLowerCase(), {
@@ -796,24 +816,6 @@ async function resolveLegacyClawHubHandles(
         return;
       }
       if (bare.status !== 409) return;
-      const verifiedCands: { handle: string; slug: string; displayName: string | null }[] = [];
-      for (const cand of task.candidates) {
-        const hit = await probeSkill(task.slug, cand);
-        if (hit.status === 200 && hit.handle && hit.slug) {
-          verifiedCands.push({ handle: hit.handle, slug: hit.slug, displayName: hit.displayName ?? null });
-        }
-      }
-      if (verifiedCands.length === 1) {
-        out.set(`${task.slug.toLowerCase()}|obj:${task.objectId}`, verifiedCands[0]);
-        return;
-      }
-      if (verifiedCands.length > 1 && task.author) {
-        const exact = verifiedCands.find((c) => c.handle.toLowerCase() === task.author.toLowerCase());
-        if (exact) {
-          out.set(`${task.slug.toLowerCase()}|obj:${task.objectId}`, exact);
-        }
-        return;
-      }
       const v1 = await fetchWithRetry(`https://clawhub.ai/api/v1/skills/${encodeURIComponent(task.slug)}`);
       if (v1.status === 409) {
         const payload = (await v1.json()) as { matches?: { ownerHandle?: string; slug?: string }[] };

@@ -284,8 +284,8 @@ function clawDetailUsable(
   return Boolean(d && typeof d === "object" && "skill" in d && d.skill && typeof d.skill === "object");
 }
 
-export async function enrichClawHub(slug: string): Promise<ClawHubEnrichResult | null> {
-  const detail = await fetchClawHubDetail(slug);
+export async function enrichClawHub(slug: string, ownerHandle?: string | null): Promise<ClawHubEnrichResult | null> {
+  const detail = await fetchClawHubDetail(slug, ownerHandle);
   if (!clawDetailUsable(detail)) return null;
 
   const sk = detail.skill;
@@ -324,6 +324,25 @@ export function deriveClawHubSlug(src: ProvenanceSource | undefined): string | n
   const u = src.url.split("?")[0].split("#")[0].replace(/\/$/, "");
   const seg = u.split("/").pop();
   return seg ? decodeURIComponent(seg) : null;
+}
+
+const SAFE_CLAWHUB_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function deriveClawHubOwner(src: ProvenanceSource | undefined): string | null {
+  if (!src?.url) return null;
+  try {
+    const u = new URL(src.url.trim());
+    const host = u.hostname.toLowerCase();
+    if (host !== "clawhub.ai" && host !== "www.clawhub.ai") return null;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    const owner = parts.length === 2 ? decodeURIComponent(parts[0]) : parts.length === 3 && parts[1].toLowerCase() === "skills" ? decodeURIComponent(parts[0]) : null;
+    if (!owner) return null;
+    const low = owner.toLowerCase();
+    if (low === "skills" || low === "unknown" || !SAFE_CLAWHUB_HANDLE_RE.test(owner)) return null;
+    return owner;
+  } catch {
+    return null;
+  }
 }
 
 export function mergeGithubMeta(src: ProvenanceSource | undefined, patch: Partial<GitHubMeta>): void {

@@ -11,6 +11,7 @@ import {
 } from "../../src/crawlers/backfill.js";
 import { fetchZipBuffer, MAX_FILES, safeUnzipWithReason } from "../../src/crawlers/package.js";
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
+import { deriveClawHubOwner } from "../../src/crawlers/enrich.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
 import { partitionStages } from "../../src/pipeline/daily-crawl.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
@@ -267,6 +268,42 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
       crawledAt: new Date(),
     });
     expect(encodedDl?.rootDir).toBe("skills/\u80a1\u7968");
+    const clawDl = resolveDownloadUrl({
+      platform: "clawhub",
+      repo: "anton-roos/finance",
+      path: "clawhub:finance",
+      url: "https://clawhub.ai/anton-roos/finance",
+      crawledAt: new Date(),
+    });
+    expect(clawDl?.url).toBe("https://clawhub.ai/api/download?slug=finance&ownerHandle=anton-roos");
+    expect(clawDl?.owner).toBe("anton-roos");
+    expect(
+      deriveClawHubOwner({
+        platform: "clawhub",
+        repo: "",
+        path: "",
+        url: "https://clawhub.ai/skills/finance",
+        crawledAt: new Date(),
+      }),
+    ).toBeNull();
+    expect(
+      deriveClawHubOwner({
+        platform: "clawhub",
+        repo: "",
+        path: "",
+        url: "https://clawhub.ai/alice/skills/finance",
+        crawledAt: new Date(),
+      }),
+    ).toBe("alice");
+    expect(
+      deriveClawHubOwner({
+        platform: "clawhub",
+        repo: "",
+        path: "",
+        url: "https://clawhub.ai/bad%20owner/finance",
+        crawledAt: new Date(),
+      }),
+    ).toBeNull();
     expect(parseValidIso("not-a-date")).toBeNull();
     expect(parseValidIso("2026-06-24T13:04:01.637Z")).toBe("2026-06-24T13:04:01.637Z");
   });

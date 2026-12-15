@@ -44,7 +44,8 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 - Write 100% pure English in all code, tests, and config files (`README.zh-CN.md` and `web/i18n/*.json` are the only localized files).
 - Keep all production source, test, web, and config files strictly free of code comments; put architectural explanations in `docs/`.
 - Run `npm run typecheck`, `npm run lint`, `npm test`, and an independent code review before finishing any task.
-- Update `docs/` whenever routes, env vars, schema, or pipeline behavior change.
+- Before fixing any upstream API, URL, schema, or data bug, grep the entire repo (`src/`, `web/`, `packages/`, `deploy/`) for every call site and writer of that pattern; never ship a one-off DB repair or single-endpoint patch without also fixing the crawlers, backfill, metadata refresh, and daily refresh paths, and add a regression invariant in `tests/unit/docs-and-invariants.test.ts` when applicable.
+- Update `README.md`, `README.zh-CN.md`, `docs/`, and `AGENTS.md` in the same PR whenever routes, CLI flags, UI workflows, env vars, scripts, schema, or pipeline behavior change, and verify both call-site completeness and docs parity during code review.
 - Keep `data/demo/skills-demo.db` self-contained and synthetic so CI and external PRs run with zero API keys and zero third-party copyright risk.
 
 ### Ask First Before

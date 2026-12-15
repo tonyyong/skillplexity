@@ -13,7 +13,7 @@ import type {
   ProvenanceSource,
   Platform,
 } from "../identity/types.js";
-import type { HashedPackage } from "./package.js";
+import type { HashedPackage, ZipFetchResult } from "./package.js";
 
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
@@ -79,9 +79,8 @@ export interface DownloadedArtifact {
 }
 
 export type DownloadOutcome =
-  | ({ kind: "ok" } & DownloadedArtifact)
-
-  | { kind: "failed"; status: number; permanent: boolean };
+  | ({ kind: "ok"; cached?: boolean } & DownloadedArtifact)
+  | { kind: "failed"; status: number; permanent: boolean; cached?: boolean };
 
 export type Downloader = (
   url: string,
@@ -90,12 +89,98 @@ export type Downloader = (
   entryFile?: string | null,
 ) => Promise<DownloadOutcome>;
 
-async function defaultDownloader(url: string, headers: Record<string, string>, rootDir: string, entryFile?: string | null): Promise<DownloadOutcome> {
-  const res = await fetchZipBuffer(url, headers);
-  if (!res.ok) return { kind: "failed", status: res.status, permanent: res.permanent };
-  const entries = safeUnzip(res.buf);
-  if (!entries) return { kind: "failed", status: -1, permanent: true };
-  return { kind: "ok", buf: res.buf, pkg: hashEntries(entries, rootDir, entryFile) };
+type ZipFetcher = (url: string, headers: Record<string, string>) => Promise<ZipFetchResult>;
+
+type CachedArchive =
+  | { kind: "ok"; buf: Uint8Array; entries: Record<string, Uint8Array>; approxBytes: number }
+  | { kind: "failed"; status: number; permanent: boolean };
+
+function isSharedArchiveUrl(url: string): boolean {
+  return url.startsWith("https://codeload.github.com/");
+}
+
+function estimateArchiveBytes(buf: Uint8Array, entries: Record<string, Uint8Array>): number {
+  let total = buf.byteLength;
+  for (const data of Object.values(entries)) total += data.byteLength;
+  return total;
+}
+
+export function createCachedDownloader(
+  fetcher: ZipFetcher = fetchZipBuffer,
+  maxEntries = 16,
+  maxBytes = 80 * 1024 * 1024,
+): Downloader {
+  const inflight = new Map<string, Promise<CachedArchive>>();
+  const settled = new Map<string, CachedArchive>();
+  let cachedBytes = 0;
+
+  const evictIfNeeded = (): void => {
+    while (settled.size > maxEntries || cachedBytes > maxBytes) {
+      const oldestKey = settled.keys().next().value;
+      if (oldestKey === undefined) break;
+      const old = settled.get(oldestKey);
+      settled.delete(oldestKey);
+      if (old?.kind === "ok") cachedBytes -= old.approxBytes;
+    }
+  };
+
+  const fetchAndUnzip = async (url: string, headers: Record<string, string>): Promise<CachedArchive> => {
+    const res = await fetcher(url, headers);
+    if (!res.ok) return { kind: "failed", status: res.status, permanent: res.permanent };
+    const entries = safeUnzip(res.buf);
+    if (!entries) return { kind: "failed", status: -1, permanent: true };
+    return { kind: "ok", buf: res.buf, entries, approxBytes: estimateArchiveBytes(res.buf, entries) };
+  };
+
+  const getArchive = async (
+    url: string,
+    headers: Record<string, string>,
+  ): Promise<{ archive: CachedArchive; cached: boolean }> => {
+    if (!isSharedArchiveUrl(url)) {
+      return { archive: await fetchAndUnzip(url, headers), cached: false };
+    }
+    const hit = settled.get(url);
+    if (hit) {
+      settled.delete(url);
+      settled.set(url, hit);
+      return { archive: hit, cached: true };
+    }
+    const existing = inflight.get(url);
+    if (existing) {
+      return { archive: await existing, cached: true };
+    }
+    const pending = fetchAndUnzip(url, headers);
+    inflight.set(url, pending);
+    try {
+      const archive = await pending;
+      if (archive.kind === "ok") {
+        if (archive.approxBytes <= maxBytes) {
+          settled.set(url, archive);
+          cachedBytes += archive.approxBytes;
+          evictIfNeeded();
+        }
+      } else if (archive.permanent && archive.status !== 0) {
+        settled.set(url, archive);
+        evictIfNeeded();
+      }
+      return { archive, cached: false };
+    } finally {
+      inflight.delete(url);
+    }
+  };
+
+  return async (url, headers, rootDir, entryFile) => {
+    const { archive, cached } = await getArchive(url, headers);
+    if (archive.kind === "failed") {
+      return { kind: "failed", status: archive.status, permanent: archive.permanent, cached };
+    }
+    return {
+      kind: "ok",
+      buf: archive.buf,
+      pkg: hashEntries(archive.entries, rootDir, entryFile),
+      cached,
+    };
+  };
 }
 
 export interface BackfillOptions {
@@ -231,7 +316,7 @@ export async function backfillPackages(
     delayMs = 120,
     checkpointEvery = 25,
     onCheckpoint,
-    downloader = defaultDownloader,
+    downloader = createCachedDownloader(),
     purgeGone = false,
   } = opts;
 
@@ -327,7 +412,7 @@ export async function backfillPackages(
         src.packageAttempts = (src.packageAttempts ?? 0) + 1;
         attempted = true;
         const out = await downloader(dl.url, dl.headers, dl.rootDir, dl.entryFile);
-        await sleep(delayMs);
+        if (!out.cached) await sleep(delayMs);
         if (out.kind === "ok" && out.pkg.skillMdSha256) {
           linkCanonicalPackage(skill, src, out, dl.url, dl);
           persisted = true;

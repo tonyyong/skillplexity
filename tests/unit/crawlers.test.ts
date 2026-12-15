@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
-import { backfillPackages, resolveDownloadUrl } from "../../src/crawlers/backfill.js";
+import { backfillPackages, createCachedDownloader, resolveDownloadUrl } from "../../src/crawlers/backfill.js";
+import { fetchZipBuffer } from "../../src/crawlers/package.js";
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
 import { partitionStages } from "../../src/pipeline/daily-crawl.js";
@@ -348,5 +350,74 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     expect(merged.aliases).toHaveLength(1);
     expect(merged.stats.sourceCount).toBe(2);
     expect(merged.stats.totalDownloads).toBe(100);
+  });
+
+  it("aborts chunked oversized ZIP streams early and deduplicates shared GitHub monorepo ZIP downloads", async () => {
+    let chunksPulled = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled++;
+          if (chunksPulled > 10) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(new Uint8Array(64));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const res = await fetchZipBuffer("https://codeload.github.com/acme/huge/zip/main", {}, 100);
+      expect(res).toEqual({ ok: false, status: 200, permanent: true });
+      expect(chunksPulled).toBeLessThanOrEqual(3);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const monoZip = zipSync({
+      "mono-main/skills/a/SKILL.md": strToU8("# Skill A\nDCF valuation model"),
+      "mono-main/skills/b/SKILL.md": strToU8("# Skill B\nOptions pricing model"),
+    });
+    let fetchCalls = 0;
+    const dl = createCachedDownloader(async (url) => {
+      fetchCalls++;
+      if (url.includes("flaky") && fetchCalls === 1) {
+        return { ok: false, status: 503, permanent: false };
+      }
+      return { ok: true, buf: monoZip };
+    });
+
+    const monoUrl = "https://codeload.github.com/acme/mono/zip/main";
+    const [outA, outB] = await Promise.all([
+      dl(monoUrl, {}, "skills/a", "SKILL.md"),
+      dl(monoUrl, {}, "skills/b", "SKILL.md"),
+    ]);
+    const outA2 = await dl(monoUrl, {}, "skills/a", "SKILL.md");
+    expect(fetchCalls).toBe(1);
+    expect(outA.kind).toBe("ok");
+    expect(outB.kind).toBe("ok");
+    expect(outA2.kind).toBe("ok");
+    if (outA.kind === "ok" && outB.kind === "ok" && outA2.kind === "ok") {
+      expect(outA.pkg.skillMdSha256).not.toBe(outB.pkg.skillMdSha256);
+      expect(outA2.pkg.skillMdSha256).toBe(outA.pkg.skillMdSha256);
+      expect(outA2.cached).toBe(true);
+    }
+
+    fetchCalls = 0;
+    const flakyUrl = "https://codeload.github.com/acme/flaky/zip/main";
+    const fail1 = await dl(flakyUrl, {}, "skills/a", "SKILL.md");
+    const ok2 = await dl(flakyUrl, {}, "skills/a", "SKILL.md");
+    expect(fail1.kind).toBe("failed");
+    expect(ok2.kind).toBe("ok");
+    expect(fetchCalls).toBe(2);
+
+    fetchCalls = 0;
+    const shUrl = "https://api.skillhub.cn/api/v1/download?slug=a";
+    await dl(shUrl, {}, "skills/a", "SKILL.md");
+    await dl(shUrl, {}, "skills/a", "SKILL.md");
+    expect(fetchCalls).toBe(2);
   });
 });

@@ -28,7 +28,7 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 5. `crawl-skillssh` — `robots.txt`-compliant `skills.sh` sitemap enumeration (`sitemap-skills-*.xml`), slug filtering, and direct GitHub `SKILL.md` resolution (attributed to `skillssh`)
 6. `crawl-agentskill` — `agentskill.sh` (`category=finance-accounting` + keyword search) with direct GitHub `SKILL.md` resolution (attributed to `agentskill`)
 7. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps
-8. `backfill-packages` — Fetches upstream package metadata and file manifests for local static inspection
+8. `backfill-packages` — Fetches upstream package metadata and file manifests concurrently (`BACKFILL_CONCURRENCY=4`) with streaming 20 MB early-abort (no 45s waits on chunked oversized repos) and a per-run LRU archive cache deduplicating shared GitHub monorepo ZIP downloads
 9. `scan-access` — Static dependency & external-domain scanner (`pip`, `npm`, `domains`, `data_sources`) producing `skill-access@1` profiles
 
 > Note: `crawl-skillsmp` is retired from the default DAG because the upstream `/api/skills` listing endpoint returns `403`. Historical SkillsMP records remain supported in the schema and backfill adapter.

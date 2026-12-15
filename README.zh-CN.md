@@ -2,11 +2,80 @@
 
 [English](./README.md) | **简体中文**
 
-**面向投资与金融研究领域的开源 AI Agent Skill 发现目录与搜索引擎。**
+[![Live Catalog](https://img.shields.io/badge/Live-skillplexity.com-e0623a?style=flat-square)](https://skillplexity.com)
+[![Curated Skills](https://img.shields.io/badge/Skills-9%2C300%2B-3fb950?style=flat-square)](https://skillplexity.com)
+[![Remote MCP](https://img.shields.io/badge/MCP-skillplexity.com%2Fmcp-58a6ff?style=flat-square)](https://skillplexity.com/#/connect)
+[![Platforms](https://img.shields.io/badge/Platforms-6-a371f7?style=flat-square)](https://skillplexity.com)
+[![Languages](https://img.shields.io/badge/Languages-6-2dd4bf?style=flat-square)](https://skillplexity.com)
+[![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=flat-square)](./LICENSE)
 
-**9,300+ 精选投资 Skill** · **覆盖 6 大上游平台** · **6 语言跨语种发现** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)**
+**面向投资与金融研究领域的开源 Investor Skill Library 与 AI Agent Skill 搜索引擎。**
 
-![Skillplexity — Investment Skill Library](./docs/assets/homepage.png)
+**9,300+ 精选投资 Skill** · **覆盖 6 大上游平台** · **6 语言跨语种发现** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)** · 接入指南：**[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
+
+![Skillplexity — Investor Skill Library](./docs/assets/homepage.png)
+
+---
+
+## 30 秒接入你的 AI Agent
+
+无需 API Key，无需本地部署服务器，直接接入 **Codex**、**Claude Code**、**Antigravity**、**Pi**、**Cursor**、**Windsurf** 或任意支持 MCP 的 Agent。
+
+### 1. 一键安装官方发现 Skill（推荐）
+
+将 [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) 安装到你的 Agent 中。此后 Agent 可以按市场、资产类别、是否需要 API Key 精准检索投资 Skill，自动校验上游固定 Commit，并在征得你确认后安全安装：
+
+```bash
+# 通用安装命令（交互式选择 Agent）
+npx skills add tonyyong/skillplexity --skill find-investment-skills
+
+# 或直接指定你的 Agent：
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a codex
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a claude-code
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a antigravity
+npx skills add tonyyong/skillplexity --skill find-investment-skills -a pi
+```
+
+安装完成后，可以直接这样对你的 Agent 说：
+* *“帮我找一个免费、不需要付费 API Key 的对冲基金 13F 持仓或 SEC Form 4 内部人买入追踪 Skill，核验上游来源后再问我是否安装。”*
+* *“在 Skillplexity 上搜索财报电话会纪要与业绩指引分析 Skill，对比它们需要的 API Key 并给出前 3 名推荐。”*
+* *“找几个异动期权流（unusual options flow）或 Polymarket 预测市场套利 Skill，列出它们的访问限制与开源协议。”*
+
+### 2. 直连远端 Remote MCP（`https://skillplexity.com/mcp`）
+
+只读 Streamable HTTP MCP 服务端点，提供 `search_skills` 和 `get_skill` 两个工具，开箱即用：
+
+```bash
+# Claude Code（一行命令接入）
+claude mcp add --transport http skillplexity https://skillplexity.com/mcp
+
+# Codex CLI（一行命令接入）
+codex mcp add skillplexity --url https://skillplexity.com/mcp
+```
+
+**Cursor**（`.cursor/mcp.json`）、**Windsurf**（`~/.codeium/windsurf/mcp_config.json`）或 **Antigravity**（`~/.gemini/config/mcp_config.json`）配置：
+
+```json
+{
+  "mcpServers": {
+    "skillplexity": {
+      "url": "https://skillplexity.com/mcp"
+    }
+  }
+}
+```
+
+### 3. 直接调用 REST API
+
+```bash
+# 搜索可信投资 Skill
+curl -fsSG https://skillplexity.com/api/objects/search \
+  --data-urlencode "q=hedge fund 13F institutional holdings" \
+  --data "market=US&accessPricing=free&limit=5"
+
+# 解析 Codex / Claude Code / Antigravity / Pi / OpenClaw 可验证的上游安装命令
+curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
+```
 
 ---
 
@@ -19,7 +88,7 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
 * 通用目录里混杂着大量非投资类编程工具、空泛的营销介绍，以及缺少核心脚本或数据的空壳包；
 * 缺乏投资者真正关心的筛选维度：*覆盖哪个市场？什么资产类别？是数据工具还是投资方法论？开箱即用、需要免费 API Key，还是受限于付费订阅/商业接口？*
 
-**我们的目标**是打造一个完全开放、零门槛的 **Investment Skill Library**，让每位投资者与 Agent 开发者都能在几秒内找到可靠、可用的投资 Skill，清晰对比跨平台版本并直达原作者出处；同时也为未来的自动化评估框架、MCP 服务和投研 Agent 工作流提供干净、结构化的底座。
+**我们的目标**是打造一个完全开放、零门槛的 **Investor Skill Library**，让每位投资者与 Agent 开发者都能在几秒内找到可靠、可用的投资 Skill，清晰对比跨平台版本并一键核验安装；同时也为未来的自动化评估框架、MCP 服务和投研 Agent 工作流提供干净、结构化的底座。
 
 ---
 
@@ -35,13 +104,13 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
   * **语言**：`English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **更新时间**：`24 小时内` · `7 天内` · `30 天内` · `3 个月内`
 * **6 语言高精度混合搜索（中 / 英 / 日 / 韩 / 西 / 法）**：同时理解跨语种金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声。
+* **单 Skill 一键核验安装命令**：在任意 Skill 详情页或通过 API 选择目标 Agent（`codex`、`claude-code`、`antigravity`、`pi`、`openclaw`），实时校验上游来源与 40 位 GitHub Commit SHA，一键复制安全安装命令。
 * **主文档预览与目录结构检查**：在网页端直接预览每个 Skill 的主入口文档（`SKILL.md` 或自定义主文件）及完整目录结构，并直达上游原作者出处。
 * **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
-* **Skill Lab REST API、Remote MCP 与官方发现 Skill**：支持通过 `GET https://skillplexity.com/api/objects/search` 检索、通过 `GET https://skillplexity.com/api/objects/:objectId/install` 为 **5 大 Agent**（`codex`、`claude-code`、`openclaw`、`antigravity`、`pi`）解析可验证的上游安装命令、接入远端 MCP `https://skillplexity.com/mcp`（`search_skills`、`get_skill`），或直接安装内置的 [`skills/find-investment-skills/SKILL.md`](./skills/find-investment-skills/SKILL.md)。
 
 ---
 
-## 快速开始
+## 本地运行与自部署
 
 需要 **Node.js 24+**。
 
@@ -52,7 +121,7 @@ npm install
 npm run dev
 ```
 
-打开 `http://localhost:3000/` 即可体验——项目自带轻量演示库，零 API 密钥即可体验浏览、7 维筛选与详情查看。
+打开 `http://localhost:3000/` 即可体验——项目自带轻量演示库，零 API 密钥即可体验浏览、7 维筛选、接入指南与详情查看。
 
 拉取完整 9,300+ 条公开元数据索引库，或启用语义混合搜索：
 

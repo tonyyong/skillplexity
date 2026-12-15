@@ -52,7 +52,7 @@ jobs:
           for (const f of walk(".")) {
             if (f === ".github/workflows/ci.yml" || /\.(png|jpe?g|gif|webp|ico|db|gz)$/i.test(f)) continue;
             const txt = fs.readFileSync(f, "utf8");
-            if (f !== "README.zh-CN.md" && f !== "README.md" && /[\u4e00-\u9fff]/.test(txt)) {
+            if (f !== "README.zh-CN.md" && f !== "README.md" && !/^web\/i18n\/[a-z]{2}(?:-[A-Z]{2})?\.json$/.test(f) && /[\u4e00-\u9fff]/.test(txt)) {
               console.error("[NON-ENGLISH]", f);
               nonEnglish++;
             }

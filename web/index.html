@@ -4,33 +4,49 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#0b0b0d" />
-  <title>Skillplexity — Investment Skill Library</title>
-  <link rel="stylesheet" href="/style.css?v=101" />
+  <meta name="description" content="Open-source Investor Skill Library for AI agents. Discover 9,300+ verified investment skills across 6 platforms and 6 languages, install via CLI, or connect over Remote MCP." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Skillplexity — Investor Skill Library" />
+  <meta property="og:description" content="Discover verified investment AI agent skills across 6 platforms and 6 languages. One-click CLI install and Remote MCP ready." />
+  <meta property="og:url" content="https://skillplexity.com/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <title>Skillplexity — Investor Skill Library</title>
+  <link rel="stylesheet" href="/style.css?v=103" />
 </head>
 <body>
   <header class="nav">
     <a class="brand" href="#/"><span class="brand-mark">▣</span> Skillplexity</a>
-    <nav class="nav-links">
-      <a href="#/">Skill Library</a>
+    <nav class="nav-links" aria-label="Primary navigation">
+      <a href="#/" data-nav="library" id="nav-library">Investor Skill Library</a>
+      <a href="#/connect" data-nav="connect" id="nav-connect">Connect &amp; Install</a>
     </nav>
     <div class="nav-right">
-      <button id="theme-toggle" title="Toggle theme">◐</button>
+      <div class="lang-switch" role="group" aria-label="Interface language">
+        <button type="button" class="lang-btn" data-ui-lang="en" aria-pressed="true">EN</button>
+        <button type="button" class="lang-btn" data-ui-lang="zh" id="lang-btn-zh" aria-pressed="false">ZH</button>
+      </div>
+      <a class="nav-gh" href="https://github.com/tonyyong/skillplexity" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <button id="theme-toggle" type="button" title="Toggle theme" aria-label="Toggle theme">◐</button>
     </div>
   </header>
 
   <main id="app"></main>
 
   <footer class="footer">
-    <span>Skillplexity — Open-Source Investment Skill Library · <a href="https://skillplexity.com" target="_blank" rel="noopener noreferrer">skillplexity.com</a></span>
+    <span><span id="footer-tagline">Skillplexity — Open-Source Investor Skill Library</span> · <a href="https://skillplexity.com" target="_blank" rel="noopener noreferrer">skillplexity.com</a></span>
     <span class="footer-links">
+      <a href="#/connect" id="footer-connect">Connect &amp; Install</a>
+      <span>·</span>
+      <a href="#/updates" id="footer-updates">Daily Refresh</a>
+      <span>·</span>
       <a href="https://github.com/tonyyong/skillplexity" target="_blank" rel="noopener noreferrer">GitHub (MIT)</a>
       <span>·</span>
-      <a href="https://github.com/tonyyong/skillplexity/blob/main/NOTICE.md" target="_blank" rel="noopener noreferrer">Attribution</a>
+      <a href="https://github.com/tonyyong/skillplexity/blob/main/NOTICE.md" target="_blank" rel="noopener noreferrer" id="footer-attribution">Attribution</a>
       <span>·</span>
-      <a href="https://github.com/tonyyong/skillplexity/issues/new?template=content-removal.yml" target="_blank" rel="noopener noreferrer">Content Removal / Opt-Out</a>
+      <a href="https://github.com/tonyyong/skillplexity/issues/new?template=content-removal.yml" target="_blank" rel="noopener noreferrer" id="footer-removal">Content Removal / Opt-Out</a>
     </span>
   </footer>
 
-  <script src="/app.js?v=101"></script>
+  <script src="/app.js?v=103"></script>
 </body>
 </html>

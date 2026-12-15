@@ -81,12 +81,24 @@ describe("deployment smoke tests", () => {
     expect(indexRes.status).toBe(200);
     const html = await indexRes.text();
     expect(html).toContain("Skillplexity");
+    expect(html).toContain("Investor Skill Library");
+    expect(html).toContain("#/connect");
     expect(html).not.toContain("cytoscape");
     expect(html).not.toContain("#/eval");
 
     const jsRes = await fetch(`${baseUrl}/app.js`);
     expect(jsRes.status).toBe(200);
     expect(jsRes.headers.get("content-type")).toContain("javascript");
+    const jsText = await jsRes.text();
+    expect(jsText).toContain("renderConnect");
+    expect(jsText).toContain("/api/objects/");
+
+    const i18nRes = await fetch(`${baseUrl}/i18n/zh.json`);
+    expect(i18nRes.status).toBe(200);
+    expect(i18nRes.headers.get("content-type")).toContain("application/json");
+    const zhDict = (await i18nRes.json()) as { navLibrary?: string; navConnect?: string };
+    expect(typeof zhDict.navLibrary).toBe("string");
+    expect(typeof zhDict.navConnect).toBe("string");
 
     const browseRes = await fetch(`${baseUrl}/api/objects/search?limit=5`);
     expect(browseRes.status).toBe(200);

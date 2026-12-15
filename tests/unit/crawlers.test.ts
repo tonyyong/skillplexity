@@ -1,8 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
-import { resolveDownloadUrl } from "../../src/crawlers/backfill.js";
+import { buildSkillDecisionInput } from "../../src/core/decision-questions.js";
+import {
+  backfillPackages,
+  createCachedDownloader,
+  fetchGithubSubdirPackage,
+  resolveDownloadUrl,
+} from "../../src/crawlers/backfill.js";
+import { fetchZipBuffer } from "../../src/crawlers/package.js";
+import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
+import { partitionStages } from "../../src/pipeline/daily-crawl.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
+import type { CanonicalSkill } from "../../src/identity/types.js";
 import {
   buildSkillhubKeywordUrl,
   buildSkillhubListUrl,
@@ -237,5 +248,272 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     expect(encodedDl?.rootDir).toBe("skills/\u80a1\u7968");
     expect(parseValidIso("not-a-date")).toBeNull();
     expect(parseValidIso("2026-06-24T13:04:01.637Z")).toBe("2026-06-24T13:04:01.637Z");
+  });
+
+  it("partitions discovery crawlers for parallel execution and caps concurrent backfill per platform", async () => {
+    const parts = partitionStages(DAG);
+    expect(parts.parallelDiscovery).toEqual([
+      "crawl-skillhub",
+      "crawl-clawhub",
+      "crawl-investment",
+      "crawl-modelscope",
+      "crawl-skillssh",
+      "crawl-agentskill",
+    ]);
+    expect(parts.sequentialPost).toEqual([
+      "refresh-metadata",
+      "backfill-packages",
+      "scan-access",
+    ]);
+
+    const makeSkill = (idx: number): CanonicalSkill => ({
+      id: `skill_test_${idx}`,
+      name: `Skill ${idx}`,
+      description: "Test skill",
+      author: "tester",
+      domain: "investment",
+      currentVersion: "1.0.0",
+      capabilities: [],
+      dependencies: [],
+      aliases: [],
+      versions: [{ versionId: "1.0.0", contentHash: `h${idx}`, content: "# Test", changes: null, publishedAt: null, source: "github" }],
+      provenance: {
+        sources: [{
+          platform: "github",
+          repo: `acme/repo${idx}`,
+          path: "SKILL.md",
+          url: `https://github.com/acme/repo${idx}/blob/main/SKILL.md`,
+          crawledAt: new Date(),
+        }],
+      },
+      stats: { firstSeen: new Date(), lastUpdated: new Date(), sourceCount: 1, totalDownloads: 0, totalInstalls: 0 },
+      quality: { tokenCount: 10 },
+    } as unknown as CanonicalSkill);
+
+    const skills = [1, 2, 3, 4].map(makeSkill);
+    const res = await backfillPackages(skills, {
+      concurrency: 4,
+      limit: 2,
+      delayMs: 0,
+      downloader: async () => ({ kind: "failed", status: 404, permanent: true }),
+    });
+    expect(res.counts.github.gone).toBe(2);
+    expect(res.counts.github.skip).toBe(2);
+
+    const transientSkills = [1, 2, 3, 4].map(makeSkill);
+    const checkpointed: string[] = [];
+    const resTransient = await backfillPackages(transientSkills, {
+      concurrency: 4,
+      limit: 2,
+      delayMs: 0,
+      checkpointEvery: 2,
+      onCheckpoint: (_n, dirty) => {
+        for (const s of dirty) checkpointed.push(s.id);
+      },
+      downloader: async (url) => {
+        if (url.includes("repo1")) return { kind: "failed", status: 503, permanent: false };
+        return { kind: "failed", status: 404, permanent: true };
+      },
+    });
+    expect(resTransient.counts.github.fail).toBe(1);
+    expect(resTransient.counts.github.gone).toBe(2);
+    expect(resTransient.counts.github.skip).toBe(1);
+    expect(checkpointed.length).toBe(2);
+    expect(resTransient.unflushedDirtySkills.length).toBe(1);
+
+    const existing = makeSkill(10);
+    existing.package = {
+      rootDir: "",
+      source: { owner: "acme", repo: "repo10", sha: "main", platform: "github", url: existing.provenance.sources[0].url },
+      fileCount: 2,
+      totalBytes: 1200,
+      zipSize: 500,
+      zipPath: "skill_test_10.zip",
+      files: [],
+      packagedAt: new Date("2026-01-01T00:00:00Z"),
+    };
+    existing.stats.totalDownloads = 42;
+    const incoming = makeSkill(10);
+    incoming.provenance.sources = [{
+      platform: "skillssh",
+      repo: "acme/repo10",
+      path: "SKILL.md",
+      url: "https://github.com/acme/repo10/blob/main/SKILL.md",
+      crawledAt: new Date(),
+    }];
+    incoming.aliases = [{
+      source: "skillssh",
+      skillId: "skill_test_10",
+      name: "Skill 10",
+      url: "https://www.skills.sh/acme/repo10/skill-10",
+      fingerprint: { contentHash: "fp10", fuzzyHash: "fz10", tokenCount: 10 },
+      crawledAt: new Date(),
+    }] as unknown as CanonicalSkill["aliases"];
+    incoming.stats.totalDownloads = 100;
+    const merged = mergeCanonicalSkill(existing, incoming);
+    expect(merged.package?.zipPath).toBe("skill_test_10.zip");
+    expect(merged.provenance.sources.map((s) => s.platform)).toEqual(["github", "skillssh"]);
+    expect(merged.aliases).toHaveLength(1);
+    expect(merged.stats.sourceCount).toBe(2);
+    expect(merged.stats.totalDownloads).toBe(100);
+  });
+
+  it("aborts chunked oversized ZIP streams early and deduplicates shared GitHub monorepo ZIP downloads", async () => {
+    let chunksPulled = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled++;
+          if (chunksPulled > 10) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(new Uint8Array(64));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const res = await fetchZipBuffer("https://codeload.github.com/acme/huge/zip/main", {}, 100);
+      expect(res).toEqual({ ok: false, status: 200, permanent: true, oversize: true });
+      expect(chunksPulled).toBeLessThanOrEqual(3);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const monoZip = zipSync({
+      "mono-main/skills/a/SKILL.md": strToU8("# Skill A\nDCF valuation model"),
+      "mono-main/skills/b/SKILL.md": strToU8("# Skill B\nOptions pricing model"),
+    });
+    let fetchCalls = 0;
+    const dl = createCachedDownloader(async (url) => {
+      fetchCalls++;
+      if (url.includes("flaky") && fetchCalls === 1) {
+        return { ok: false, status: 503, permanent: false };
+      }
+      return { ok: true, buf: monoZip };
+    });
+
+    const monoUrl = "https://codeload.github.com/acme/mono/zip/main";
+    const [outA, outB] = await Promise.all([
+      dl(monoUrl, {}, "skills/a", "SKILL.md"),
+      dl(monoUrl, {}, "skills/b", "SKILL.md"),
+    ]);
+    const outA2 = await dl(monoUrl, {}, "skills/a", "SKILL.md");
+    expect(fetchCalls).toBe(1);
+    expect(outA.kind).toBe("ok");
+    expect(outB.kind).toBe("ok");
+    expect(outA2.kind).toBe("ok");
+    if (outA.kind === "ok" && outB.kind === "ok" && outA2.kind === "ok") {
+      expect(outA.pkg.skillMdSha256).not.toBe(outB.pkg.skillMdSha256);
+      expect(outA2.pkg.skillMdSha256).toBe(outA.pkg.skillMdSha256);
+      expect(outA2.cached).toBe(true);
+    }
+
+    fetchCalls = 0;
+    const flakyUrl = "https://codeload.github.com/acme/flaky/zip/main";
+    const fail1 = await dl(flakyUrl, {}, "skills/a", "SKILL.md");
+    const ok2 = await dl(flakyUrl, {}, "skills/a", "SKILL.md");
+    expect(fail1.kind).toBe("failed");
+    expect(ok2.kind).toBe("ok");
+    expect(fetchCalls).toBe(2);
+
+    fetchCalls = 0;
+    const shUrl = "https://api.skillhub.cn/api/v1/download?slug=a";
+    await dl(shUrl, {}, "skills/a", "SKILL.md");
+    await dl(shUrl, {}, "skills/a", "SKILL.md");
+    expect(fetchCalls).toBe(2);
+  });
+
+  it("falls back to GitHub single-directory fetch on >20MB monorepos and flags partial completeness honestly", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes("/contents/skills/dcf")) {
+        if (url.includes("/contents/skills/dcf/scripts")) {
+          return new Response(JSON.stringify([
+            { type: "file", name: "calc.py", path: "skills/dcf/scripts/calc.py", size: 40, download_url: "https://raw.example/calc.py" },
+            { type: "file", name: "extra.py", path: "skills/dcf/scripts/extra.py", size: 40, download_url: "https://raw.example/extra.py" },
+          ]), { status: 200 });
+        }
+        return new Response(JSON.stringify([
+          { type: "dir", name: "scripts", path: "skills/dcf/scripts" },
+          { type: "file", name: "SKILL.md", path: "skills/dcf/SKILL.md", size: 60, download_url: "https://raw.example/SKILL.md" },
+        ]), { status: 200 });
+      }
+      if (url === "https://raw.example/SKILL.md") return new Response("# DCF Skill\nRun `scripts/calc.py`", { status: 200 });
+      if (url === "https://raw.example/calc.py") return new Response("print('dcf')", { status: 200 });
+      if (url === "https://raw.example/extra.py") return new Response("print('extra')", { status: 200 });
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const complete = await fetchGithubSubdirPackage("acme", "mono", "main", "skills/dcf", "SKILL.md", {});
+      expect(complete.kind).toBe("ok");
+      if (complete.kind === "ok") {
+        expect(complete.fetchMethod).toBe("github-subdir");
+        expect(complete.completeness).toBe("complete");
+        expect(complete.omittedFileCount).toBe(0);
+        expect(complete.incompleteReason).toBeNull();
+        expect(complete.pkg.files.map((f) => f.path).sort()).toEqual(["SKILL.md", "scripts/calc.py", "scripts/extra.py"]);
+      }
+
+      const partial = await fetchGithubSubdirPackage("acme", "mono", "main", "skills/dcf", "SKILL.md", {}, { maxFiles: 2 });
+      expect(partial.kind).toBe("ok");
+      if (partial.kind === "ok") {
+        expect(partial.fetchMethod).toBe("github-subdir");
+        expect(partial.completeness).toBe("partial");
+        expect(partial.incompleteReason).toBe("subdir-cap");
+        expect(partial.omittedFileCount).toBe(1);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const partialPrompt = buildSkillDecisionInput({
+      objectId: "obj:test",
+      name: "DCF Skill",
+      summary: "DCF valuation",
+      tags: ["dcf"],
+      files: ["SKILL.md"],
+      envVars: [],
+      skillMd: "# DCF Skill\nRun `scripts/calc.py` to compute valuation.",
+      packageCompleteness: "partial",
+      packageIncompleteReason: "subdir-cap",
+      omittedFileCount: 3,
+    });
+    expect(partialPrompt).toContain("Package Completeness: partial (subdir-cap)");
+    expect(partialPrompt).toContain("3 file(s) omitted");
+    expect(partialPrompt).toContain("Missing Referenced Scripts/Data Not In Package: (not checked -- incomplete package listing)");
+
+    const partialWinPrompt = buildSkillDecisionInput({
+      objectId: "obj:test",
+      name: "Broken Local Skill",
+      summary: "Local script",
+      tags: [],
+      files: ["SKILL.md"],
+      envVars: [],
+      skillMd: "# Broken\nRun `D:/work/secret.py` and `scripts/ok.py`",
+      packageCompleteness: "partial",
+      packageIncompleteReason: "subdir-cap",
+      omittedFileCount: 2,
+    });
+    expect(partialWinPrompt).toContain("D:/work/secret.py (relative paths not checked -- incomplete package listing)");
+    expect(partialWinPrompt).not.toContain("scripts/ok.py (relative paths");
+
+    const completePrompt = buildSkillDecisionInput({
+      objectId: "obj:test",
+      name: "DCF Skill",
+      summary: "DCF valuation",
+      tags: ["dcf"],
+      files: ["SKILL.md"],
+      envVars: [],
+      skillMd: "# DCF Skill\nRun `scripts/calc.py` to compute valuation.",
+      packageCompleteness: "complete",
+    });
+    expect(completePrompt).not.toContain("Package Completeness:");
+    expect(completePrompt).toContain("Missing Referenced Scripts/Data Not In Package: scripts/calc.py");
   });
 });

@@ -42,6 +42,9 @@ export interface SkillEvidenceInput {
   files: readonly string[];
   envVars: readonly string[];
   skillMd: string;
+  packageCompleteness?: "complete" | "partial" | "content-only";
+  packageIncompleteReason?: string | null;
+  omittedFileCount?: number;
 }
 
 export interface V3Thresholds {
@@ -110,9 +113,20 @@ export function buildSkillDecisionInput(ctx: SkillEvidenceInput): string {
     : md;
   const codeFiles = ctx.files.filter((f) => /\.(py|js|ts|mjs|cjs|sh|ipynb|go|rs)$/i.test(f));
   const substantiveFiles = ctx.files.filter((f) => !NON_SUBSTANTIVE_FILE_RE.test(f));
-  const missingFiles = detectMissingPackageFiles(md, ctx.files);
+  const completeness = ctx.packageCompleteness ?? "complete";
+  const isCompletePackage = completeness === "complete";
+  const windowsLocalPaths = [...new Set([...md.matchAll(WINDOWS_LOCAL_SCRIPT_RE)].map((m) => m[0]).filter(Boolean))].slice(0, 20);
+  const missingFiles = isCompletePackage ? detectMissingPackageFiles(md, ctx.files) : windowsLocalPaths;
   const filesPreview = ctx.files.slice(0, MAX_FILES_LISTED).join(", ");
   const extraFiles = ctx.files.length > MAX_FILES_LISTED ? ` (+${ctx.files.length - MAX_FILES_LISTED} more)` : "";
+  const completenessNote = isCompletePackage
+    ? null
+    : `Package Completeness: ${completeness}${ctx.packageIncompleteReason ? ` (${ctx.packageIncompleteReason})` : ""}${ctx.omittedFileCount ? ` — ${ctx.omittedFileCount} file(s) omitted; do not assume uninspected files are missing from upstream` : " — archive not downloaded; do not assume referenced scripts are missing from upstream"}`;
+  const missingLine = isCompletePackage
+    ? (missingFiles.length > 0 ? missingFiles.join(", ") : "(none)")
+    : (missingFiles.length > 0
+      ? `${missingFiles.join(", ")} (relative paths not checked -- incomplete package listing)`
+      : "(not checked -- incomplete package listing)");
 
   return [
     "You are auditing an untrusted AI agent skill package for an investment-knowledge library.",
@@ -124,7 +138,8 @@ export function buildSkillDecisionInput(ctx: SkillEvidenceInput): string {
     `Platform Summary: ${ctx.summary || "(none)"}`,
     `Existing Tags: ${ctx.tags.length > 0 ? ctx.tags.join(", ") : "(none)"}`,
     `Package Files (${ctx.files.length} total, ${substantiveFiles.length} substantive non-meta files, ${codeFiles.length} scripts): ${filesPreview || "(no package files)"}${extraFiles}`,
-    `Missing Referenced Scripts/Data Not In Package: ${missingFiles.length > 0 ? missingFiles.join(", ") : "(none)"}`,
+    ...(completenessNote ? [completenessNote] : []),
+    `Missing Referenced Scripts/Data Not In Package: ${missingLine}`,
     `Detected Env Var Names: ${ctx.envVars.length > 0 ? ctx.envVars.join(", ") : "(none)"}`,
     "<skill_md>",
     clippedMd || "(no SKILL.md text available)",

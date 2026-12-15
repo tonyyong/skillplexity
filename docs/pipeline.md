@@ -17,9 +17,9 @@ flowchart LR
   S1 --> S2 --> S3 --> S4 --> S5
 ```
 
-### Step 1 — Incremental Staging Crawl (`src/pipeline/daily-crawl.ts`)
+### Step 1 — Parallel Discovery & Enrichment Crawl (`src/pipeline/daily-crawl.ts`)
 
-Runs the nine active crawler and enrichment stages against the local staging database (`data/corpus/crawl-staging.db`, keeping production `skills-v3.db` completely isolated until admission), driven by the multilingual corpus- and ontology-mined query catalog (`data/curation/discovery-queries.json`) and relevance filter (`data/curation/relevance-seeds.json`, covering EN, ZH, JA, KO, ES, and FR):
+Runs the nine active crawler and enrichment stages against the local staging database (`data/corpus/crawl-staging.db`, keeping production `skills-v3.db` completely isolated until admission), driven by the multilingual corpus- and ontology-mined query catalog (`data/curation/discovery-queries.json`) and relevance filter (`data/curation/relevance-seeds.json`, covering EN, ZH, JA, KO, ES, and FR). All six `crawl-*` discovery stages run **in parallel** using incremental SQLite `BEGIN IMMEDIATE` merge-upserts (`mergeUpsertSkills` with `busy_timeout = 15000`, preserving existing package metadata and merging cross-platform provenance), followed by concurrent `refresh-metadata` (`REFRESH_CONCURRENCY=6` with per-run GitHub repo caching), `backfill-packages` (`BACKFILL_CONCURRENCY=4`), and `scan-access` (pass `--serial` to `daily-crawl.ts` to force sequential execution):
 
 1. `crawl-skillhub` — Multi-category SkillHub sweep (`pageSize=100` across `professional`, `data-analysis`, `pay-skill`, `business-ops`, `life-service`, `education`, `ai-agent`, `knowledge-management`) plus full-site server-side `?keyword=` search; uses `latestVersion.createdAt` so download counter ticks do not pollute `last_updated`
 2. `crawl-clawhub` — Cursor-paginated `/api/v1/skills?category=finance&sort=downloads` walk plus expanded bilingual `/api/v1/search` queries (`nonSuspiciousOnly=true`)
@@ -28,7 +28,7 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 5. `crawl-skillssh` — `robots.txt`-compliant `skills.sh` sitemap enumeration (`sitemap-skills-*.xml`), slug filtering, and direct GitHub `SKILL.md` resolution (attributed to `skillssh`)
 6. `crawl-agentskill` — `agentskill.sh` (`category=finance-accounting` + keyword search) with direct GitHub `SKILL.md` resolution (attributed to `agentskill`)
 7. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps
-8. `backfill-packages` — Fetches upstream package metadata and file manifests for local static inspection
+8. `backfill-packages` — Fetches upstream package metadata and file manifests concurrently (`BACKFILL_CONCURRENCY=4`) with streaming 20 MB early-abort (no 45s waits on chunked oversized repos), a per-run LRU archive cache deduplicating shared GitHub monorepo ZIP downloads, and a GitHub single-directory Contents API fallback (`fetchMethod: "github-subdir"`) when a monorepo ZIP exceeds 20 MB; records explicit `completeness` (`complete` / `partial` / `content-only`), `incompleteReason`, and `omittedFileCount` in staging metadata, `object_versions.fingerprint_json`, `objects.verification_level` (`code-inspected` / `partial-package` / `doc-claimed`), and the Gemini v3.5 prompt so incomplete listings are never misjudged as missing files
 9. `scan-access` — Static dependency & external-domain scanner (`pip`, `npm`, `domains`, `data_sources`) producing `skill-access@1` profiles
 
 > Note: `crawl-skillsmp` is retired from the default DAG because the upstream `/api/skills` listing endpoint returns `403`. Historical SkillsMP records remain supported in the schema and backfill adapter.

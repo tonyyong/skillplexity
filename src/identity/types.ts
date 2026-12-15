@@ -108,6 +108,10 @@ export interface PackageFile {
   sha256?: string;
 }
 
+export type PackageFetchMethod = "zip" | "github-subdir" | "modelscope-files";
+
+export type PackageCompleteness = "complete" | "partial";
+
 export interface SkillPackage {
   rootDir: string;
   source: {
@@ -123,6 +127,10 @@ export interface SkillPackage {
   zipPath: string;
   files: PackageFile[];
   packagedAt: Date;
+  fetchMethod?: PackageFetchMethod;
+  completeness?: PackageCompleteness;
+  incompleteReason?: string | null;
+  omittedFileCount?: number;
 }
 
 export interface ProvenanceChain {
@@ -159,6 +167,8 @@ export interface ProvenanceSource {
   tokenCount?: number | null;
 
   packageAttempts?: number;
+
+  packageIncompleteReason?: string | null;
 
   upstreamUrl?: string | null;
 

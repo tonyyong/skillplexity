@@ -52,7 +52,7 @@ export const ZIP_DOWNLOAD_TIMEOUT_MS = 45_000;
 
 export type ZipFetchResult =
   | { ok: true; buf: Uint8Array }
-  | { ok: false; status: number; permanent: boolean };
+  | { ok: false; status: number; permanent: boolean; oversize?: boolean };
 
 export function extOf(p: string): string {
   const base = p.split("/").pop() || p;
@@ -223,24 +223,54 @@ export function safeUnzip(buf: Uint8Array): Record<string, Uint8Array> | null {
 export async function fetchZipBuffer(
   url: string,
   headers: Record<string, string> = {},
+  maxBytes: number = MAX_COMPRESSED_BYTES,
 ): Promise<ZipFetchResult> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ZIP_DOWNLOAD_TIMEOUT_MS);
   try {
     const res = await fetch(url, { headers: { "User-Agent": "Skillplexity/1.0", ...headers }, signal: ctrl.signal });
     if (!res.ok) {
-
       const permanent = res.status === 404 || res.status === 410;
       res.body?.cancel().catch(() => {});
       return { ok: false, status: res.status, permanent };
     }
     const cl = parseInt(res.headers.get("content-length") ?? "", 10);
-    if (Number.isFinite(cl) && cl > MAX_COMPRESSED_BYTES) return { ok: false, status: res.status, permanent: true };
-    const ab = await res.arrayBuffer();
-    if (ab.byteLength > MAX_COMPRESSED_BYTES) return { ok: false, status: res.status, permanent: true };
-    return { ok: true, buf: new Uint8Array(ab) };
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      res.body?.cancel().catch(() => {});
+      return { ok: false, status: res.status, permanent: true, oversize: true };
+    }
+    if (!res.body) {
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength > maxBytes) return { ok: false, status: res.status, permanent: true, oversize: true };
+      return { ok: true, buf: new Uint8Array(ab) };
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          ctrl.abort();
+          await reader.cancel().catch(() => {});
+          return { ok: false, status: res.status, permanent: true, oversize: true };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return { ok: true, buf: merged };
   } catch {
-
     return { ok: false, status: 0, permanent: true };
   } finally {
     clearTimeout(timer);

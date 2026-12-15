@@ -6,7 +6,8 @@ import { zipSync } from "fflate";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
-import { loadCorpus, saveCorpus, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { loadCorpus, mergeUpsertSkills, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { mapWithConcurrency } from "../../core/gemini-client.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import { hashEntries, isKept, MAX_FILE_BYTES } from "../package.js";
 import { persistZip } from "../package-store.js";
@@ -204,37 +205,53 @@ async function main() {
 
   console.log(`\n\n   ${candidates.length} unique investment candidates from ModelScope`);
   const rawSkills: RawSkill[] = [];
-  const packedEntriesByUrl = new Map<string, Record<string, Uint8Array>>();
+  const packedEntriesByUrl = new Map<
+    string,
+    { entries: Record<string, Uint8Array>; omittedFileCount: number; incompleteReason: string | null }
+  >();
+  const skillConcurrency = SAMPLE ? Math.min(3, SAMPLE) : 3;
 
-  for (const it of candidates) {
+  await mapWithConcurrency(candidates, skillConcurrency, async (it) => {
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
     const owner = (it.Path || "").trim();
     const name = (it.Name || "").trim();
     const url = modelscopeSkillUrl(owner, name);
     const mdBytes = await fetchModelscopeFileBytes(owner, name, "SKILL.md");
-    if (!mdBytes) continue;
+    if (!mdBytes) return;
     const content = new TextDecoder().decode(mdBytes);
-    if (content.trim().length < 80 || content.trimStart().startsWith("<!DOCTYPE")) continue;
+    if (content.trim().length < 80 || content.trimStart().startsWith("<!DOCTYPE")) return;
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
 
     const entries: Record<string, Uint8Array> = { "SKILL.md": mdBytes };
     let totalBytes = mdBytes.byteLength;
-    const paths = (await fetchModelscopeFileList(owner, name))
-      .filter((p) => p.toLowerCase() !== "skill.md")
-      .slice(0, MAX_PACK_FILES - 1);
-    const BATCH = 5;
+    const allPaths = (await fetchModelscopeFileList(owner, name)).filter((p) => p.toLowerCase() !== "skill.md");
+    let omittedFileCount = Math.max(0, allPaths.length - (MAX_PACK_FILES - 1));
+    let incompleteReason: string | null = omittedFileCount > 0 ? "subdir-cap" : null;
+    const paths = allPaths.slice(0, MAX_PACK_FILES - 1);
+    const BATCH = 3;
     for (let idx = 0; idx < paths.length; idx += BATCH) {
       const slice = paths.slice(idx, idx + BATCH);
       const fetched = await Promise.all(
         slice.map(async (relPath) => ({ relPath, bytes: await fetchModelscopeFileBytes(owner, name, relPath) })),
       );
       for (const { relPath, bytes } of fetched) {
-        if (!bytes) continue;
-        if (totalBytes + bytes.byteLength > MAX_PACK_BYTES) continue;
+        if (!bytes) {
+          omittedFileCount++;
+          incompleteReason ??= "partial-fetch";
+          continue;
+        }
+        if (totalBytes + bytes.byteLength > MAX_PACK_BYTES) {
+          omittedFileCount++;
+          incompleteReason = "subdir-cap";
+          continue;
+        }
         entries[relPath] = bytes;
         totalBytes += bytes.byteLength;
       }
     }
 
-    packedEntriesByUrl.set(url, entries);
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
+    packedEntriesByUrl.set(url, { entries, omittedFileCount, incompleteReason });
     rawSkills.push({
       url,
       content,
@@ -256,9 +273,8 @@ async function main() {
       platform: "modelscope" as Platform,
     });
     process.stdout.write(`\r   fetched ModelScope packages: ${rawSkills.length}/${candidates.length}   `);
-    if (SAMPLE && rawSkills.length >= SAMPLE) break;
-    await new Promise((r) => setTimeout(r, 120));
-  }
+    await new Promise((r) => setTimeout(r, 80));
+  });
 
   if (rawSkills.length === 0) {
     console.log("\nNo new ModelScope investment skills ingested.");
@@ -336,16 +352,17 @@ async function main() {
         src.upstreamOwner = gh.repo.split("/")[0] || null;
       }
 
-      const entries = packedEntriesByUrl.get(src.url);
-      if (entries && Object.keys(entries).length > 0) {
-        const zipBytes = zipSync(entries);
-        const hashed = hashEntries(entries, "", "SKILL.md");
+      const packed = packedEntriesByUrl.get(src.url);
+      if (packed && Object.keys(packed.entries).length > 0) {
+        const zipBytes = zipSync(packed.entries);
+        const hashed = hashEntries(packed.entries, "", "SKILL.md");
         const { zipPath, zipSize } = persistZip(s.id, zipBytes);
         src.skillMdSha256 = hashed.skillMdSha256;
         src.packageSha = hashed.packageHash;
         src.fuzzyHash = hashed.fuzzyHash;
         src.tokenCount = hashed.tokenCount;
         src.files = hashed.files;
+        src.packageIncompleteReason = packed.incompleteReason;
         s.package = {
           rootDir: "",
           source: {
@@ -361,6 +378,10 @@ async function main() {
           zipPath,
           files: hashed.files,
           packagedAt: new Date().toISOString() as unknown as Date,
+          fetchMethod: "modelscope-files",
+          completeness: packed.omittedFileCount === 0 && !packed.incompleteReason ? "complete" : "partial",
+          incompleteReason: packed.incompleteReason,
+          omittedFileCount: packed.omittedFileCount,
         };
       }
       const pubIso = (md.publishedIso as string) ?? null;
@@ -372,12 +393,11 @@ async function main() {
   }
 
   const before = existing.length;
-  const merged = [...existing, ...deduped.canonicalSkills];
-  saveCorpus(merged);
+  mergeUpsertSkills(deduped.canonicalSkills);
 
   console.log(`\n${"=".repeat(60)}`);
   console.log(`ModelScope: ingested ${deduped.canonicalSkills.length} new (pre-reconcile)`);
-  console.log(`   corpus: ${before} -> ${merged.length}`);
+  console.log(`   corpus: ${before} -> ${before + deduped.canonicalSkills.length}`);
   console.log(`${"=".repeat(60)}`);
 }
 

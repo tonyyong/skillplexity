@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { unzipSync } from "fflate";
 import { resolveStoredZipPath } from "../crawlers/package-store.js";
 import { entryPathOf } from "../crawlers/package-gate.js";
-import type { CanonicalSkill, PackageFile } from "../identity/types.js";
+import type { CanonicalSkill, PackageFetchMethod, PackageFile } from "../identity/types.js";
 import { extractEnvVarNames } from "./decision-questions.js";
 
 const MAX_SKILL_MD_BYTES = 2 * 1024 * 1024;
@@ -15,6 +15,10 @@ export interface ExtractedSkillPackage {
   files: PackageFile[];
   zipPath: string | null;
   envVars: string[];
+  packageFetchMethod: PackageFetchMethod | "none";
+  packageCompleteness: "complete" | "partial" | "content-only";
+  packageIncompleteReason: string | null;
+  omittedFileCount: number;
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -143,6 +147,19 @@ export function extractSkillPackage(skill: CanonicalSkill): ExtractedSkillPackag
   }
 
   const envVars = extractEnvVarNames(`${skill.description}\n${skillMd}`);
+  const primaryIncompleteReason =
+    skill.provenance.sources.find((s) => s.packageIncompleteReason)?.packageIncompleteReason ?? null;
+  const hasZip = skillMdSource === "zip" && !!pkg;
+  const packageFetchMethod: ExtractedSkillPackage["packageFetchMethod"] = hasZip
+    ? (pkg.fetchMethod ?? "zip")
+    : "none";
+  const packageCompleteness: ExtractedSkillPackage["packageCompleteness"] = hasZip
+    ? (pkg.completeness ?? "complete")
+    : "content-only";
+  const packageIncompleteReason = hasZip
+    ? (pkg.incompleteReason ?? null)
+    : primaryIncompleteReason;
+  const omittedFileCount = hasZip ? (pkg.omittedFileCount ?? 0) : 0;
 
   return {
     skillMd,
@@ -151,5 +168,9 @@ export function extractSkillPackage(skill: CanonicalSkill): ExtractedSkillPackag
     files,
     zipPath,
     envVars,
+    packageFetchMethod,
+    packageCompleteness,
+    packageIncompleteReason,
+    omittedFileCount,
   };
 }

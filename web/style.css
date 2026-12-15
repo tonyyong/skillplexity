@@ -3,7 +3,7 @@
   --border: #26262c; --border-strong: #34343c;
   --text: #ededf0; --text-dim: #a0a0aa; --text-faint: #6b6b75;
   --accent: #e0623a; --accent-soft: rgba(224,98,58,.14);
-  --green: #3fb950; --teal: #2dd4bf; --blue: #58a6ff; --yellow: #d29922; --purple: #a371f7;
+  --green: #3fb950; --teal: #2dd4bf; --blue: #58a6ff; --yellow: #d29922; --purple: #a371f7; --red: #f85149;
   --radius: 12px; --radius-sm: 8px;
   --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -14,7 +14,7 @@
   --border: #e7e7ea; --border-strong: #d6d6db;
   --text: #16161a; --text-dim: #55555f; --text-faint: #8a8a93;
   --accent: #c2410c; --accent-soft: rgba(194,65,12,.10);
-  --green: #15803d; --teal: #0f766e; --blue: #1d4ed8; --yellow: #b45309; --purple: #7e22ce;
+  --green: #15803d; --teal: #0f766e; --blue: #1d4ed8; --yellow: #b45309; --purple: #7e22ce; --red: #dc2626;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
@@ -64,6 +64,9 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .b-clawhub { background: rgba(88,166,255,.16); color: var(--blue); }
 .b-github { background: rgba(163,113,247,.16); color: var(--purple); }
 .b-skillsmp { background: rgba(210,153,34,.16); color: var(--yellow); }
+.b-modelscope { background: rgba(45,212,191,.16); color: var(--teal); }
+.b-skillssh { background: rgba(248,81,73,.16); color: var(--red); }
+.b-agentskill { background: rgba(224,98,58,.16); color: var(--accent); }
 .badge-multi { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .badge-pricing { flex-shrink: 0; white-space: nowrap; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; line-height: 1.4; }
 .p-free { background: rgba(63,185,80,.15); color: var(--green); }

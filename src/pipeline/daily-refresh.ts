@@ -1130,7 +1130,7 @@ async function main(): Promise<void> {
     runStep("1-2/5 crawl + metadata + packages + access", "npx", [
       "tsx",
       "src/pipeline/daily-crawl.ts",
-      "--only=crawl-skillhub,crawl-clawhub,crawl-skillsmp,crawl-investment,refresh-metadata,backfill-packages,scan-access",
+      "--only=crawl-skillhub,crawl-clawhub,crawl-investment,crawl-modelscope,crawl-skillssh,crawl-agentskill,refresh-metadata,backfill-packages,scan-access",
     ]);
   }
 

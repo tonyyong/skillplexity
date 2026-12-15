@@ -8,7 +8,7 @@ Skillplexity maintains corpus freshness via an idempotent 5-step pipeline orches
 
 ```mermaid
 flowchart LR
-  S1["1. Incremental Crawl (7 active stages -> crawl-staging.db)"]
+  S1["1. Incremental Crawl (9 active stages -> crawl-staging.db)"]
   S2["2. Package Extraction & Missing-File Audit"]
   S3["3. 2-Step Identity & Version Resolution"]
   S4["4. Gemini v3.5 Classification, 768d Embedding & Summary"]
@@ -19,15 +19,19 @@ flowchart LR
 
 ### Step 1 — Incremental Staging Crawl (`src/pipeline/daily-crawl.ts`)
 
-Runs the seven proven crawler and enrichment stages against the local staging database (`data/corpus/crawl-staging.db`, keeping production `skills-v3.db` completely isolated until admission):
+Runs the nine active crawler and enrichment stages against the local staging database (`data/corpus/crawl-staging.db`, keeping production `skills-v3.db` completely isolated until admission), driven by the multilingual corpus- and ontology-mined query catalog (`data/curation/discovery-queries.json`) and relevance filter (`data/curation/relevance-seeds.json`, covering EN, ZH, JA, KO, ES, and FR):
 
-1. `crawl-skillhub` — SkillHub listings (uses `latestVersion.createdAt` so download counter ticks do not pollute `last_updated`)
-2. `crawl-clawhub` — ClawHub listings
-3. `crawl-skillsmp` — SkillsMP listings
-4. `crawl-investment` — Curated GitHub investment skill discovery
-5. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps
-6. `backfill-packages` — Fetches upstream package metadata and file manifests for local static inspection
-7. `scan-access` — Static dependency & external-domain scanner (`pip`, `npm`, `domains`, `data_sources`) producing `skill-access@1` profiles
+1. `crawl-skillhub` — Multi-category SkillHub sweep (`pageSize=100` across `professional`, `data-analysis`, `pay-skill`, `business-ops`, `life-service`, `education`, `ai-agent`, `knowledge-management`) plus full-site server-side `?keyword=` search; uses `latestVersion.createdAt` so download counter ticks do not pollute `last_updated`
+2. `crawl-clawhub` — Cursor-paginated `/api/v1/skills?category=finance&sort=downloads` walk plus expanded bilingual `/api/v1/search` queries (`nonSuspiciousOnly=true`)
+3. `crawl-investment` — Multi-page 6-language GitHub Code Search (`per_page=100`, configurable via `GITHUB_MAX_PAGES`) plus GitHub topic repository discovery (`topic:agent-skills`, `topic:claude-skills`) with recursive Git Tree `SKILL.md` resolution
+4. `crawl-modelscope` — ModelScope Skills Center (`PUT /api/v1/dolphin/skills`) bilingual keyword search with configurable per-author cap (`MODELSCOPE_MAX_PER_AUTHOR`), recursive file tree inspection, and local package zip assembly
+5. `crawl-skillssh` — `robots.txt`-compliant `skills.sh` sitemap enumeration (`sitemap-skills-*.xml`), slug filtering, and direct GitHub `SKILL.md` resolution (attributed to `skillssh`)
+6. `crawl-agentskill` — `agentskill.sh` (`category=finance-accounting` + keyword search) with direct GitHub `SKILL.md` resolution (attributed to `agentskill`)
+7. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps
+8. `backfill-packages` — Fetches upstream package metadata and file manifests for local static inspection
+9. `scan-access` — Static dependency & external-domain scanner (`pip`, `npm`, `domains`, `data_sources`) producing `skill-access@1` profiles
+
+> Note: `crawl-skillsmp` is retired from the default DAG because the upstream `/api/skills` listing endpoint returns `403`. Historical SkillsMP records remain supported in the schema and backfill adapter.
 
 ### Step 2 — Filtering Opt-Outs & Synthesizing New Candidates
 

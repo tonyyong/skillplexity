@@ -52,6 +52,9 @@ export type StageName =
   | "crawl-clawhub"
   | "crawl-skillsmp"
   | "crawl-investment"
+  | "crawl-modelscope"
+  | "crawl-skillssh"
+  | "crawl-agentskill"
   | "refresh-metadata"
   | "backfill-packages"
   | "scan-access";

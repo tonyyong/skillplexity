@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import "../../core/env.js";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
 import { loadCorpus, saveCorpus, getExistingUrls, epochMsToIso, recomputeAggregatedStats, syncDeclaredVersion } from "../corpus.js";
-import { isInvestmentRelevant } from "../relevance.js";
+import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import {
   enrichSkillHub,
   applySkillHubEnrichment,
@@ -12,12 +14,10 @@ import {
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill, GitHubMeta, ProvenanceSource } from "../../identity/types.js";
 
 const BASE = "https://api.skillhub.cn";
-const CATEGORY = "professional";
-const MAX_PAGES = parseInt(process.env.MAX_PAGES ?? "50", 10);
-const PAGE_SIZE = 50;
-
-const sampleArg = process.argv.find((a) => a.startsWith("--sample="));
-const SAMPLE = sampleArg ? parseInt(sampleArg.split("=")[1], 10) : 0;
+const PAGE_SIZE = 100;
+const PRIMARY_MAX_PAGES = parseInt(process.env.MAX_PAGES ?? "15", 10);
+const SECONDARY_MAX_PAGES = parseInt(process.env.SKILLHUB_SECONDARY_PAGES ?? "5", 10);
+const KEYWORD_MAX_PAGES = parseInt(process.env.SKILLHUB_KEYWORD_PAGES ?? "3", 10);
 
 interface SHItem { [k: string]: unknown; }
 interface SHResp { code?: number; data?: { skills?: SHItem[]; total?: number }; }
@@ -28,6 +28,21 @@ const HEADERS = {
   Origin: "https://skillhub.cn",
   Referer: "https://skillhub.cn/",
 };
+
+export function resolveSkillhubCategories(envOverride = process.env.SKILLHUB_CATEGORIES): string[] {
+  if (envOverride && envOverride.trim()) {
+    return envOverride.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  return loadDiscoveryQueries().skillhubCategories;
+}
+
+export function buildSkillhubListUrl(category: string, page: number, pageSize = PAGE_SIZE): string {
+  return `${BASE}/api/skills?page=${page}&pageSize=${pageSize}&category=${encodeURIComponent(category)}&sortBy=score&order=desc`;
+}
+
+export function buildSkillhubKeywordUrl(keyword: string, page: number, pageSize = PAGE_SIZE): string {
+  return `${BASE}/api/skills?page=${page}&pageSize=${pageSize}&keyword=${encodeURIComponent(keyword)}&sortBy=score&order=desc`;
+}
 
 async function getJSON(url: string): Promise<unknown> {
   try {
@@ -43,6 +58,7 @@ function itemId(it: SHItem): string {
   const s = (it.slug ?? it.id ?? it.skill_id) as string | undefined;
   return s || (it.homepage ? String(it.homepage).split("/").pop() ?? "" : "");
 }
+
 function itemName(it: SHItem): string {
   return ((it.name ?? it.title ?? it.displayName) as string | undefined) || itemId(it);
 }
@@ -74,7 +90,10 @@ function refreshSkillhubMeta(src: ProvenanceSource, it: SHItem): boolean {
 }
 
 async function main() {
-  console.log("🇨🇳 SkillHub Investment-Skill Crawl\n");
+  const sampleArg = process.argv.find((a) => a.startsWith("--sample="));
+  const SAMPLE = sampleArg ? parseInt(sampleArg.split("=")[1], 10) : 0;
+
+  console.log("SkillHub Investment-Skill Crawl (multi-category + full-site keyword search)\n");
   const existing: CanonicalSkill[] = loadCorpus();
   const known = getExistingUrls(existing);
 
@@ -86,26 +105,47 @@ async function main() {
   }
   const seen = new Set<string>();
   const candidates: SHItem[] = [];
+  const categories = resolveSkillhubCategories();
+  const keywords = loadDiscoveryQueries().skillhubKeywords;
 
-  for (let p = 1; p <= MAX_PAGES; p++) {
-    const resp = (await getJSON(
-      `${BASE}/api/skills?page=${p}&pageSize=${PAGE_SIZE}&category=${CATEGORY}&sortBy=score&order=desc`,
-    )) as SHResp | null;
-    const items = resp?.data?.skills || [];
-    if (!items.length) break;
+  const collectItems = (items: SHItem[]): void => {
     for (const it of items) {
       const id = itemId(it);
       if (!id || seen.has(id)) continue;
-      const text = `${itemName(it)} ${it.description_zh || it.description || ""}`;
+      const text = `${itemName(it)} ${it.description_zh || ""} ${it.description || ""}`;
       if (!isInvestmentRelevant(text)) continue;
       seen.add(id);
       candidates.push(it);
     }
-    process.stdout.write(`\r   page ${p}: ${candidates.length} investment candidates   `);
-    await new Promise((r) => setTimeout(r, 120));
-    if (items.length < PAGE_SIZE) break;
+  };
+
+  const keywordList = SAMPLE > 0 && SAMPLE <= 10 ? keywords.slice(0, 4) : keywords;
+  for (const kw of keywordList) {
+    const maxPages = SAMPLE > 0 && SAMPLE <= 10 ? 1 : KEYWORD_MAX_PAGES;
+    for (let p = 1; p <= maxPages; p++) {
+      const resp = (await getJSON(buildSkillhubKeywordUrl(kw, p, PAGE_SIZE))) as SHResp | null;
+      const items = resp?.data?.skills || [];
+      if (!items.length) break;
+      collectItems(items);
+      process.stdout.write(`\r   keyword page=${p}: ${candidates.length} candidates   `);
+      await new Promise((r) => setTimeout(r, 120));
+      if (items.length < PAGE_SIZE) break;
+    }
   }
-  console.log(`\n\n   ${candidates.length} investment candidates from SkillHub`);
+
+  for (const category of categories) {
+    const maxPages = SAMPLE > 0 && SAMPLE <= 10 ? 1 : (category === "professional" ? PRIMARY_MAX_PAGES : SECONDARY_MAX_PAGES);
+    for (let p = 1; p <= maxPages; p++) {
+      const resp = (await getJSON(buildSkillhubListUrl(category, p, PAGE_SIZE))) as SHResp | null;
+      const items = resp?.data?.skills || [];
+      if (!items.length) break;
+      collectItems(items);
+      process.stdout.write(`\r   category=${category} page=${p}: ${candidates.length} candidates   `);
+      await new Promise((r) => setTimeout(r, 120));
+      if (items.length < PAGE_SIZE) break;
+    }
+  }
+  console.log(`\n\n   ${candidates.length} unique investment candidates from SkillHub`);
 
   const rawSkills: RawSkill[] = [];
   let refreshed = 0;
@@ -114,9 +154,7 @@ async function main() {
     const url = (typeof it.homepage === "string" && it.homepage) || `https://skillhub.cn/skills/${id}`;
     const found = shByUrl.get(url);
     if (found) {
-
       if (refreshSkillhubMeta(found.src, it)) recomputeAggregatedStats(found.skill);
-
       syncDeclaredVersion(found.skill, typeof it.version === "string" ? it.version : null);
       refreshed++;
       continue;
@@ -132,7 +170,7 @@ async function main() {
       metadata: {
         source: "skillhub",
         slug: id,
-        category: it.category || CATEGORY,
+        category: it.category || "professional",
         version: it.version ?? null,
         downloads: it.downloads ?? null,
         installs: it.installs ?? null,
@@ -150,10 +188,9 @@ async function main() {
   }
   console.log(`\n   existing SkillHub skills metadata-refreshed from LIST: ${refreshed}`);
   if (rawSkills.length === 0) {
-
     if (refreshed > 0) saveCorpus(existing);
-    console.log("\nℹ️  No new SkillHub investment skills to ingest.");
-    if (refreshed > 0) console.log(`✅ SkillHub: refreshed ${refreshed} existing skills' metadata (no new skills)`);
+    console.log("\nNo new SkillHub investment skills to ingest.");
+    if (refreshed > 0) console.log(`SkillHub: refreshed ${refreshed} existing skills' metadata (no new skills)`);
     process.exit(0);
   }
 
@@ -227,13 +264,21 @@ async function main() {
         if (enrich) {
           applySkillHubEnrichment(s, enrich);
         } else {
-          process.stdout.write(`\n   ⚠️  no detail for skillhub slug="${slug}" (skipped enrichment)`);
+          process.stdout.write(`\n   no detail for skillhub slug="${slug}" (skipped enrichment)`);
         }
       } catch (e) {
-        process.stdout.write(`\n   ⚠️  enrichment error for skillhub slug="${slug}": ${(e as Error).message}`);
+        process.stdout.write(`\n   enrichment error for skillhub slug="${slug}": ${(e as Error).message}`);
       }
       await new Promise((r) => setTimeout(r, 80));
     }
+    const resolvedReleaseIso =
+      s.provenance.sources[0]?.githubMeta?.latestReleaseAt ??
+      s.provenance.sources[0]?.githubMeta?.pushedAt ??
+      epochMsToIso(md.updatedAt);
+    if (resolvedReleaseIso && s.versions[0]) {
+      s.versions[0].publishedAt = new Date(resolvedReleaseIso);
+    }
+    recomputeAggregatedStats(s);
   }
 
   const before = existing.length;
@@ -241,7 +286,7 @@ async function main() {
   saveCorpus(merged);
 
   console.log(`\n${"=".repeat(60)}`);
-  console.log(`✅ SkillHub: ingested ${deduped.canonicalSkills.length} new (pre-reconcile) | refreshed ${refreshed} existing (metadata)`);
+  console.log(`SkillHub: ingested ${deduped.canonicalSkills.length} new (pre-reconcile) | refreshed ${refreshed} existing (metadata)`);
   const withDl = deduped.canonicalSkills.filter(
     (s) => Boolean(s.provenance.sources[0]?.githubMeta?.downloads),
   ).length;
@@ -251,12 +296,14 @@ async function main() {
   const withAuthor = deduped.canonicalSkills.filter((s) => s.author).length;
   const withGhSrc = deduped.canonicalSkills.filter((s) =>
     s.provenance.sources.some((x) => x.platform === "github")).length;
-  console.log(`   corpus: ${before} → ${merged.length} | with downloads: ${withDl}`);
-  console.log(`   enriched — author: ${withAuthor} | tags: ${withTags} | safety: ${withSafety} | eval: ${withEval} | upstream-gh: ${withGhSrc}`);
+  console.log(`   corpus: ${before} -> ${merged.length} | with downloads: ${withDl}`);
+  console.log(`   enriched -- author: ${withAuthor} | tags: ${withTags} | safety: ${withSafety} | eval: ${withEval} | upstream-gh: ${withGhSrc}`);
   console.log(`${"=".repeat(60)}`);
 }
 
-main().catch((e) => {
-  console.error("❌ Fatal:", e);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    console.error("Fatal:", e);
+    process.exit(1);
+  });
+}

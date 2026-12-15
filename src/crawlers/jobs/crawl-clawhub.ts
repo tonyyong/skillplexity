@@ -1,35 +1,68 @@
 #!/usr/bin/env node
 import "../../core/env.js";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
-import { loadCorpus, saveCorpus, getExistingUrls } from "../corpus.js";
-import { isInvestmentRelevant } from "../relevance.js";
+import { loadCorpus, saveCorpus, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
 
 const BASE = "https://clawhub.ai";
-
-const sampleArg = process.argv.find((a) => a.startsWith("--sample="));
-const SAMPLE = sampleArg ? parseInt(sampleArg.split("=")[1], 10) : 0;
-
-const TERMS = [
-  "stock", "stocks", "investment", "investing", "portfolio", "trading", "trader",
-  "finance", "financial", "backtest", "valuation", "ETF", "equity", "equities",
-  "screener", "market analysis", "quant", "SEC", "EDGAR", "dividend", "broker",
-  "crypto trading", "candlestick", "stock analysis", "financial analysis",
-];
+const MAX_CURSOR_PAGES = parseInt(process.env.CLAWHUB_MAX_CURSOR_PAGES ?? "15", 10);
 
 interface SearchResult {
   slug: string;
-  displayName: string;
-  summary: string;
-  version: string | null;
+  displayName?: string;
+  summary?: string;
+  version?: string | null;
   updatedAt?: number;
 }
+
+interface CursorListResp {
+  items?: SearchResult[];
+  nextCursor?: string | null;
+}
+
 interface SkillDetail {
-  skill?: { slug?: string; displayName?: string; summary?: string; tags?: unknown; stats?: Record<string, number>; createdAt?: number; updatedAt?: number };
+  skill?: {
+    slug?: string;
+    displayName?: string;
+    summary?: string;
+    tags?: unknown;
+    stats?: Record<string, number>;
+    createdAt?: number;
+    updatedAt?: number;
+  };
   latestVersion?: { version?: string | null; createdAt?: number; changelog?: string | null };
   owner?: { handle?: string | null; displayName?: string | null };
+}
+
+export function buildClawhubCursorUrl(category: string, limit = 100, cursor?: string | null): string {
+  const base = `${BASE}/api/v1/skills?limit=${limit}&category=${encodeURIComponent(category)}&sort=downloads`;
+  return cursor ? `${base}&cursor=${encodeURIComponent(cursor)}` : base;
+}
+
+export function buildClawhubSearchUrl(term: string, limit = 30): string {
+  return `${BASE}/api/v1/search?q=${encodeURIComponent(term)}&limit=${limit}&nonSuspiciousOnly=true`;
+}
+
+export function resolveClawhubPublishedAt(
+  latestVersionCreatedAt?: number | null,
+  skillUpdatedAt?: number | null,
+  fallbackUpdatedAt?: number | null,
+): number | null {
+  if (typeof latestVersionCreatedAt === "number" && Number.isFinite(latestVersionCreatedAt) && latestVersionCreatedAt > 0) {
+    return latestVersionCreatedAt;
+  }
+  if (typeof skillUpdatedAt === "number" && Number.isFinite(skillUpdatedAt) && skillUpdatedAt > 0) {
+    return skillUpdatedAt;
+  }
+  if (typeof fallbackUpdatedAt === "number" && Number.isFinite(fallbackUpdatedAt) && fallbackUpdatedAt > 0) {
+    return fallbackUpdatedAt;
+  }
+  return null;
 }
 
 async function getJSON(url: string): Promise<unknown | null> {
@@ -43,28 +76,53 @@ async function getJSON(url: string): Promise<unknown | null> {
 }
 
 async function main() {
-  console.log("🦞 ClawHub Investment-Skill Crawl\n");
+  const sampleArg = process.argv.find((a) => a.startsWith("--sample="));
+  const SAMPLE = sampleArg ? parseInt(sampleArg.split("=")[1], 10) : 0;
+
+  console.log("ClawHub Investment-Skill Crawl (cursor finance walk + expanded v1 search)\n");
   const existing: CanonicalSkill[] = loadCorpus();
   const known = getExistingUrls(existing);
 
   const knownClawSlugs = new Set<string>();
-  for (const s of existing) for (const so of s.provenance?.sources ?? []) {
-    if (so.platform === "clawhub") { const m = so.url.match(/\/([^/]+)$/); if (m) knownClawSlugs.add(m[1]); }
+  for (const s of existing) {
+    for (const so of s.provenance?.sources ?? []) {
+      if (so.platform === "clawhub") {
+        const m = so.url.match(/\/([^/]+)$/);
+        if (m) knownClawSlugs.add(m[1]);
+      }
+    }
   }
+
   const seenSlugs = new Set<string>();
   const candidates: { slug: string; search: SearchResult }[] = [];
 
-  for (const term of TERMS) {
-    const data = (await getJSON(`${BASE}/api/search?q=${encodeURIComponent(term)}&limit=30`)) as { results?: SearchResult[] } | null;
-    const results = data?.results || [];
-    for (const r of results) {
+  const collectResults = (items: SearchResult[]): void => {
+    for (const r of items) {
       if (!r.slug || seenSlugs.has(r.slug)) continue;
-
-      const text = `${r.displayName} ${r.summary}`;
+      const text = `${r.displayName ?? r.slug} ${r.summary ?? ""}`;
       if (!isInvestmentRelevant(text)) continue;
       seenSlugs.add(r.slug);
       candidates.push({ slug: r.slug, search: r });
     }
+  };
+
+  let cursor: string | null = null;
+  const cursorPages = SAMPLE > 0 && SAMPLE <= 10 ? 2 : MAX_CURSOR_PAGES;
+  for (let p = 1; p <= cursorPages; p++) {
+    const pageData = (await getJSON(buildClawhubCursorUrl("finance", 100, cursor))) as CursorListResp | null;
+    const items = pageData?.items || [];
+    collectResults(items);
+    process.stdout.write(`\r   finance cursor page ${p}: ${candidates.length} unique candidates   `);
+    cursor = pageData?.nextCursor ?? null;
+    if (!cursor || items.length === 0) break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+
+  const terms = loadDiscoveryQueries().clawhubTerms;
+  const termList = SAMPLE > 0 && SAMPLE <= 10 ? terms.slice(0, 5) : terms;
+  for (const term of termList) {
+    const data = (await getJSON(buildClawhubSearchUrl(term, 30))) as { results?: SearchResult[] } | null;
+    collectResults(data?.results || []);
     process.stdout.write(`\r   search "${term}": ${candidates.length} unique candidates so far   `);
     await new Promise((r) => setTimeout(r, 120));
   }
@@ -85,6 +143,11 @@ async function main() {
     if (!summary && !name) continue;
     const changelog = detail.latestVersion?.changelog || "";
     const content = `# ${name}\n\n${summary}\n\n${changelog ? "## Changelog\n" + changelog : ""}`.trim();
+    const publishedAt = resolveClawhubPublishedAt(
+      detail.latestVersion?.createdAt,
+      sk.updatedAt,
+      c.search.updatedAt,
+    );
     rawSkills.push({
       url: skillUrl,
       content,
@@ -98,19 +161,19 @@ async function main() {
         comments: (sk.stats as Record<string, number> | undefined)?.comments ?? 0,
         changelog: detail.latestVersion?.changelog || null,
         version: detail.latestVersion?.version || null,
-        updatedAt: sk.updatedAt || c.search.updatedAt || null,
+        updatedAt: publishedAt,
         createdAt: sk.createdAt || null,
       },
       crawledAt: new Date(),
       platform: "clawhub" as Platform,
     });
     if (SAMPLE && rawSkills.length >= SAMPLE) break;
-    process.stdout.write(`\r   🦞 fetched detail: ${rawSkills.length}/${candidates.length}   `);
+    process.stdout.write(`\r   fetched detail: ${rawSkills.length}/${candidates.length}   `);
     await new Promise((r) => setTimeout(r, 100));
   }
 
   if (rawSkills.length === 0) {
-    console.log("\nℹ️  No ClawHub investment skills ingested.");
+    console.log("\nNo ClawHub investment skills ingested.");
     process.exit(0);
   }
 
@@ -127,7 +190,11 @@ async function main() {
           url: raw.url,
           crawledAt: raw.crawledAt,
         },
-        version: { declared: (raw.metadata.version as string) || null, inferred: null, lastModified: raw.metadata.updatedAt ? new Date(raw.metadata.updatedAt as number) : null },
+        version: {
+          declared: (raw.metadata.version as string) || null,
+          inferred: null,
+          lastModified: raw.metadata.updatedAt ? new Date(raw.metadata.updatedAt as number) : null,
+        },
         lineage: { forkedFrom: null, derivedFrom: null, inspiredBy: null },
         publisher: { id: (raw.metadata.owner as string) || null, verified: false, reputation: 0 },
       },
@@ -143,7 +210,13 @@ async function main() {
     const md = (ch && metaByContent.get(ch)) || {};
     const st = stats((md.stats as Record<string, number>) || {});
     const rawContent = s.versions[0]?.content || "";
-    const parsed = parseGenericSkill({ url: s.aliases[0]?.url || "", content: rawContent, metadata: {}, crawledAt: s.stats.firstSeen, platform: s.aliases[0]?.source || "clawhub" });
+    const parsed = parseGenericSkill({
+      url: s.aliases[0]?.url || "",
+      content: rawContent,
+      metadata: {},
+      crawledAt: s.stats.firstSeen,
+      platform: s.aliases[0]?.source || "clawhub",
+    });
     s.capabilities = parsed.capabilities;
     s.description = (md.summary as string) || deriveDescription(rawContent) || s.description;
     s.quality.tokenCount = parsed.tokenCount;
@@ -157,6 +230,7 @@ async function main() {
 
     const src = s.provenance.sources[0];
     if (src) {
+      const pubIso = md.updatedAt ? new Date(md.updatedAt as number).toISOString() : null;
       src.githubMeta = {
         stars: st.stars ?? 0,
         forks: 0,
@@ -166,17 +240,21 @@ async function main() {
         downloads: st.downloads ?? null,
         installs: st.installsAllTime ?? st.installsCurrent ?? null,
         createdAt: md.createdAt ? new Date(md.createdAt as number).toISOString() : null,
-        pushedAt: md.updatedAt ? new Date(md.updatedAt as number).toISOString() : null,
-        updatedAt: md.updatedAt ? new Date(md.updatedAt as number).toISOString() : null,
+        pushedAt: pubIso,
+        updatedAt: pubIso,
         license: null,
         language: null,
         sizeKb: 0,
         defaultBranch: null,
         releaseCount: st.versions ?? (md.version ? 1 : 0),
         latestReleaseTag: (md.version as string) || null,
-        latestReleaseAt: md.updatedAt ? new Date(md.updatedAt as number).toISOString() : null,
+        latestReleaseAt: pubIso,
         fetchedAt: new Date().toISOString(),
       };
+      if (pubIso && s.versions[0]) {
+        s.versions[0].publishedAt = new Date(pubIso);
+      }
+      recomputeAggregatedStats(s);
     }
   }
 
@@ -185,11 +263,16 @@ async function main() {
   saveCorpus(merged);
 
   console.log(`\n${"=".repeat(60)}`);
-  console.log(`✅ ClawHub: ingested ${deduped.canonicalSkills.length} new (pre-reconcile)`);
-  console.log(`   corpus: ${before} → ${merged.length}`);
+  console.log(`ClawHub: ingested ${deduped.canonicalSkills.length} new (pre-reconcile)`);
+  console.log(`   corpus: ${before} -> ${merged.length}`);
   const withInstalls = deduped.canonicalSkills.filter((s) => (s.provenance.sources[0]?.githubMeta?.installs ?? 0) > 0).length;
   console.log(`   with install signals: ${withInstalls}`);
   console.log(`${"=".repeat(60)}`);
 }
 
-main().catch((e) => { console.error("❌ Fatal:", e); process.exit(1); });
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    console.error("Fatal:", e);
+    process.exit(1);
+  });
+}

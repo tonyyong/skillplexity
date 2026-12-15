@@ -4,7 +4,7 @@
 
 **The open discovery catalog and search engine for investment-domain AI agent skills.**
 
-**2,870+ curated investment skills** · **4 upstream platforms** · **7 structured investing dimensions** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)**
+**9,300+ curated investment skills** · **6 upstream platforms** · **6-language discovery** · **7 structured investing dimensions** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)**
 
 ![Skillplexity — Investment Skill Library](./docs/assets/homepage.png)
 
@@ -12,7 +12,7 @@
 
 ## Why Skillplexity?
 
-AI agents are rapidly changing how self-directed investors, analysts, and quants research markets — from reading SEC filings and screening equities to monitoring macro indicators, options volatility, commodities, and crypto flows. Thousands of reusable **AI agent skills** are already shared across GitHub, ClawHub, SkillHub, and SkillsMP.
+AI agents are rapidly changing how self-directed investors, analysts, and quants research markets — from reading SEC, EDINET, and DART filings and screening equities to monitoring macro indicators, options volatility, commodities, and crypto flows. Thousands of reusable **AI agent skills** are already shared across GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, and Skills.sh.
 
 **The problem is discovery and signal-to-noise:**
 * Useful investment skills are scattered across fragmented platforms with duplicate mirrors and inconsistent version numbers.
@@ -25,7 +25,7 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
 
 ## What You Can Do With Skillplexity
 
-* **Explore 2,870+ Verified Investment Skills**: Continuously refreshed every day from GitHub, ClawHub, SkillHub, and SkillsMP, automatically filtering out non-investment noise, broken stubs, and incomplete shells.
+* **Explore 9,300+ Verified Investment Skills**: Continuously refreshed every day from GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, and Skills.sh, automatically filtering out non-investment noise, broken stubs, and incomplete shells.
 * **Filter Across 7 Investing Dimensions**:
   * **Skill Category**: `Tools` · `Methodology` · `Hybrid`
   * **Market**: `CN_A` · `HK` · `US` · `CA` · `Global`
@@ -34,9 +34,10 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
   * **Access Model**: `Free` (no key required) · `Free with Key` (free API key) · `Freemium` (free tier + paid upgrades) · `Paid` (paid API/subscription)
   * **Language**: `English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
-* **Search With High Precision (EN & ZH)**: Understands bilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise.
+* **Cross-Lingual High-Precision Search (EN, ZH, JA, KO, ES, FR)**: Understands multilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise.
+* **Inspect Primary Skill Docs & Directory Structure**: Preview each skill's primary entry document (`SKILL.md` or custom entry doc) and package directory structure directly in the web UI, with direct links to upstream publishers.
 * **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
-* **Integrate via REST API, Remote MCP, or First-Party Discovery Skill**: Search via `GET https://skillplexity.com/api/objects/search`, resolve verified upstream install handoffs via `GET https://skillplexity.com/api/objects/:objectId/install`, connect remote MCP clients to `https://skillplexity.com/mcp` (`search_skills`, `get_skill`), or use the bundled [`skills/find-investment-skills/SKILL.md`](./skills/find-investment-skills/SKILL.md) workflow.
+* **Integrate via REST API, Remote MCP, or First-Party Discovery Skill**: Search via `GET https://skillplexity.com/api/objects/search`, resolve verified upstream install handoffs for **5 agents** (`codex`, `claude-code`, `openclaw`, `antigravity`, `pi`) via `GET https://skillplexity.com/api/objects/:objectId/install`, connect remote MCP clients to `https://skillplexity.com/mcp` (`search_skills`, `get_skill`), or use the bundled [`skills/find-investment-skills/SKILL.md`](./skills/find-investment-skills/SKILL.md) workflow.
 
 ---
 
@@ -53,7 +54,7 @@ npm run dev
 
 Open `http://localhost:3000/` — the server boots immediately with a bundled demo catalog so you can try search, filters, and detail views with zero API keys.
 
-To load the full 2,870+ skill metadata index snapshot or enable semantic hybrid search:
+To load the full 9,300+ skill metadata index snapshot or enable semantic hybrid search:
 
 ```bash
 cp .env.example .env
@@ -85,12 +86,14 @@ For contributors and self-hosters who want to extend or deploy Skillplexity:
 skillplexity/
 ├── docs/                 # Architecture diagrams, pipeline guide, HTTP API & deployment docs
 ├── src/
-│   ├── server/           # Hono HTTP server, API routes, optional storage adapter
+│   ├── server/           # Hono HTTP server, Skill Lab REST API, remote MCP (/mcp), rate limits
 │   ├── core/             # SQLite DB layer, hybrid search, Gemini v3.5 client, taxonomy, version resolver
-│   ├── pipeline/         # Daily refresh orchestrator, crawl runner, DB downloader, takedown CLI
-│   ├── crawlers/         # 7 active upstream source crawlers & static access scanners
+│   ├── pipeline/         # Daily refresh orchestrator, parallel crawl runner, DB downloader, source repair, takedown CLI
+│   ├── crawlers/         # 6 active upstream source crawlers, >20MB subdir fallback & static access scanner
 │   ├── access/           # External-API & dependency scanner (skill-access@1)
 │   └── identity/         # Canonical types, fingerprinting, and semver utilities
+├── skills/               # First-party discovery skill (find-investment-skills)
+├── data/curation/        # 6-language ontology relevance seeds, blocklist, and discovery queries
 ├── web/                  # Vanilla SPA (Skill Library, Detail, Daily Refresh Reports)
 ├── data/demo/            # Compact synthetic demo database for zero-key local runs & CI
 ├── deploy/               # macOS launchd daily-refresh template

@@ -21,26 +21,50 @@ export function exportPublicIndexDb(
   outPath = DEFAULT_OUT_PATH,
   writeGzip = true,
 ): { outPath: string; gzPath: string | null; objects: number; dbBytes: number; gzBytes: number } {
-  if (!fs.existsSync(srcPath)) {
+  const resolvedSrc = path.resolve(srcPath);
+  const resolvedOut = path.resolve(outPath);
+  if (!fs.existsSync(resolvedSrc)) {
     throw new Error(`Source database not found at ${srcPath}`);
   }
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const p = `${outPath}${suffix}`;
-    if (fs.existsSync(p)) fs.unlinkSync(p);
+  const realSrc = fs.realpathSync(resolvedSrc);
+  fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+  const realOutDir = fs.realpathSync(path.dirname(resolvedOut));
+  const canonicalOut = path.join(realOutDir, path.basename(resolvedOut));
+  if (
+    resolvedSrc === resolvedOut ||
+    realSrc === canonicalOut ||
+    (fs.existsSync(resolvedOut) && fs.realpathSync(resolvedOut) === realSrc)
+  ) {
+    throw new Error("Output path must not alias source database path");
   }
-  const srcDb = new DatabaseSync(srcPath, { readOnly: true });
+  const tmpSuffix = `.tmp-${process.pid}-${Date.now()}`;
+  const tmpDbPath = `${canonicalOut}${tmpSuffix}`;
+  const tmpGzPath = `${canonicalOut}.gz${tmpSuffix}`;
+  const cleanupTemp = (): void => {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const p = `${tmpDbPath}${suffix}`;
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    }
+    if (fs.existsSync(tmpGzPath)) fs.unlinkSync(tmpGzPath);
+  };
+  cleanupTemp();
+
+  const srcDb = new DatabaseSync(realSrc, { readOnly: true });
   try {
-    srcDb.exec(`VACUUM INTO '${outPath.replace(/'/g, "''")}'`);
+    srcDb.exec(`VACUUM INTO '${tmpDbPath.replace(/'/g, "''")}'`);
+  } catch (err) {
+    cleanupTemp();
+    throw err;
   } finally {
     srcDb.close();
   }
 
-  const db = new DatabaseSync(outPath);
+  const db = new DatabaseSync(tmpDbPath);
   db.exec("PRAGMA journal_mode = DELETE");
   db.exec("BEGIN");
   try {
     db.exec("UPDATE object_versions SET skill_md = '', zip_key = NULL");
+    db.exec("DELETE FROM excluded_fingerprints");
     db.exec("DELETE FROM objects_fts");
 
     const objs = db
@@ -64,6 +88,7 @@ export function exportPublicIndexDb(
       });
     }
 
+    db.exec("INSERT INTO objects_fts(objects_fts) VALUES('rebuild')");
     db.prepare("DELETE FROM meta WHERE key = 'gcs_bucket'").run();
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('distribution_mode', 'public-metadata-index')").run();
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('exported_at', ?)").run(new Date().toISOString());
@@ -71,23 +96,36 @@ export function exportPublicIndexDb(
     db.exec("VACUUM");
     db.close();
 
-    const dbBytes = fs.statSync(outPath).size;
+    const dbBytes = fs.statSync(tmpDbPath).size;
     let gzPath: string | null = null;
     let gzBytes = 0;
     if (writeGzip) {
-      gzPath = `${outPath}.gz`;
-      const gz = zlib.gzipSync(fs.readFileSync(outPath), { level: 9 });
-      fs.writeFileSync(gzPath, gz);
+      gzPath = `${resolvedOut}.gz`;
+      const gz = zlib.gzipSync(fs.readFileSync(tmpDbPath), { level: 9 });
+      fs.writeFileSync(tmpGzPath, gz);
       gzBytes = gz.byteLength;
     }
 
-    return { outPath, gzPath, objects: objs.length, dbBytes, gzBytes };
+    for (const suffix of ["-wal", "-shm"]) {
+      const p = `${canonicalOut}${suffix}`;
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    }
+    fs.renameSync(tmpDbPath, canonicalOut);
+    if (gzPath) {
+      fs.renameSync(tmpGzPath, `${canonicalOut}.gz`);
+    }
+
+    return { outPath: resolvedOut, gzPath, objects: objs.length, dbBytes, gzBytes };
   } catch (err) {
     try {
       db.exec("ROLLBACK");
     } catch {
     }
-    db.close();
+    try {
+      db.close();
+    } catch {
+    }
+    cleanupTemp();
     throw err;
   }
 }

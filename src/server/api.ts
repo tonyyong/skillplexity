@@ -74,6 +74,58 @@ function isFileInspectionAllowed(authHeader: string | undefined): boolean {
   return isPublicFileInspectionEnabled() || isValidDownloadBearer(authHeader);
 }
 
+function normalizeEntryPath(entryPath: string | null | undefined): string {
+  const cleaned = (entryPath ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  return cleaned || "SKILL.md";
+}
+
+function normalizeFilePath(filePath: string): string {
+  return filePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+function hasTraversalSegment(filePath: string): boolean {
+  return normalizeFilePath(filePath).split("/").some((seg) => seg === "..");
+}
+
+function resolvePrimaryEntryPath(
+  version: Pick<VersionRow, "entry_path" | "skill_md_sha256" | "file_tree_json">,
+  files?: PackageFileItem[],
+): string {
+  const rawEntry = normalizeEntryPath(version.entry_path);
+  const rawLower = rawEntry.toLowerCase();
+  const list = files ?? parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
+  if (list.length === 0) return rawEntry;
+
+  const exact = list.find((f) => normalizeFilePath(f.path).toLowerCase() === rawLower);
+  if (exact) return normalizeFilePath(exact.path);
+
+  if (version.skill_md_sha256) {
+    const shaMatches = list.filter((f) => f.sha256 && f.sha256 === version.skill_md_sha256);
+    if (shaMatches.length === 1) return normalizeFilePath(shaMatches[0].path);
+    const shaByName = shaMatches.find((f) => {
+      const n = normalizeFilePath(f.path).toLowerCase();
+      return n === rawLower || n.endsWith(`/${rawLower}`);
+    });
+    if (shaByName) return normalizeFilePath(shaByName.path);
+  }
+
+  const suffixMatches = list.filter((f) => normalizeFilePath(f.path).toLowerCase().endsWith(`/${rawLower}`));
+  if (suffixMatches.length === 1) return normalizeFilePath(suffixMatches[0].path);
+
+  return rawEntry;
+}
+
+function isPrimaryEntryRequest(
+  reqPath: string,
+  version: Pick<VersionRow, "entry_path" | "skill_md_sha256" | "file_tree_json">,
+  files?: PackageFileItem[],
+): boolean {
+  const reqLower = normalizeFilePath(reqPath).toLowerCase();
+  const rawLower = normalizeEntryPath(version.entry_path).toLowerCase();
+  const resolvedLower = resolvePrimaryEntryPath(version, files).toLowerCase();
+  return reqLower === resolvedLower || reqLower === rawLower || reqLower === "skill.md";
+}
+
 function fileInspectionHeaders(): Record<string, string> {
   const isPublic = isPublicFileInspectionEnabled();
   return {
@@ -298,8 +350,17 @@ export interface V3AppOptions {
   installResolverOptions?: InstallResolverOptions;
   ingressRateLimit?: RateLimitConfig;
   probeRateLimit?: RateLimitConfig;
+  catalogReadRateLimit?: RateLimitConfig;
+  geminiSearchBudgetLimit?: RateLimitConfig;
   extraAllowedMcpOrigins?: readonly string[];
 }
+
+const MAX_SEARCH_QUERY_CHARS = 300;
+const MAX_SEARCH_PAGE = 10;
+const MAX_BROWSE_PAGE = 500;
+const FACETS_CACHE_TTL_MS = 60_000;
+const SPA_CSP =
+  "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 interface QuerySearchExecution {
   cards: V3ObjectCard[];
@@ -370,15 +431,54 @@ export function createV3App(opts: V3AppOptions = {}): {
   const probeLimiter = new SlidingWindowRateLimiter(
     opts.probeRateLimit ?? { maxRequests: 30, windowMs: 60_000 },
   );
+  const catalogReadLimiter = new SlidingWindowRateLimiter(
+    opts.catalogReadRateLimit ?? { maxRequests: 240, windowMs: 60_000 },
+  );
+  const geminiBudgetLimiter = new SlidingWindowRateLimiter(
+    opts.geminiSearchBudgetLimit ?? { maxRequests: 60, windowMs: 60_000 },
+  );
   const installResolver =
     opts.installResolver ??
     new InstallResolver({
       probeLimiter,
       ...(opts.installResolverOptions ?? {}),
     });
+  let cachedFacets: { total: number; dataVersion: number; at: number; value: ReturnType<typeof getV3Facets> } | null = null;
+  const getCachedFacets = (): ReturnType<typeof getV3Facets> => {
+    const count = (db.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
+    const dataVersion = (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+    const now = Date.now();
+    if (
+      cachedFacets &&
+      cachedFacets.total === count &&
+      cachedFacets.dataVersion === dataVersion &&
+      now - cachedFacets.at < FACETS_CACHE_TTL_MS
+    ) {
+      return cachedFacets.value;
+    }
+    const fresh = getV3Facets(db);
+    cachedFacets = { total: count, dataVersion, at: now, value: fresh };
+    return fresh;
+  };
+  const checkCatalogReadLimit = (c: Context): Response | null => {
+    const quota = catalogReadLimiter.check(extractClientKey(c.req.raw.headers));
+    if (quota.allowed) return null;
+    c.header("Retry-After", String(quota.retryAfterSeconds));
+    return c.json({ error: { code: "rate_limited", message: "Catalog read quota exceeded." } }, 429);
+  };
   const startupMs = Date.now() - tBoot;
 
   const app = new Hono();
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    const ct = c.res.headers.get("content-type") ?? "";
+    if (ct.includes("text/html")) {
+      c.header("Content-Security-Policy", SPA_CSP);
+    }
+  });
   app.use("*", except("/mcp", cors()));
   if (opts.enableLogger !== false) {
     app.use("*", logger());
@@ -398,7 +498,9 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/stats", (c) => {
-    const facets = getV3Facets(db);
+    const limited = checkCatalogReadLimit(c);
+    if (limited) return limited;
+    const facets = getCachedFacets();
     const metaRows = db.prepare("SELECT key, value FROM meta").all() as { key: string; value: string }[];
     const meta = Object.fromEntries(metaRows.map((r) => [r.key, r.value]));
     return c.json({
@@ -411,12 +513,18 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   const executeQuerySearch = async (
-    q: string,
+    rawQuery: string,
     filters: SearchFilters,
-    page: number,
+    rawPage: number,
     limit: number,
   ): Promise<QuerySearchExecution> => {
-    if (searchEngine) {
+    const q = rawQuery.trim().slice(0, MAX_SEARCH_QUERY_CHARS);
+    const page = Math.max(1, Math.min(MAX_SEARCH_PAGE, rawPage));
+    const canUseHybrid =
+      searchEngine !== null &&
+      (searchEngine.hasCachedPage(q, filters, { page, pageSize: limit }) ||
+        geminiBudgetLimiter.check("global").allowed);
+    if (canUseHybrid) {
       try {
         const sr = await searchEngine.search(q, filters, { page, pageSize: limit });
         const cards = hydrateV3CardsByIds(
@@ -518,7 +626,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       db,
       rows.map((r) => r.object_id),
     );
-    const totalPages = Math.max(1, Math.ceil(totalRow.total / limit));
+    const totalPages = Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.ceil(totalRow.total / limit)));
     return {
       cards,
       likelihoodById: new Map(),
@@ -532,8 +640,9 @@ export function createV3App(opts: V3AppOptions = {}): {
   };
 
   const handleObjectsSearch = async (c: Context): Promise<Response> => {
-    const q = (c.req.query("q") ?? "").trim();
-    const page = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
+    const q = (c.req.query("q") ?? "").trim().slice(0, MAX_SEARCH_QUERY_CHARS);
+    const rawPage = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
+    const page = q ? Math.min(MAX_SEARCH_PAGE, rawPage) : Math.min(MAX_BROWSE_PAGE, rawPage);
     const limit = Math.max(1, Math.min(50, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
     const sortParam = c.req.query("sort");
     const sort: "downloads" | "quality" | "recent" =
@@ -551,14 +660,17 @@ export function createV3App(opts: V3AppOptions = {}): {
     };
 
     if (!q) {
+      const limited = checkCatalogReadLimit(c);
+      if (limited) return limited;
       const res = browseV3Objects(db, { ...filters, sort }, page, limit);
+      const cappedTotalPages = Math.min(MAX_BROWSE_PAGE, res.totalPages);
       return c.json({
         mode: "browse",
         total: res.total,
         page: res.page,
         limit: res.pageSize,
-        totalPages: res.totalPages,
-        hasMore: res.page < res.totalPages,
+        totalPages: cappedTotalPages,
+        hasMore: res.page < cappedTotalPages,
         abstained: false,
         data: res.items.map((card) => cardToSearchResult(card)),
       });
@@ -605,6 +717,8 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   const handleGetObject = (c: Context): Response => {
+    const limited = checkCatalogReadLimit(c);
+    if (limited) return limited;
     const objectId = c.req.param("objectId") ?? "";
     const resolved = resolveObjectAndVersion(db, objectId);
     if (!resolved) return c.json({ error: "Object not found" }, 404);
@@ -640,7 +754,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         isPrimary: v.is_primary === 1,
         downloads: v.downloads,
         platforms: platformsByVer.get(v.version_id) ?? [],
-        hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(v.skill_md || v.zip_key),
+        entryPath: resolvePrimaryEntryPath(v),
+        hasOwnFiles: Boolean(v.skill_md) || (isPublicFileInspectionEnabled() && Boolean(v.zip_key)),
       })),
       sources: sources.map((s) => ({
         versionId: s.version_id,
@@ -710,6 +825,8 @@ export function createV3App(opts: V3AppOptions = {}): {
   app.get("/api/objects/:objectId", handleGetObject);
 
   app.get("/objects/:objectId/wiki", (c) => {
+    const limited = checkCatalogReadLimit(c);
+    if (limited) return limited;
     const objectId = c.req.param("objectId");
     const versionId = c.req.query("versionId") || undefined;
     const resolved = resolveObjectAndVersion(db, objectId, versionId);
@@ -725,7 +842,8 @@ export function createV3App(opts: V3AppOptions = {}): {
       name: obj.name,
       author: obj.author || null,
       description: obj.summary,
-      hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(version.skill_md || version.zip_key),
+      entryPath: resolvePrimaryEntryPath(version),
+      hasOwnFiles: Boolean(version.skill_md) || (isPublicFileInspectionEnabled() && Boolean(version.zip_key)),
       versions: allVersions.map((v) => ({
         versionId: v.version_id,
         skillId: v.skill_id,
@@ -733,7 +851,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         publishedAt: v.published_at || null,
         selectionReason: v.selection_reason || null,
         isPrimary: v.is_primary === 1,
-        hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(v.skill_md || v.zip_key),
+        entryPath: resolvePrimaryEntryPath(v),
+        hasOwnFiles: Boolean(v.skill_md) || (isPublicFileInspectionEnabled() && Boolean(v.zip_key)),
       })),
       taxonomy: {
         contentType: obj.content_type,
@@ -774,9 +893,11 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/browse", (c) => {
-    const q = (c.req.query("q") ?? "").trim();
+    const limited = checkCatalogReadLimit(c);
+    if (limited) return limited;
+    const q = (c.req.query("q") ?? "").trim().slice(0, MAX_SEARCH_QUERY_CHARS);
     const limit = Math.max(1, Math.min(100, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
-    const page = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
+    const page = Math.max(1, Math.min(MAX_BROWSE_PAGE, Number.parseInt(c.req.query("page") ?? "1", 10) || 1));
     const market = c.req.query("market") || undefined;
     const contentType = c.req.query("contentType") || undefined;
     const authTier = c.req.query("authTier") || undefined;
@@ -789,10 +910,11 @@ export function createV3App(opts: V3AppOptions = {}): {
       limit,
     );
 
+    const cappedTotalPages = Math.min(MAX_BROWSE_PAGE, res.totalPages);
     return c.json({
       total: res.total,
       page: res.page,
-      totalPages: res.totalPages,
+      totalPages: cappedTotalPages,
       data: res.items.map((item) => ({
         id: item.primarySkillId,
         objectId: item.objectId,
@@ -809,7 +931,9 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/browse/facets", (c) => {
-    const facets = getV3Facets(db);
+    const limited = checkCatalogReadLimit(c);
+    if (limited) return limited;
+    const facets = getCachedFacets();
     return c.json({
       total: facets.total,
       markets: facets.markets,
@@ -822,6 +946,8 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/skills/:id", (c) => {
+    const limited = checkCatalogReadLimit(c);
+    if (limited) return limited;
     const id = c.req.param("id");
     const resolved = resolveObjectAndVersion(db, id);
     if (!resolved) return c.json({ error: "Skill not found" }, 404);
@@ -867,9 +993,10 @@ export function createV3App(opts: V3AppOptions = {}): {
         versionLabel: v.version_label,
         publishedAt: v.published_at || null,
       })),
-      package: version.zip_key || files.length > 0
+      package: version.zip_key || files.length > 0 || version.skill_md.length > 0
         ? {
             rootDir: version.root_dir,
+            entryPath: resolvePrimaryEntryPath(version, files),
             zipPath: version.zip_key,
             fileCount: files.length,
             files,
@@ -979,30 +1106,35 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/skills/:id/file", async (c) => {
-    if (!isFileInspectionAllowed(c.req.header("authorization"))) {
-      return c.json({ error: "File inspection is disabled on public deployments" }, 403);
-    }
+    const limited = checkCatalogReadLimit(c);
+    if (limited) return limited;
     const id = c.req.param("id");
-    const reqPath = (c.req.query("path") ?? "SKILL.md").replace(/^\/+/, "");
-    if (!reqPath || reqPath.includes("..")) {
-      return c.json({ error: "Invalid path" }, 400);
-    }
+    const rawPath = c.req.query("path");
     const resolved = resolveObjectAndVersion(db, id);
     if (!resolved) return c.json({ error: "Skill not found" }, 404);
     const { version } = resolved;
+    const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
 
-    const reqLower = reqPath.toLowerCase();
-    const entryLower = (version.entry_path ?? "SKILL.md").toLowerCase();
-    if (
-      (reqLower === "skill.md" || reqLower === entryLower || reqLower.endsWith("/skill.md")) &&
-      version.skill_md.length > 0
-    ) {
-      return c.text(version.skill_md, 200, fileInspectionHeaders());
+    const reqPath = normalizeFilePath(rawPath ?? resolvePrimaryEntryPath(version, files));
+    if (!reqPath || hasTraversalSegment(reqPath)) {
+      return c.json({ error: "Invalid path" }, 400);
+    }
+
+    if (isPrimaryEntryRequest(reqPath, version, files)) {
+      if (version.skill_md.length > 0) {
+        return c.text(version.skill_md, 200, { "Content-Type": "text/plain; charset=utf-8" });
+      }
+      return c.json({ error: "Primary skill document not stored in this snapshot" }, 404);
+    }
+
+    if (!isFileInspectionAllowed(c.req.header("authorization"))) {
+      return c.json({ error: "Companion file inspection is disabled on public deployments" }, 403);
     }
 
     if (!version.zip_key) {
       return c.json({ error: "File not available (no package zip)" }, 404);
     }
+    const reqLower = reqPath.toLowerCase();
     let zipBytes: Uint8Array | null;
     try {
       zipBytes = await readPackageZipBytes(version.zip_key);
@@ -1015,8 +1147,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     if (!zipBytes) {
       return c.json({ error: "Package zip unavailable in storage" }, 404);
     }
-    const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
-    const meta = files.find((f) => f.path.toLowerCase() === reqLower);
+    const meta = files.find((f) => normalizeFilePath(f.path).toLowerCase() === reqLower);
     const extracted = extractFileFromZipBytes(zipBytes, reqPath, version.root_dir, meta?.sha256);
     if (!extracted) {
       return c.json({ error: `File "${reqPath}" not found in package` }, 404);

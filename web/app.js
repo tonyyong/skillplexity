@@ -670,6 +670,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
       platforms,
       publishedAt: ov.publishedAt || null,
       isPrimary: Boolean(ver.isPrimary ?? ov.isPrimary),
+      entryPath: ver.entryPath ?? ov.entryPath ?? null,
       hasOwnFiles: ver.hasOwnFiles ?? ov.hasOwnFiles,
     };
   });
@@ -742,15 +743,14 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
         ? `<span class="pill">${esc(activeVersion.displayLabel)}</span>`
         : "";
 
-  const showFiles = allowFiles && (v ? (activeVersion?.hasOwnFiles ?? v.hasOwnFiles) !== false : true);
+  const entryPath = activeVersion?.entryPath || v?.entryPath || s?.package?.entryPath || "SKILL.md";
+  const showPrimaryDoc = v ? (activeVersion?.hasOwnFiles ?? v.hasOwnFiles) !== false : true;
   const sourcesTitle =
     activeVersion && versions.length > 1
       ? `Sources for ${activeVersion.shortLabel} (${activeSourcesCount})`
       : `Sources (${activeSourcesCount})`;
-  const primaryColumnHtml = allowFiles
-    ? `<div class="section"><h2>SKILL.md</h2><div id="md" class="mdview">${s && showFiles ? "Loading…" : s ? '<p class="faint">SKILL.md content is not bundled in this index snapshot. Visit the upstream source link below.</p>' : '<p class="faint">SKILL.md content not stored.</p>'}</div></div>
-        <div class="section"><h2>Package files</h2><div id="tree" class="tree"></div></div>`
-    : `<div class="section"><h2>${esc(sourcesTitle)}</h2>${activeSourcesCount ? sourcesHtml : '<p class="faint">No upstream source links available for this version.</p>'}<p class="faint" style="margin-top:12px">Skillplexity links directly to upstream publishers and does not serve third-party skill files publicly.</p></div>`;
+  const primaryColumnHtml = `<div class="section"><h2>${esc(entryPath)}</h2><div id="md" class="mdview">${s && showPrimaryDoc ? "Loading…" : s ? '<p class="faint">Primary skill document is not bundled in this index snapshot. Visit the upstream source link below.</p>' : '<p class="faint">Primary skill document not stored.</p>'}</div></div>
+        <div class="section"><h2>Package files</h2><div id="tree" class="tree"></div></div>`;
 
   app.innerHTML = `<div class="detail">
     <a class="back" href="#/">‹ Back to skills</a>
@@ -775,7 +775,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
         <div class="section"><h2>Metadata</h2>${metaRows ? `<table class="meta">${metaRows}</table>` : '<p class="faint">No detailed metadata available.</p>'}</div>
       </div>
     </div>
-    ${allowFiles && activeSourcesCount ? `<div class="section"><h2>${esc(sourcesTitle)}</h2>${sourcesHtml}</div>` : ""}
+    <div class="section"><h2>${esc(sourcesTitle)}</h2>${activeSourcesCount ? sourcesHtml : '<p class="faint">No upstream source links available for this version.</p>'}</div>
   </div>`;
 
   const verSel = $("#obj-version");
@@ -785,13 +785,11 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   }
 
   ++mdRequest;
-  if (allowFiles) {
-    const treeFiles = (s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
-    if (s && showFiles) {
-      renderSkillMd(s.id, "SKILL.md");
-    }
-    renderTree(s?.id || "", treeFiles);
+  const treeFiles = (s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
+  if (s && showPrimaryDoc) {
+    renderSkillMd(s.id, entryPath);
   }
+  renderTree(s?.id || "", treeFiles, entryPath, allowFiles);
 }
 
 async function renderSkillMd(id, filePath) {
@@ -806,39 +804,58 @@ async function renderSkillMd(id, filePath) {
       const txt = await r.text();
       if (mine !== mdRequest || location.hash !== expectedHash) return;
       el.innerHTML = md(txt);
+      if (el.previousElementSibling) el.previousElementSibling.textContent = filePath;
     } else {
-      el.innerHTML = `<p class="faint">SKILL.md content not stored locally. See the upstream source links below.</p>`;
+      el.innerHTML = `<p class="faint">Primary skill document not stored locally. See the upstream source links below.</p>`;
     }
   } catch {
     if (mine !== mdRequest || location.hash !== expectedHash) return;
     const el = $("#md");
-    if (el) el.innerHTML = `<p class="faint">SKILL.md content not stored locally.</p>`;
+    if (el) el.innerHTML = `<p class="faint">Primary skill document not stored locally.</p>`;
   }
 }
 
-function renderTree(id, files) {
+function isPrimaryTreeFile(filePath, entryPath) {
+  const norm = (p) => String(p || "").trim().replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  const fp = norm(filePath);
+  const ep = norm(entryPath || "SKILL.md");
+  return fp === ep || (ep === "skill.md" && fp === "skill.md");
+}
+
+function renderTree(id, files, entryPath = "SKILL.md", allowCompanionFiles = false) {
   const el = $("#tree");
   if (!el) return;
   if (!files || !files.length) {
     el.innerHTML = `<div class="faint" style="padding:12px">No file tree.</div>`;
     return;
   }
+  let hasReadonlyCompanion = false;
   el.innerHTML = files
-    .map(
-      (f) =>
-        `<div class="tree-file" data-file-id="${esc(id)}" data-file-path="${esc(f.path)}">
+    .map((f) => {
+      const isPrimary = isPrimaryTreeFile(f.path, entryPath);
+      const clickable = isPrimary || allowCompanionFiles;
+      if (!clickable) hasReadonlyCompanion = true;
+      const cls = clickable ? `tree-file${isPrimary ? " active" : ""}` : "tree-file readonly";
+      const titleAttr = clickable ? "" : ' title="Companion file preview is disabled on public deployments; view via upstream source link below"';
+      return `<div class="${cls}"${clickable ? ` data-file-id="${esc(id)}" data-file-path="${esc(f.path)}"` : ""}${titleAttr}>
        <span class="path">${esc(f.path)}</span>
        <span class="sz">${fmt(f.size)}b</span>
        <span class="sha">${f.sha256 ? esc(f.sha256.slice(0, 10)) : ""}</span>
-     </div>`,
-    )
+     </div>`;
+    })
     .join("");
-  el.querySelectorAll(".tree-file").forEach((row) => {
-    row.addEventListener("click", () => viewFile(row.dataset.fileId, row.dataset.filePath, row));
+  if (hasReadonlyCompanion) {
+    el.insertAdjacentHTML(
+      "beforeend",
+      `<div class="tree-note">Only the primary document is previewed publicly; companion files are listed for structure only. Visit the upstream source link below to inspect full files.</div>`,
+    );
+  }
+  el.querySelectorAll(".tree-file[data-file-path]").forEach((row) => {
+    row.addEventListener("click", () => viewFile(row.dataset.fileId, row.dataset.filePath, row, entryPath));
   });
 }
 
-async function viewFile(id, filePath, rowEl) {
+async function viewFile(id, filePath, rowEl, entryPath = "SKILL.md") {
   const mine = ++mdRequest;
   const expectedHash = location.hash;
   document.querySelectorAll(".tree-file.active").forEach((e) => e.classList.remove("active"));
@@ -854,7 +871,7 @@ async function viewFile(id, filePath, rowEl) {
     if (r.ok) {
       const txt = await r.text();
       if (mine !== mdRequest || location.hash !== expectedHash) return;
-      const isMd = /\.md$/i.test(filePath);
+      const isMd = /\.md$/i.test(filePath) || isPrimaryTreeFile(filePath, entryPath);
       target.innerHTML = isMd ? md(txt) : `<pre><code>${esc(txt)}</code></pre>`;
       if (target.previousElementSibling) target.previousElementSibling.textContent = filePath;
     } else {

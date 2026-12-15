@@ -1,12 +1,8 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { unzipSync } from "fflate";
-import { resolveStoredZipPath } from "../crawlers/package-store.js";
-
-const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const LOCAL_PACKAGES_DIR = path.join(MODULE_ROOT, "data/corpus/packages");
+import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 
 const MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024;
 const METADATA_TOKEN_URL =
@@ -62,8 +58,14 @@ export class PackageStorageUpstreamError extends Error {
 }
 
 function isConfinedPath(candidate: string, allowedRoot: string): boolean {
-  const rel = path.relative(path.resolve(allowedRoot), path.resolve(candidate));
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  try {
+    const resolvedRoot = fs.existsSync(allowedRoot) ? fs.realpathSync(allowedRoot) : path.resolve(allowedRoot);
+    const resolvedCand = fs.existsSync(candidate) ? fs.realpathSync(candidate) : path.resolve(candidate);
+    const rel = path.relative(resolvedRoot, resolvedCand);
+    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
 }
 
 export async function readPackageZipBytes(zipKey: string | null | undefined): Promise<Uint8Array | null> {
@@ -73,15 +75,16 @@ export async function readPackageZipBytes(zipKey: string | null | undefined): Pr
     if (process.env.VITEST && path.isAbsolute(zipKey) && fs.existsSync(zipKey)) {
       return new Uint8Array(fs.readFileSync(zipKey));
     }
+    const allowedPackagesDir = packagesDirPath();
     const base = path.basename(zipKey);
     if (base && !base.includes("..") && base.endsWith(".zip")) {
-      const byBasename = path.join(LOCAL_PACKAGES_DIR, base);
-      if (isConfinedPath(byBasename, LOCAL_PACKAGES_DIR) && fs.existsSync(byBasename)) {
+      const byBasename = path.join(allowedPackagesDir, base);
+      if (isConfinedPath(byBasename, allowedPackagesDir) && fs.existsSync(byBasename)) {
         return new Uint8Array(fs.readFileSync(byBasename));
       }
     }
     const localAbs = resolveStoredZipPath(zipKey);
-    if (isConfinedPath(localAbs, LOCAL_PACKAGES_DIR) && fs.existsSync(localAbs)) {
+    if (isConfinedPath(localAbs, allowedPackagesDir) && fs.existsSync(localAbs)) {
       return new Uint8Array(fs.readFileSync(localAbs));
     }
   } catch {

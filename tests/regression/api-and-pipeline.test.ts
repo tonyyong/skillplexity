@@ -87,10 +87,17 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     delete process.env.ENABLE_FILE_INSPECTION;
     const h = await app.request("/health");
     expect(h.status).toBe(200);
+    expect(h.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(h.headers.get("x-frame-options")).toBe("DENY");
+    expect(h.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
     const hJson = (await h.json()) as { ok: boolean; objects: number; fileInspectionEnabled: boolean };
     expect(hJson.ok).toBe(true);
     expect(hJson.objects).toBe(15);
     expect(hJson.fileInspectionEnabled).toBe(false);
+
+    const htmlRes = await app.request("/");
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get("content-security-policy")).toContain("script-src 'self'");
 
     const s = await app.request("/stats");
     expect(s.status).toBe(200);
@@ -152,28 +159,98 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     expect(missJson.data).toHaveLength(0);
   });
 
-  it("supports multi-version object inspection and guards file reading publicly", async () => {
+  it("supports multi-version object inspection and guards companion file reading publicly", async () => {
     delete process.env.ENABLE_FILE_INSPECTION;
     delete process.env.PACKAGE_DOWNLOAD_TOKEN;
 
     const objRes = await app.request(`/objects/${encodeURIComponent(secObjectId)}`);
     expect(objRes.status).toBe(200);
-    const objJson = (await objRes.json()) as { versions: { versionId: string; hasOwnFiles: boolean }[] };
+    const objJson = (await objRes.json()) as {
+      versions: { versionId: string; entryPath: string; hasOwnFiles: boolean }[];
+    };
     expect(objJson.versions.length).toBe(2);
-    expect(objJson.versions.every((v) => v.hasOwnFiles === false)).toBe(true);
+    expect(objJson.versions.every((v) => v.hasOwnFiles === true && v.entryPath === "SKILL.md")).toBe(true);
 
     const prevWiki = await app.request(
       `/objects/${encodeURIComponent(secObjectId)}/wiki?versionId=${encodeURIComponent(secPrevVersionId)}`,
     );
     expect(prevWiki.status).toBe(200);
-    const prevWikiJson = (await prevWiki.json()) as { primarySkillId: string; versionId: string; hasOwnFiles: boolean };
+    const prevWikiJson = (await prevWiki.json()) as {
+      primarySkillId: string;
+      versionId: string;
+      entryPath: string;
+      hasOwnFiles: boolean;
+    };
     expect(prevWikiJson.versionId).toBe(secPrevVersionId);
-    expect(prevWikiJson.hasOwnFiles).toBe(false);
+    expect(prevWikiJson.entryPath).toBe("SKILL.md");
+    expect(prevWikiJson.hasOwnFiles).toBe(true);
 
-    const publicFileDenied = await app.request(
+    const publicPrimaryMd = await app.request(
       `/skills/${encodeURIComponent(prevWikiJson.primarySkillId)}/file?path=SKILL.md`,
     );
-    expect(publicFileDenied.status).toBe(403);
+    expect(publicPrimaryMd.status).toBe(200);
+    expect(await publicPrimaryMd.text()).toContain("v2.0.0");
+
+    const publicCompanionDenied = await app.request(
+      `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
+    );
+    expect(publicCompanionDenied.status).toBe(403);
+
+    const nestedSkillMdDenied = await app.request(
+      `/skills/${encodeURIComponent(optionsSkillId)}/file?path=sub/SKILL.md`,
+    );
+    expect(nestedSkillMdDenied.status).toBe(403);
+
+    const customDb = new DatabaseSync(testDbPath);
+    const origVer = customDb
+      .prepare("SELECT entry_path, file_tree_json FROM object_versions WHERE version_id = ?")
+      .get(secPrevVersionId) as { entry_path: string; file_tree_json: string };
+    try {
+      customDb
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
+        .run(
+          "valuation_skill.md",
+          JSON.stringify([
+            { path: "release..notes/valuation_skill.md", size: 64, sha256: "abc" },
+            { path: "release..notes/helper.py", size: 32, sha256: "def" },
+          ]),
+          secPrevVersionId,
+        );
+      const customWiki = await app.request(
+        `/objects/${encodeURIComponent(secObjectId)}/wiki?versionId=${encodeURIComponent(secPrevVersionId)}`,
+      );
+      expect(customWiki.status).toBe(200);
+      const customWikiJson = (await customWiki.json()) as { entryPath: string; primarySkillId: string };
+      expect(customWikiJson.entryPath).toBe("release..notes/valuation_skill.md");
+
+      const wrappedEntryRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file?path=${encodeURIComponent("release..notes/valuation_skill.md")}`,
+      );
+      expect(wrappedEntryRes.status).toBe(200);
+      expect(await wrappedEntryRes.text()).toContain("v2.0.0");
+
+      const customEntryRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file?path=valuation_skill.md`,
+      );
+      expect(customEntryRes.status).toBe(200);
+      expect(await customEntryRes.text()).toContain("v2.0.0");
+
+      const defaultEntryRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file`,
+      );
+      expect(defaultEntryRes.status).toBe(200);
+      expect(await defaultEntryRes.text()).toContain("v2.0.0");
+
+      const wrappedCompanionRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file?path=${encodeURIComponent("release..notes/helper.py")}`,
+      );
+      expect(wrappedCompanionRes.status).toBe(403);
+    } finally {
+      customDb
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
+        .run(origVer.entry_path, origVer.file_tree_json, secPrevVersionId);
+      customDb.close();
+    }
 
     process.env.ENABLE_FILE_INSPECTION = "true";
     try {
@@ -181,11 +258,11 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
       const enabledHealthJson = (await enabledHealth.json()) as { fileInspectionEnabled: boolean };
       expect(enabledHealthJson.fileInspectionEnabled).toBe(true);
 
-      const prevMd = await app.request(
-        `/skills/${encodeURIComponent(prevWikiJson.primarySkillId)}/file?path=SKILL.md`,
+      const companionAllowed = await app.request(
+        `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
       );
-      expect(prevMd.status).toBe(200);
-      expect(await prevMd.text()).toContain("v2.0.0");
+      expect(companionAllowed.status).toBe(200);
+      expect(await companionAllowed.text()).toContain("iv=0.28");
     } finally {
       delete process.env.ENABLE_FILE_INSPECTION;
     }
@@ -521,6 +598,9 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     const nonNullZip = pubDb
       .prepare("SELECT count(*) as c FROM object_versions WHERE zip_key IS NOT NULL")
       .get() as { c: number };
+    const excludedCount = pubDb
+      .prepare("SELECT count(*) as c FROM excluded_fingerprints")
+      .get() as { c: number };
     const mode = pubDb
       .prepare("SELECT value FROM meta WHERE key = 'distribution_mode'")
       .get() as { value: string };
@@ -528,7 +608,71 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     expect(nonEmptyMd.c).toBe(0);
     expect(nonNullZip.c).toBe(0);
+    expect(excludedCount.c).toBe(0);
     expect(mode.value).toBe("public-metadata-index");
+    expect(() => exportPublicIndexDb(testDbPath, testDbPath, false)).toThrow("must not alias");
+  });
+
+  it("enforces catalog read rate limits, clamps deep search pages, and honors SKILL_PACKAGES_DIR", async () => {
+    const guarded = createV3App({
+      dbPath: testDbPath,
+      geminiClient: null,
+      enableLogger: false,
+      catalogReadRateLimit: { maxRequests: 2, windowMs: 60_000 },
+    });
+    try {
+      const r1 = await guarded.app.request("/browse?limit=2", { headers: { "X-Forwarded-For": "198.51.100.2" } });
+      const r2 = await guarded.app.request("/browse?limit=2", { headers: { "X-Forwarded-For": "198.51.100.2" } });
+      const r3 = await guarded.app.request("/browse?limit=2", { headers: { "X-Forwarded-For": "198.51.100.2" } });
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r3.status).toBe(429);
+      expect(r3.headers.get("retry-after")).toBeTruthy();
+
+      const clamped = await guarded.app.request("/api/objects/search?q=options&page=99&limit=5");
+      expect(clamped.status).toBe(200);
+      const clampedJson = (await clamped.json()) as { page: number };
+      expect(clampedJson.page).toBe(10);
+    } finally {
+      guarded.db.close();
+    }
+
+    const customPkgDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-pkgdir-"));
+    const customZipName = "custom-pkg.zip";
+    fs.writeFileSync(
+      path.join(customPkgDir, customZipName),
+      zipSync({
+        "SKILL.md": strToU8("# Options Volatility Surface Toolkit\n"),
+        "scripts/calc_iv.py": strToU8("print('iv=0.28')\n"),
+      }),
+    );
+    const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
+    const prevInspect = process.env.ENABLE_FILE_INSPECTION;
+    const prevVitest = process.env.VITEST;
+    const wdb = new DatabaseSync(testDbPath);
+    const origZipRow = wdb
+      .prepare("SELECT zip_key FROM object_versions WHERE skill_id = ?")
+      .get(optionsSkillId) as { zip_key: string | null };
+    try {
+      wdb.prepare("UPDATE object_versions SET zip_key = ? WHERE skill_id = ?").run(customZipName, optionsSkillId);
+      process.env.SKILL_PACKAGES_DIR = customPkgDir;
+      process.env.ENABLE_FILE_INSPECTION = "true";
+      delete process.env.VITEST;
+      const compRes = await app.request(
+        `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
+      );
+      expect(compRes.status).toBe(200);
+      expect(await compRes.text()).toContain("iv=0.28");
+    } finally {
+      wdb.prepare("UPDATE object_versions SET zip_key = ? WHERE skill_id = ?").run(origZipRow.zip_key, optionsSkillId);
+      wdb.close();
+      if (prevPkgDir === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
+      if (prevInspect === undefined) delete process.env.ENABLE_FILE_INSPECTION;
+      else process.env.ENABLE_FILE_INSPECTION = prevInspect;
+      if (prevVitest !== undefined) process.env.VITEST = prevVitest;
+      fs.rmSync(customPkgDir, { recursive: true, force: true });
+    }
   });
 
   it("permanently purges an object and blocks URL prefixes via takedown CLI", () => {

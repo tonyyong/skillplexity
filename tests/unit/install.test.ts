@@ -15,6 +15,9 @@ import {
   deriveCanonicalSourceAuthor,
   repairV3Sources,
 } from "../../src/pipeline/repair-sources.js";
+import { shouldReplaceSkillhubUrl } from "../../src/crawlers/jobs/crawl-skillhub.js";
+import { applySkillHubEnrichment, type SkillHubEnrichResult } from "../../src/crawlers/enrich.js";
+import type { CanonicalSkill } from "../../src/identity/types.js";
 import {
   extractClientKey,
   SlidingWindowRateLimiter,
@@ -819,6 +822,72 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
         "https://api.skillhub.cn/mysteel/other-slug",
       ),
     ).toBeNull();
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/kys42/stock-market-pro",
+        "https://api.skillhub.cn/kys42/stock-market-pro",
+        new Map([["stock-market-pro", { handle: "clawhub_kys42", slug: "stock-market-pro", ownerHandle: "kys42" }]]),
+      ),
+    ).toBe("https://skillhub.cn/skills/clawhub_kys42/stock-market-pro");
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/kys42/stock-market-pro",
+        "https://api.skillhub.cn/kys42/stock-market-pro",
+        new Map([["stock-market-pro", { handle: "other-org", slug: "stock-market-pro", ownerHandle: "someone-else" }]]),
+      ),
+    ).toBeNull();
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/stock-market-pro",
+        "https://api.skillhub.cn/alice/stock-market-pro",
+        new Map([["stock-market-pro", { handle: "bob", slug: "stock-market-pro", ownerHandle: "bob" }]]),
+      ),
+    ).toBe("https://skillhub.cn/skills/alice/stock-market-pro");
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/stock-market-pro",
+        "https://api.skillhub.cn/kys42/stock-market-pro",
+        new Map([["stock-market-pro", { handle: "clawhub_kys42", slug: "stock-market-pro", ownerHandle: "kys42" }]]),
+      ),
+    ).toBe("https://skillhub.cn/skills/clawhub_kys42/stock-market-pro");
+    expect(
+      shouldReplaceSkillhubUrl(
+        "https://skillhub.cn/skills/clawhub_kys42/stock-market-pro",
+        "https://skillhub.cn/skills/kys42/stock-market-pro",
+        "stock-market-pro",
+        true,
+      ),
+    ).toBe(false);
+    const mockSkill = {
+      author: "alice",
+      provenance: { sources: [{ platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo", path: "skillhub:demo", repo: null, crawledAt: new Date(), githubMeta: null }] },
+      versions: [],
+      package: { source: { url: "https://skillhub.cn/skills/alice/demo" } },
+    } as unknown as CanonicalSkill;
+    const baseEnrich: SkillHubEnrichResult = {
+      author: null,
+      tags: [],
+      githubMeta: {},
+      safety: { rating: "benign", reports: [], capturedAt: "2026-12-15T00:00:00Z" },
+      sourceEvaluation: null,
+      versionChanges: null,
+      canonicalPageUrl: "https://skillhub.cn/skills/bob/demo",
+      canonicalNamespace: "bob",
+      canonicalSlug: "demo",
+      ownerHandle: "bob",
+      upstreamUrl: null,
+      upstreamOwner: null,
+      githubProvenance: null,
+    };
+    applySkillHubEnrichment(mockSkill, baseEnrich);
+    expect(mockSkill.provenance.sources[0].url).toBe("https://skillhub.cn/skills/alice/demo");
+    applySkillHubEnrichment(mockSkill, {
+      ...baseEnrich,
+      canonicalPageUrl: "https://skillhub.cn/skills/clawhub_alice/demo",
+      canonicalNamespace: "clawhub_alice",
+      ownerHandle: "alice",
+    });
+    expect(mockSkill.provenance.sources[0].url).toBe("https://skillhub.cn/skills/clawhub_alice/demo");
     expect(deriveCanonicalSourceAuthor("clawhub", "https://clawhub.ai/westock-skills/westock-data", "galeqin(\u79e6\u4f73)")).toBe(
       "westock-skills",
     );

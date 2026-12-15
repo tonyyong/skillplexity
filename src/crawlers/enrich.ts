@@ -53,7 +53,13 @@ export function fetchClawHubDetail(slug: string): Promise<unknown> {
 
 function shDetailUsable(
   d: unknown,
-): d is { skill: JsonRecord; owner?: JsonRecord; latestVersion?: JsonRecord; securityReports?: JsonRecord } {
+): d is {
+  skill: JsonRecord;
+  owner?: JsonRecord;
+  namespace?: JsonRecord;
+  latestVersion?: JsonRecord;
+  securityReports?: JsonRecord;
+} {
   return Boolean(d && typeof d === "object" && "skill" in d && d.skill && typeof d.skill === "object");
 }
 
@@ -123,12 +129,75 @@ export interface SkillHubEnrichResult {
   safety: SkillSafety;
   sourceEvaluation: SourceEvaluation | null;
   versionChanges: string | null;
+  canonicalPageUrl: string | null;
+  canonicalNamespace: string | null;
+  canonicalSlug: string | null;
+  ownerHandle: string | null;
 
   upstreamUrl: string | null;
 
   upstreamOwner: string | null;
 
   githubProvenance: { platform: "github"; repo: string; path: string; url: string; crawledAt: Date; githubMeta: null } | null;
+}
+
+const SAFE_SH_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function buildCanonicalSkillHubInfo(
+  ns: JsonRecord | undefined,
+  fallbackSlug: string,
+): { url: string; namespace: string; slug: string } | null {
+  const handle = typeof ns?.handle === "string" ? ns.handle.trim() : "";
+  const publicSlug = typeof ns?.publicSlug === "string" && ns.publicSlug.trim() ? ns.publicSlug.trim() : fallbackSlug.trim();
+  if (!handle || !publicSlug) return null;
+  if (!SAFE_SH_SEG_RE.test(handle) || !SAFE_SH_SEG_RE.test(publicSlug)) return null;
+  const hl = handle.toLowerCase();
+  if (hl === "api" || hl === "skills") return null;
+  return {
+    url: `https://skillhub.cn/skills/${encodeURIComponent(handle)}/${encodeURIComponent(publicSlug)}`,
+    namespace: handle,
+    slug: publicSlug,
+  };
+}
+
+function canUpgradeSkillHubUrl(
+  existingUrl: string,
+  targetNamespace: string,
+  targetSlug: string,
+  ownerHandle: string | null,
+): boolean {
+  try {
+    const u = new URL(existingUrl);
+    const host = u.hostname.toLowerCase();
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (host === "api.skillhub.cn" && parts.length === 2) {
+      const [curNs, curSlug] = parts.map((p) => decodeURIComponent(p).toLowerCase());
+      if (curSlug !== targetSlug.toLowerCase()) return false;
+      const targetNs = targetNamespace.toLowerCase();
+      return (
+        curNs === targetNs ||
+        targetNs === `clawhub_${curNs}` ||
+        Boolean(ownerHandle && ownerHandle.toLowerCase() === curNs)
+      );
+    }
+    if ((host === "skillhub.cn" || host === "www.skillhub.cn") && parts[0]?.toLowerCase() === "skills") {
+      if (parts.length === 2) {
+        return decodeURIComponent(parts[1]).toLowerCase() === targetSlug.toLowerCase();
+      }
+      if (parts.length === 3) {
+        const curNs = decodeURIComponent(parts[1]).toLowerCase();
+        const curSlug = decodeURIComponent(parts[2]).toLowerCase();
+        if (curSlug !== targetSlug.toLowerCase()) return false;
+        const targetNs = targetNamespace.toLowerCase();
+        return (
+          targetNs === `clawhub_${curNs}` ||
+          Boolean(ownerHandle && ownerHandle.toLowerCase() === curNs)
+        );
+      }
+    }
+  } catch {
+  }
+  return false;
 }
 
 export async function enrichSkillHub(slug: string): Promise<SkillHubEnrichResult | null> {
@@ -183,7 +252,24 @@ export async function enrichSkillHub(slug: string): Promise<SkillHubEnrichResult
       }
     : null;
 
-  return { author, tags, githubMeta, safety, sourceEvaluation, versionChanges, upstreamUrl, upstreamOwner, githubProvenance };
+  const canonicalInfo = buildCanonicalSkillHubInfo(detail.namespace, slug);
+  const ownerHandle = typeof owner.handle === "string" && owner.handle.trim() ? owner.handle.trim() : null;
+
+  return {
+    author,
+    tags,
+    githubMeta,
+    safety,
+    sourceEvaluation,
+    versionChanges,
+    canonicalPageUrl: canonicalInfo?.url ?? null,
+    canonicalNamespace: canonicalInfo?.namespace ?? null,
+    canonicalSlug: canonicalInfo?.slug ?? null,
+    ownerHandle,
+    upstreamUrl,
+    upstreamOwner,
+    githubProvenance,
+  };
 }
 
 export interface ClawHubEnrichResult {
@@ -270,6 +356,20 @@ export function applySkillHubEnrichment(skill: CanonicalSkill, r: SkillHubEnrich
   const src = skill.provenance.sources[0];
   if (r.author) skill.author = r.author;
   if (src) {
+    if (
+      r.canonicalPageUrl &&
+      r.canonicalNamespace &&
+      r.canonicalSlug &&
+      src.platform === "skillhub" &&
+      src.url !== r.canonicalPageUrl &&
+      canUpgradeSkillHubUrl(src.url, r.canonicalNamespace, r.canonicalSlug, r.ownerHandle)
+    ) {
+      const prevUrl = src.url;
+      src.url = r.canonicalPageUrl;
+      if (skill.package?.source.url === prevUrl) {
+        skill.package.source.url = r.canonicalPageUrl;
+      }
+    }
     if (r.tags.length) src.tags = r.tags;
     src.safety = r.safety;
     if (r.sourceEvaluation) src.sourceEvaluation = r.sourceEvaluation;

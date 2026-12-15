@@ -151,6 +151,30 @@ function hasSkillhubNamespaceUrl(rawUrl: string, slug: string): boolean {
   }
 }
 
+export function shouldReplaceSkillhubUrl(existingUrl: string, candidateUrl: string, slug: string, hasNamespace: boolean): boolean {
+  if (existingUrl === candidateUrl) return false;
+  if (!hasNamespace && hasSkillhubNamespaceUrl(existingUrl, slug)) return false;
+  try {
+    const cur = new URL(existingUrl);
+    const next = new URL(candidateUrl);
+    const curParts = cur.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    const nextParts = next.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (
+      curParts.length === 3 &&
+      nextParts.length === 3 &&
+      curParts[0].toLowerCase() === "skills" &&
+      nextParts[0].toLowerCase() === "skills" &&
+      decodeURIComponent(curParts[2]).toLowerCase() === decodeURIComponent(nextParts[2]).toLowerCase()
+    ) {
+      const curNs = decodeURIComponent(curParts[1]).toLowerCase();
+      const nextNs = decodeURIComponent(nextParts[1]).toLowerCase();
+      if (curNs === `clawhub_${nextNs}`) return false;
+    }
+  } catch {
+  }
+  return true;
+}
+
 export function extractSkillhubSlugFromSource(src: Pick<ProvenanceSource, "url" | "path">): string | null {
   const fromPath = (src.path || "").replace(/^skillhub:/i, "").trim();
   if (fromPath) return fromPath.toLowerCase();
@@ -237,7 +261,7 @@ async function main() {
     const found = shByUrl.get(url) ?? shBySlug.get(id.toLowerCase());
     if (found) {
       let urlChanged = false;
-      const shouldUpdateUrl = found.src.url !== url && (Boolean(ns) || !hasSkillhubNamespaceUrl(found.src.url, id));
+      const shouldUpdateUrl = shouldReplaceSkillhubUrl(found.src.url, url, id, Boolean(ns));
       if (shouldUpdateUrl) {
         const oldUrl = found.src.url;
         found.src.url = url;

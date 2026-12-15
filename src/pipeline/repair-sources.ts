@@ -12,6 +12,12 @@ const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,63})$/;
 const GH_SHA_RE = /^[0-9a-f]{40}$/i;
 
+export interface SkillHubNamespaceInfo {
+  handle: string;
+  slug: string;
+  ownerHandle?: string | null;
+}
+
 export interface SourceRepairSummary {
   skillhubUrlsFixed: number;
   clawhubUrlsResolved: number;
@@ -40,10 +46,34 @@ function parseSkillHubApiPair(raw: string): { ns: string; slug: string } | null 
 export function canonicalizeSkillHubUrl(
   rawUrl: string,
   rawId?: string | null,
-  skillhubNamespaces?: ReadonlyMap<string, string>,
+  skillhubNamespaces?: ReadonlyMap<string, string | SkillHubNamespaceInfo>,
 ): string | null {
+  const resolveEntry = (slug: string): SkillHubNamespaceInfo | null => {
+    const raw = skillhubNamespaces?.get(slug.toLowerCase());
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      const h = raw.trim();
+      return SAFE_HANDLE_RE.test(h) ? { handle: h, slug } : null;
+    }
+    const h = raw.handle.trim();
+    const s = raw.slug.trim();
+    if (!SAFE_HANDLE_RE.test(h) || !SAFE_SLUG_RE.test(s)) return null;
+    const hl = h.toLowerCase();
+    if (hl === "api" || hl === "skills") return null;
+    return { handle: h, slug: s, ownerHandle: raw.ownerHandle?.trim() || null };
+  };
+
   const fromUrl = parseSkillHubApiPair(rawUrl);
   if (fromUrl) {
+    const resolved = resolveEntry(fromUrl.slug);
+    if (
+      resolved &&
+      resolved.slug.toLowerCase() === fromUrl.slug.toLowerCase() &&
+      (resolved.handle.toLowerCase() === `clawhub_${fromUrl.ns.toLowerCase()}` ||
+        (resolved.ownerHandle && resolved.ownerHandle.toLowerCase() === fromUrl.ns.toLowerCase()))
+    ) {
+      return `https://skillhub.cn/skills/${resolved.handle}/${fromUrl.slug}`;
+    }
     return `https://skillhub.cn/skills/${fromUrl.ns}/${fromUrl.slug}`;
   }
   try {
@@ -51,23 +81,45 @@ export function canonicalizeSkillHubUrl(
     const host = u.hostname.toLowerCase();
     if (u.protocol !== "https:" || (host !== "skillhub.cn" && host !== "www.skillhub.cn")) return null;
     const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-    if (parts.length !== 2 || parts[0].toLowerCase() !== "skills") return null;
-    const slug = parts[1];
-    if (!SAFE_SLUG_RE.test(slug)) return null;
-    if (rawId) {
-      const fromRawId = parseSkillHubApiPair(rawId);
-      if (fromRawId && fromRawId.slug.toLowerCase() === slug.toLowerCase()) {
-        return `https://skillhub.cn/skills/${fromRawId.ns}/${slug}`;
+    if (parts[0]?.toLowerCase() !== "skills") return null;
+    if (parts.length === 2) {
+      const slug = parts[1];
+      if (!SAFE_SLUG_RE.test(slug)) return null;
+      const resolved = resolveEntry(slug);
+      if (rawId) {
+        const fromRawId = parseSkillHubApiPair(rawId);
+        if (fromRawId && fromRawId.slug.toLowerCase() === slug.toLowerCase()) {
+          if (
+            resolved &&
+            resolved.slug.toLowerCase() === slug.toLowerCase() &&
+            (resolved.handle.toLowerCase() === `clawhub_${fromRawId.ns.toLowerCase()}` ||
+              (resolved.ownerHandle && resolved.ownerHandle.toLowerCase() === fromRawId.ns.toLowerCase()))
+          ) {
+            return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
+          }
+          return `https://skillhub.cn/skills/${fromRawId.ns}/${slug}`;
+        }
       }
+      if (resolved && resolved.slug.toLowerCase() === slug.toLowerCase()) {
+        return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
+      }
+      return null;
     }
-    const resolvedNs = skillhubNamespaces?.get(slug.toLowerCase())?.trim();
-    if (
-      resolvedNs &&
-      SAFE_HANDLE_RE.test(resolvedNs) &&
-      resolvedNs.toLowerCase() !== "api" &&
-      resolvedNs.toLowerCase() !== "skills"
-    ) {
-      return `https://skillhub.cn/skills/${resolvedNs}/${slug}`;
+    if (parts.length === 3) {
+      const curNs = parts[1];
+      const slug = parts[2];
+      if (!SAFE_HANDLE_RE.test(curNs) || !SAFE_SLUG_RE.test(slug)) return null;
+      const resolved = resolveEntry(slug);
+      if (!resolved || resolved.slug.toLowerCase() !== slug.toLowerCase()) return null;
+      const curNsLower = curNs.toLowerCase();
+      const targetLower = resolved.handle.toLowerCase();
+      if (targetLower === curNsLower) return null;
+      const isClawhubMigration = targetLower === `clawhub_${curNsLower}`;
+      const isOwnerMigration = Boolean(resolved.ownerHandle && resolved.ownerHandle.toLowerCase() === curNsLower);
+      if (isClawhubMigration || isOwnerMigration) {
+        return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
+      }
+      return null;
     }
     return null;
   } catch {
@@ -163,7 +215,7 @@ export function repairV3Sources(
   opts: {
     dryRun?: boolean;
     clawhubHandles?: ReadonlyMap<string, { handle: string; slug: string; displayName?: string | null }>;
-    skillhubNamespaces?: ReadonlyMap<string, string>;
+    skillhubNamespaces?: ReadonlyMap<string, string | SkillHubNamespaceInfo>;
     pinnedGithubUrls?: ReadonlyMap<number, string>;
   } = {},
 ): SourceRepairSummary {
@@ -196,12 +248,13 @@ export function repairV3Sources(
   };
 
   const seenCanonicalKeys = new Set<string>();
-  const updates: { id: number; objectId: string; url: string; author: string }[] = [];
+  const updates: { id: number; objectId: string; url: string; author: string; rawId?: string }[] = [];
   const deletes: { id: number; objectId: string }[] = [];
   const touchedObjects = new Set<string>();
 
   for (const row of rows) {
     let nextUrl = row.url;
+    let nextRawId: string | undefined;
     const plat = row.platform.trim().toLowerCase();
     let fixedSh = false;
     let resolvedCh = false;
@@ -213,6 +266,11 @@ export function repairV3Sources(
       if (canonicalSh && canonicalSh !== row.url && !matchesTakedownUrl(canonicalSh, takedownUrls)) {
         nextUrl = canonicalSh;
         fixedSh = true;
+        const m = canonicalSh.match(/^https:\/\/skillhub\.cn\/skills\/([^/]+)\/([^/]+)$/i);
+        const rawPair = row.raw_id ? parseSkillHubApiPair(row.raw_id) : null;
+        if (m && rawPair && rawPair.slug.toLowerCase() === m[2].toLowerCase()) {
+          nextRawId = `https://api.skillhub.cn/${m[1]}/${m[2]}`;
+        }
       }
     } else if (!isRowTakenDown && plat === "clawhub" && opts.clawhubHandles) {
       const legacySlug = extractLegacyClawHubSlug(row.url);
@@ -273,8 +331,8 @@ export function repairV3Sources(
     if (pinnedGh) summary.githubUrlsPinned += 1;
     if (authorChanged) summary.authorsFixed += 1;
 
-    if (nextUrl !== row.url || authorChanged) {
-      updates.push({ id: row.id, objectId: row.object_id, url: nextUrl, author: nextAuthor });
+    if (nextUrl !== row.url || authorChanged || (nextRawId && nextRawId !== row.raw_id)) {
+      updates.push({ id: row.id, objectId: row.object_id, url: nextUrl, author: nextAuthor, rawId: nextRawId });
       touchedObjects.add(row.object_id);
     }
   }
@@ -285,6 +343,7 @@ export function repairV3Sources(
   }
 
   const updStmt = db.prepare("UPDATE object_sources SET url = ?, author = ? WHERE id = ?");
+  const updWithRawStmt = db.prepare("UPDATE object_sources SET url = ?, author = ?, raw_id = ? WHERE id = ?");
   const delStmt = db.prepare("DELETE FROM object_sources WHERE id = ?");
   const cntStmt = db.prepare(
     "SELECT COUNT(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?",
@@ -297,7 +356,11 @@ export function repairV3Sources(
       delStmt.run(d.id);
     }
     for (const u of updates) {
-      updStmt.run(u.url, u.author, u.id);
+      if (u.rawId) {
+        updWithRawStmt.run(u.url, u.author, u.rawId, u.id);
+      } else {
+        updStmt.run(u.url, u.author, u.id);
+      }
     }
     for (const objId of touchedObjects) {
       const row = cntStmt.get(objId) as { c: number } | undefined;
@@ -453,18 +516,96 @@ async function resolveVerifiedGithubPins(db: DatabaseSync, token: string): Promi
   return out;
 }
 
+async function resolveSkillHubNamespaces(
+  db: DatabaseSync,
+): Promise<Map<string, SkillHubNamespaceInfo>> {
+  const rows = db
+    .prepare("SELECT DISTINCT url FROM object_sources WHERE platform = 'skillhub'")
+    .all() as { url: string }[];
+  const slugs = new Set<string>();
+  for (const r of rows) {
+    const fromApi = parseSkillHubApiPair(r.url);
+    if (fromApi) {
+      const ns = fromApi.ns.toLowerCase();
+      if (!ns.startsWith("clawhub_") && !ns.startsWith("user_") && !ns.startsWith("u_")) {
+        slugs.add(fromApi.slug);
+      }
+      continue;
+    }
+    try {
+      const u = new URL(r.url);
+      const host = u.hostname.toLowerCase();
+      if (host !== "skillhub.cn" && host !== "www.skillhub.cn") continue;
+      const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (parts[0]?.toLowerCase() !== "skills") continue;
+      if (parts.length === 2 && SAFE_SLUG_RE.test(parts[1])) {
+        slugs.add(parts[1]);
+      } else if (parts.length === 3 && SAFE_SLUG_RE.test(parts[2])) {
+        const ns = parts[1].toLowerCase();
+        if (!ns.startsWith("clawhub_") && !ns.startsWith("user_") && !ns.startsWith("u_")) {
+          slugs.add(parts[2]);
+        }
+      }
+    } catch {
+    }
+  }
+  const out = new Map<string, SkillHubNamespaceInfo>();
+  if (slugs.size === 0) return out;
+
+  const headers = {
+    Accept: "application/json",
+    "User-Agent": "Skillplexity/1.0",
+    Origin: "https://skillhub.cn",
+    Referer: "https://skillhub.cn/",
+  };
+
+  await mapWithConcurrency([...slugs], 4, async (slug) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(`https://api.skillhub.cn/api/v1/skills/${encodeURIComponent(slug)}`, {
+          headers,
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.status >= 500 && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+        if (!res.ok) return;
+        const d = (await res.json()) as {
+          namespace?: { handle?: string; publicSlug?: string };
+          owner?: { handle?: string };
+        };
+        const handle = d.namespace?.handle?.trim();
+        const canonicalSlug = d.namespace?.publicSlug?.trim() || slug;
+        const ownerHandle = d.owner?.handle?.trim() || null;
+        if (handle && SAFE_HANDLE_RE.test(handle) && SAFE_SLUG_RE.test(canonicalSlug)) {
+          out.set(slug.toLowerCase(), { handle, slug: canonicalSlug, ownerHandle });
+        }
+        return;
+      } catch {
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        }
+      }
+    }
+  });
+  return out;
+}
+
 async function main() {
   loadEnv();
   const dbArg = process.argv.find((a) => a.startsWith("--db="));
   const dbPath = dbArg ? path.resolve(dbArg.split("=")[1]) : resolveV3DbPath();
   const dryRun = process.argv.includes("--dry-run");
   const resolveClaw = process.argv.includes("--resolve-clawhub");
+  const resolveSh = process.argv.includes("--resolve-skillhub");
   const pinGithub = process.argv.includes("--pin-github");
 
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA busy_timeout = 15000");
   try {
     const clawhubHandles = resolveClaw ? await resolveLegacyClawHubHandles(db) : undefined;
+    const skillhubNamespaces = resolveSh ? await resolveSkillHubNamespaces(db) : undefined;
     let pinnedGithubUrls: Map<number, string> | undefined;
     if (pinGithub) {
       const token = process.env.GITHUB_TOKEN;
@@ -474,7 +615,7 @@ async function main() {
       }
       pinnedGithubUrls = await resolveVerifiedGithubPins(db, token);
     }
-    const summary = repairV3Sources(db, { dryRun, clawhubHandles, pinnedGithubUrls });
+    const summary = repairV3Sources(db, { dryRun, clawhubHandles, skillhubNamespaces, pinnedGithubUrls });
     console.log(JSON.stringify({ dbPath, dryRun, ...summary }, null, 2));
   } finally {
     db.close();

@@ -152,28 +152,98 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     expect(missJson.data).toHaveLength(0);
   });
 
-  it("supports multi-version object inspection and guards file reading publicly", async () => {
+  it("supports multi-version object inspection and guards companion file reading publicly", async () => {
     delete process.env.ENABLE_FILE_INSPECTION;
     delete process.env.PACKAGE_DOWNLOAD_TOKEN;
 
     const objRes = await app.request(`/objects/${encodeURIComponent(secObjectId)}`);
     expect(objRes.status).toBe(200);
-    const objJson = (await objRes.json()) as { versions: { versionId: string; hasOwnFiles: boolean }[] };
+    const objJson = (await objRes.json()) as {
+      versions: { versionId: string; entryPath: string; hasOwnFiles: boolean }[];
+    };
     expect(objJson.versions.length).toBe(2);
-    expect(objJson.versions.every((v) => v.hasOwnFiles === false)).toBe(true);
+    expect(objJson.versions.every((v) => v.hasOwnFiles === true && v.entryPath === "SKILL.md")).toBe(true);
 
     const prevWiki = await app.request(
       `/objects/${encodeURIComponent(secObjectId)}/wiki?versionId=${encodeURIComponent(secPrevVersionId)}`,
     );
     expect(prevWiki.status).toBe(200);
-    const prevWikiJson = (await prevWiki.json()) as { primarySkillId: string; versionId: string; hasOwnFiles: boolean };
+    const prevWikiJson = (await prevWiki.json()) as {
+      primarySkillId: string;
+      versionId: string;
+      entryPath: string;
+      hasOwnFiles: boolean;
+    };
     expect(prevWikiJson.versionId).toBe(secPrevVersionId);
-    expect(prevWikiJson.hasOwnFiles).toBe(false);
+    expect(prevWikiJson.entryPath).toBe("SKILL.md");
+    expect(prevWikiJson.hasOwnFiles).toBe(true);
 
-    const publicFileDenied = await app.request(
+    const publicPrimaryMd = await app.request(
       `/skills/${encodeURIComponent(prevWikiJson.primarySkillId)}/file?path=SKILL.md`,
     );
-    expect(publicFileDenied.status).toBe(403);
+    expect(publicPrimaryMd.status).toBe(200);
+    expect(await publicPrimaryMd.text()).toContain("v2.0.0");
+
+    const publicCompanionDenied = await app.request(
+      `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
+    );
+    expect(publicCompanionDenied.status).toBe(403);
+
+    const nestedSkillMdDenied = await app.request(
+      `/skills/${encodeURIComponent(optionsSkillId)}/file?path=sub/SKILL.md`,
+    );
+    expect(nestedSkillMdDenied.status).toBe(403);
+
+    const customDb = new DatabaseSync(testDbPath);
+    const origVer = customDb
+      .prepare("SELECT entry_path, file_tree_json FROM object_versions WHERE version_id = ?")
+      .get(secPrevVersionId) as { entry_path: string; file_tree_json: string };
+    try {
+      customDb
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
+        .run(
+          "valuation_skill.md",
+          JSON.stringify([
+            { path: "release..notes/valuation_skill.md", size: 64, sha256: "abc" },
+            { path: "release..notes/helper.py", size: 32, sha256: "def" },
+          ]),
+          secPrevVersionId,
+        );
+      const customWiki = await app.request(
+        `/objects/${encodeURIComponent(secObjectId)}/wiki?versionId=${encodeURIComponent(secPrevVersionId)}`,
+      );
+      expect(customWiki.status).toBe(200);
+      const customWikiJson = (await customWiki.json()) as { entryPath: string; primarySkillId: string };
+      expect(customWikiJson.entryPath).toBe("release..notes/valuation_skill.md");
+
+      const wrappedEntryRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file?path=${encodeURIComponent("release..notes/valuation_skill.md")}`,
+      );
+      expect(wrappedEntryRes.status).toBe(200);
+      expect(await wrappedEntryRes.text()).toContain("v2.0.0");
+
+      const customEntryRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file?path=valuation_skill.md`,
+      );
+      expect(customEntryRes.status).toBe(200);
+      expect(await customEntryRes.text()).toContain("v2.0.0");
+
+      const defaultEntryRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file`,
+      );
+      expect(defaultEntryRes.status).toBe(200);
+      expect(await defaultEntryRes.text()).toContain("v2.0.0");
+
+      const wrappedCompanionRes = await app.request(
+        `/skills/${encodeURIComponent(customWikiJson.primarySkillId)}/file?path=${encodeURIComponent("release..notes/helper.py")}`,
+      );
+      expect(wrappedCompanionRes.status).toBe(403);
+    } finally {
+      customDb
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
+        .run(origVer.entry_path, origVer.file_tree_json, secPrevVersionId);
+      customDb.close();
+    }
 
     process.env.ENABLE_FILE_INSPECTION = "true";
     try {
@@ -181,11 +251,11 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
       const enabledHealthJson = (await enabledHealth.json()) as { fileInspectionEnabled: boolean };
       expect(enabledHealthJson.fileInspectionEnabled).toBe(true);
 
-      const prevMd = await app.request(
-        `/skills/${encodeURIComponent(prevWikiJson.primarySkillId)}/file?path=SKILL.md`,
+      const companionAllowed = await app.request(
+        `/skills/${encodeURIComponent(optionsSkillId)}/file?path=scripts/calc_iv.py`,
       );
-      expect(prevMd.status).toBe(200);
-      expect(await prevMd.text()).toContain("v2.0.0");
+      expect(companionAllowed.status).toBe(200);
+      expect(await companionAllowed.text()).toContain("iv=0.28");
     } finally {
       delete process.env.ENABLE_FILE_INSPECTION;
     }

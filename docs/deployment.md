@@ -44,7 +44,7 @@ Override the database location at runtime with `SKILLS_DB_PATH=/path/to/skills-v
 
 ## 3. Docker Build & Local Container Smoke Test
 
-The repository root `Dockerfile` uses `node:24-bookworm-slim` (for built-in `node:sqlite`, zero C++ build toolchain required) and sets `ENABLE_PACKAGE_DOWNLOAD=false` and `ENABLE_FILE_INSPECTION=false` by default so public containers never redistribute third-party files.
+The repository root `Dockerfile` uses `node:24-bookworm-slim` (for built-in `node:sqlite`, zero C++ build toolchain required) and sets `ENABLE_PACKAGE_DOWNLOAD=false` and `ENABLE_FILE_INSPECTION=false` by default so public containers never stream or unzip third-party companion files or ZIP archives from storage (while still previewing the primary skill document and directory structure from SQLite).
 
 > Before building a container image with a locally updated `data/corpus/skills-v3.db`, ensure the SQLite database is checkpointed out of WAL mode (`PRAGMA journal_mode = DELETE; VACUUM;`) so it can be opened read-only inside immutable container layers.
 
@@ -116,7 +116,7 @@ A ready-to-edit template lives at `deploy/com.skillplexity.daily-refresh.plist.e
 | `SKILLS_DB_PATH` | No | `data/corpus/skills-v3.db` (fallback: `data/demo/skills-demo.db`) | Path to the SQLite corpus file. |
 | `SKILL_PACKAGES_BUCKET` | No | *(unset)* | Optional GCS bucket name for private self-hosted deployments. |
 | `GCS_ACCESS_TOKEN` | No | *(GCE metadata)* | Optional explicit OAuth token for GCS outside Cloud Run. |
-| `ENABLE_FILE_INSPECTION` | No | `false` | Set to `true` only on private deployments to allow public `/skills/:id/file` reads and SPA previews. |
+| `ENABLE_FILE_INSPECTION` | No | `false` | Set to `true` only on private deployments to allow public on-demand unzipping and inspection of non-primary companion files via `/skills/:id/file` (primary skill document and directory inventory are served from SQLite). |
 | `ENABLE_PACKAGE_DOWNLOAD` | No | `false` | Set to `true` only on private deployments to allow public `package.zip` downloads. |
 | `PACKAGE_DOWNLOAD_TOKEN` | No | *(unset)* | Shared Bearer token permitting authenticated internal callers (e.g., `skill-eval`) to access `/skills/:id/file` and `package.zip` on public deployments. |
 | `MCP_ALLOWED_ORIGINS` | No | *(unset)* | Comma-separated extra allowed `Origin` values for `/mcp` Streamable HTTP requests (defaults include `https://skillplexity.com` and `localhost`). |

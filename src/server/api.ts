@@ -74,6 +74,58 @@ function isFileInspectionAllowed(authHeader: string | undefined): boolean {
   return isPublicFileInspectionEnabled() || isValidDownloadBearer(authHeader);
 }
 
+function normalizeEntryPath(entryPath: string | null | undefined): string {
+  const cleaned = (entryPath ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  return cleaned || "SKILL.md";
+}
+
+function normalizeFilePath(filePath: string): string {
+  return filePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+function hasTraversalSegment(filePath: string): boolean {
+  return normalizeFilePath(filePath).split("/").some((seg) => seg === "..");
+}
+
+function resolvePrimaryEntryPath(
+  version: Pick<VersionRow, "entry_path" | "skill_md_sha256" | "file_tree_json">,
+  files?: PackageFileItem[],
+): string {
+  const rawEntry = normalizeEntryPath(version.entry_path);
+  const rawLower = rawEntry.toLowerCase();
+  const list = files ?? parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
+  if (list.length === 0) return rawEntry;
+
+  const exact = list.find((f) => normalizeFilePath(f.path).toLowerCase() === rawLower);
+  if (exact) return normalizeFilePath(exact.path);
+
+  if (version.skill_md_sha256) {
+    const shaMatches = list.filter((f) => f.sha256 && f.sha256 === version.skill_md_sha256);
+    if (shaMatches.length === 1) return normalizeFilePath(shaMatches[0].path);
+    const shaByName = shaMatches.find((f) => {
+      const n = normalizeFilePath(f.path).toLowerCase();
+      return n === rawLower || n.endsWith(`/${rawLower}`);
+    });
+    if (shaByName) return normalizeFilePath(shaByName.path);
+  }
+
+  const suffixMatches = list.filter((f) => normalizeFilePath(f.path).toLowerCase().endsWith(`/${rawLower}`));
+  if (suffixMatches.length === 1) return normalizeFilePath(suffixMatches[0].path);
+
+  return rawEntry;
+}
+
+function isPrimaryEntryRequest(
+  reqPath: string,
+  version: Pick<VersionRow, "entry_path" | "skill_md_sha256" | "file_tree_json">,
+  files?: PackageFileItem[],
+): boolean {
+  const reqLower = normalizeFilePath(reqPath).toLowerCase();
+  const rawLower = normalizeEntryPath(version.entry_path).toLowerCase();
+  const resolvedLower = resolvePrimaryEntryPath(version, files).toLowerCase();
+  return reqLower === resolvedLower || reqLower === rawLower || reqLower === "skill.md";
+}
+
 function fileInspectionHeaders(): Record<string, string> {
   const isPublic = isPublicFileInspectionEnabled();
   return {
@@ -640,7 +692,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         isPrimary: v.is_primary === 1,
         downloads: v.downloads,
         platforms: platformsByVer.get(v.version_id) ?? [],
-        hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(v.skill_md || v.zip_key),
+        entryPath: resolvePrimaryEntryPath(v),
+        hasOwnFiles: Boolean(v.skill_md) || (isPublicFileInspectionEnabled() && Boolean(v.zip_key)),
       })),
       sources: sources.map((s) => ({
         versionId: s.version_id,
@@ -725,7 +778,8 @@ export function createV3App(opts: V3AppOptions = {}): {
       name: obj.name,
       author: obj.author || null,
       description: obj.summary,
-      hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(version.skill_md || version.zip_key),
+      entryPath: resolvePrimaryEntryPath(version),
+      hasOwnFiles: Boolean(version.skill_md) || (isPublicFileInspectionEnabled() && Boolean(version.zip_key)),
       versions: allVersions.map((v) => ({
         versionId: v.version_id,
         skillId: v.skill_id,
@@ -733,7 +787,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         publishedAt: v.published_at || null,
         selectionReason: v.selection_reason || null,
         isPrimary: v.is_primary === 1,
-        hasOwnFiles: isPublicFileInspectionEnabled() && Boolean(v.skill_md || v.zip_key),
+        entryPath: resolvePrimaryEntryPath(v),
+        hasOwnFiles: Boolean(v.skill_md) || (isPublicFileInspectionEnabled() && Boolean(v.zip_key)),
       })),
       taxonomy: {
         contentType: obj.content_type,
@@ -867,9 +922,10 @@ export function createV3App(opts: V3AppOptions = {}): {
         versionLabel: v.version_label,
         publishedAt: v.published_at || null,
       })),
-      package: version.zip_key || files.length > 0
+      package: version.zip_key || files.length > 0 || version.skill_md.length > 0
         ? {
             rootDir: version.root_dir,
+            entryPath: resolvePrimaryEntryPath(version, files),
             zipPath: version.zip_key,
             fileCount: files.length,
             files,
@@ -979,30 +1035,33 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/skills/:id/file", async (c) => {
-    if (!isFileInspectionAllowed(c.req.header("authorization"))) {
-      return c.json({ error: "File inspection is disabled on public deployments" }, 403);
-    }
     const id = c.req.param("id");
-    const reqPath = (c.req.query("path") ?? "SKILL.md").replace(/^\/+/, "");
-    if (!reqPath || reqPath.includes("..")) {
-      return c.json({ error: "Invalid path" }, 400);
-    }
+    const rawPath = c.req.query("path");
     const resolved = resolveObjectAndVersion(db, id);
     if (!resolved) return c.json({ error: "Skill not found" }, 404);
     const { version } = resolved;
+    const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
 
-    const reqLower = reqPath.toLowerCase();
-    const entryLower = (version.entry_path ?? "SKILL.md").toLowerCase();
-    if (
-      (reqLower === "skill.md" || reqLower === entryLower || reqLower.endsWith("/skill.md")) &&
-      version.skill_md.length > 0
-    ) {
-      return c.text(version.skill_md, 200, fileInspectionHeaders());
+    const reqPath = normalizeFilePath(rawPath ?? resolvePrimaryEntryPath(version, files));
+    if (!reqPath || hasTraversalSegment(reqPath)) {
+      return c.json({ error: "Invalid path" }, 400);
+    }
+
+    if (isPrimaryEntryRequest(reqPath, version, files)) {
+      if (version.skill_md.length > 0) {
+        return c.text(version.skill_md, 200, { "Content-Type": "text/plain; charset=utf-8" });
+      }
+      return c.json({ error: "Primary skill document not stored in this snapshot" }, 404);
+    }
+
+    if (!isFileInspectionAllowed(c.req.header("authorization"))) {
+      return c.json({ error: "Companion file inspection is disabled on public deployments" }, 403);
     }
 
     if (!version.zip_key) {
       return c.json({ error: "File not available (no package zip)" }, 404);
     }
+    const reqLower = reqPath.toLowerCase();
     let zipBytes: Uint8Array | null;
     try {
       zipBytes = await readPackageZipBytes(version.zip_key);
@@ -1015,8 +1074,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     if (!zipBytes) {
       return c.json({ error: "Package zip unavailable in storage" }, 404);
     }
-    const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
-    const meta = files.find((f) => f.path.toLowerCase() === reqLower);
+    const meta = files.find((f) => normalizeFilePath(f.path).toLowerCase() === reqLower);
     const extracted = extractFileFromZipBytes(zipBytes, reqPath, version.root_dir, meta?.sha256);
     if (!extracted) {
       return c.json({ error: `File "${reqPath}" not found in package` }, 404);

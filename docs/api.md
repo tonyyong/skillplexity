@@ -178,9 +178,9 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 ## 5. Private File Inspection & Package Downloads (Disabled Publicly)
 
 ### `GET /skills/:id/file?path=SKILL.md`
-* **Disabled by default (`403`)** on public deployments before any SQLite content or object-storage read.
-* Enabled only on private self-hosted deployments with `ENABLE_FILE_INSPECTION=true` **or** authenticated internal callers presenting `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
-* Path traversal (`..`) is rejected with `400` when authorized.
+* **Primary entry document (`SKILL.md` or version-specific `entryPath`)**: served directly from SQLite (`object_versions.skill_md`) without reading or unzipping package storage. Returns `404` when not bundled in a metadata-only snapshot.
+* **Companion files (any non-primary path in the package)**: **disabled by default (`403`)** on public deployments before any GCS read or ZIP extraction. Enabled only when `ENABLE_FILE_INSPECTION=true` **or** with `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
+* Path traversal (`..`) is rejected with `400`.
 
 ### `GET /skills/:id/package.zip` & `GET /objects/:objectId/versions/:versionId/package.zip`
 * **Disabled by default (`403`)** publicly; gated by `ENABLE_PACKAGE_DOWNLOAD=true` or `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.

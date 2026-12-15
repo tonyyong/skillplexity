@@ -102,6 +102,9 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .tree-file:last-child { border-bottom: none; }
 .tree-file:hover { background: var(--bg-hover); color: var(--text); }
 .tree-file.active { background: var(--accent-soft); color: var(--accent); }
+.tree-file.readonly { cursor: default; opacity: .78; }
+.tree-file.readonly:hover { background: transparent; color: var(--text-dim); }
+.tree-note { padding: 8px 12px; font-family: var(--sans); font-size: 11.5px; color: var(--text-faint); border-top: 1px solid var(--border); background: var(--bg-elev); }
 .tree-file .path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-file .sz { color: var(--text-faint); font-size: 11px; }
 .tree-file .sha { color: var(--text-faint); font-size: 10.5px; }

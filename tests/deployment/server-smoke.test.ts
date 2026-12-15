@@ -102,8 +102,14 @@ describe("deployment smoke tests", () => {
     const accessRes = await fetch(`${baseUrl}/skills/${encodeURIComponent(skillId)}/access`);
     expect(accessRes.status).toBe(200);
 
-    const fileBlocked = await fetch(`${baseUrl}/skills/${encodeURIComponent(skillId)}/file?path=SKILL.md`);
-    expect(fileBlocked.status).toBe(403);
+    const primaryDocAllowed = await fetch(`${baseUrl}/skills/${encodeURIComponent(skillId)}/file?path=SKILL.md`);
+    expect(primaryDocAllowed.status).toBe(200);
+    expect((await primaryDocAllowed.text()).length).toBeGreaterThan(0);
+
+    const companionBlocked = await fetch(
+      `${baseUrl}/skills/${encodeURIComponent(skillId)}/file?path=scripts/not-primary.py`,
+    );
+    expect(companionBlocked.status).toBe(403);
 
     const zipBlocked = await fetch(`${baseUrl}/skills/${encodeURIComponent(skillId)}/package.zip`);
     expect(zipBlocked.status).toBe(403);

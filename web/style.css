@@ -108,7 +108,7 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .install-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .install-panel-title { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--text-dim); }
 .agent-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.agent-tab { background: var(--bg); border: 1px solid var(--border); color: var(--text-dim); font-size: 12.5px; font-weight: 500; padding: 5px 11px; border-radius: 999px; cursor: pointer; transition: color .12s, border-color .12s, background .12s; }
+.agent-tab { background: var(--bg); border: 1px solid var(--border); color: var(--text-dim); font-size: 12.5px; font-weight: 500; padding: 5px 11px; border-radius: 999px; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; transition: color .12s, border-color .12s, background .12s; }
 .agent-tab:hover { color: var(--text); border-color: var(--border-strong); }
 .agent-tab.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .install-body { margin-top: 10px; }
@@ -139,14 +139,15 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .tree-file .sz { color: var(--text-faint); font-size: 11px; }
 .tree-file .sha { color: var(--text-faint); font-size: 10.5px; }
 
-.meta { width: 100%; border-collapse: collapse; font-size: 13px; }
+.meta { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
 .meta td { padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: top; word-break: break-word; }
 .meta td.k { color: var(--text-faint); width: 150px; font-weight: 500; white-space: nowrap; }
 .meta td.v { color: var(--text); overflow-wrap: anywhere; }
 .meta td.v.mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
 
-.source-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px; margin-bottom: 10px; background: var(--bg-elev); }
-.source-card .sh { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.source-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px; margin-bottom: 10px; background: var(--bg-elev); overflow: hidden; }
+.source-card .sh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; margin-bottom: 8px; }
+.source-card .sh a { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .source-card .meta { margin-top: 6px; }
 
 .mdview { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px 16px; overflow: auto; max-height: 62vh; font-size: 13px; line-height: 1.6; color: var(--text); max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
@@ -261,4 +262,5 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
   .quick-strip code { flex-basis: 100%; order: 4; }
   .wrap, .detail { padding: 16px; }
   .connect-card { padding: 16px; }
+  .meta td.k { width: 104px; white-space: normal; }
 }

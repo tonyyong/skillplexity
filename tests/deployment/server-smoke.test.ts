@@ -4,6 +4,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { findChromeBinary, runBrowserE2E } from "../../src/pipeline/e2e-browser.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -238,4 +239,24 @@ describe("deployment smoke tests", () => {
     expect(dockerfile).toContain("ENABLE_FILE_INSPECTION=false");
     expect(dockerfile).not.toContain("atlas-builder");
   });
+
+  const chromeBin = findChromeBinary();
+  it.skipIf(!chromeBin)(
+    "passes real headless Chrome Layer 4 E2E against live demo server",
+    async () => {
+      const report = await runBrowserE2E({
+        targetUrl: baseUrl,
+        chromePath: chromeBin ?? undefined,
+        perLang: 1,
+        maxDetails: 4,
+        seed: 42,
+      });
+      expect(report.pageErrors).toEqual([]);
+      expect(report.consoleErrors).toEqual([]);
+      expect(report.httpErrors).toEqual([]);
+      expect(report.checks.filter((c) => !c.ok)).toEqual([]);
+      expect(report.ok).toBe(true);
+    },
+    45_000,
+  );
 });

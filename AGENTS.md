@@ -15,6 +15,7 @@ npm run refresh           # Incremental crawl -> resolve -> classify -> index ->
 npm run audit-db          # Full-corpus SQLite integrity invariant gate (zero API keys)
 npm run canary-links      # Live upstream reachability & soft-404 canary probe
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix against target DB
+npm run test:e2e          # Headless Chrome E2E browser audit (desktop + mobile, EN + ZH)
 npm run export-public-db  # Export metadata-only public SQLite snapshot (strips raw SKILL.md)
 npm run takedown -- --id <objectId-or-url> --reason <reason>
 ```

@@ -6,6 +6,7 @@ import { loadEnv } from "../core/env.js";
 import { resolveV3DbPath } from "../core/db.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import { normalizeForChecksum, sha256Hex } from "../crawlers/package.js";
+import { isPlatformWrapperFile } from "../core/version-resolver.js";
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,63})$/;
@@ -76,6 +77,46 @@ interface SourceRow {
   author: string;
 }
 
+function normalizeDedupUrl(platform: string, rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  if (platform === "github" || platform === "skillsmp" || platform === "skillssh" || platform === "agentskill") {
+    try {
+      const u = new URL(trimmed);
+      return `${u.protocol.toLowerCase()}//${u.hostname.toLowerCase()}${u.pathname}`;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed.toLowerCase();
+}
+
+function loadTakedownUrls(db: DatabaseSync): Set<string> {
+  const out = new Set<string>();
+  try {
+    const rows = db
+      .prepare(
+        "SELECT source_url FROM excluded_fingerprints WHERE source_url IS NOT NULL AND reason LIKE 'takedown:%'",
+      )
+      .all() as { source_url: string }[];
+    for (const r of rows) {
+      const norm = r.source_url.trim().replace(/\/+$/, "").toLowerCase();
+      if (norm) out.add(norm);
+    }
+  } catch {
+  }
+  return out;
+}
+
+function matchesTakedownUrl(rawUrl: string, takedownUrls: ReadonlySet<string>): boolean {
+  const norm = rawUrl.trim().replace(/\/+$/, "").toLowerCase();
+  if (!norm) return false;
+  if (takedownUrls.has(norm)) return true;
+  for (const ex of takedownUrls) {
+    if (norm.startsWith(`${ex}/`)) return true;
+  }
+  return false;
+}
+
 export function repairV3Sources(
   db: DatabaseSync,
   opts: {
@@ -85,6 +126,7 @@ export function repairV3Sources(
   } = {},
 ): SourceRepairSummary {
   const dryRun = opts.dryRun ?? false;
+  const takedownUrls = loadTakedownUrls(db);
   const rows = db
     .prepare("SELECT id, object_id, version_id, platform, url, author FROM object_sources ORDER BY id ASC")
     .all() as unknown as SourceRow[];
@@ -109,18 +151,24 @@ export function repairV3Sources(
     let fixedSh = false;
     let resolvedCh = false;
     let pinnedGh = false;
+    const isRowTakenDown = matchesTakedownUrl(row.url, takedownUrls);
 
-    if (plat === "skillhub") {
+    if (!isRowTakenDown && plat === "skillhub") {
       const canonicalSh = canonicalizeSkillHubUrl(row.url);
       if (canonicalSh && canonicalSh !== row.url) {
         nextUrl = canonicalSh;
         fixedSh = true;
       }
-    } else if (plat === "clawhub" && opts.clawhubHandles) {
+    } else if (!isRowTakenDown && plat === "clawhub" && opts.clawhubHandles) {
       const legacySlug = extractLegacyClawHubSlug(row.url);
       if (legacySlug) {
         const resolved = opts.clawhubHandles.get(legacySlug.toLowerCase());
-        if (resolved && SAFE_HANDLE_RE.test(resolved.handle) && SAFE_SLUG_RE.test(resolved.slug)) {
+        if (
+          resolved &&
+          SAFE_HANDLE_RE.test(resolved.handle) &&
+          SAFE_SLUG_RE.test(resolved.slug) &&
+          resolved.slug.toLowerCase() === legacySlug.toLowerCase()
+        ) {
           const existingAuthor = row.author.trim().toLowerCase();
           const disp = (resolved.displayName ?? "").trim().toLowerCase();
           const authorSafe =
@@ -134,7 +182,7 @@ export function repairV3Sources(
           }
         }
       }
-    } else if ((plat === "skillssh" || plat === "agentskill") && opts.pinnedGithubUrls) {
+    } else if (!isRowTakenDown && (plat === "skillssh" || plat === "agentskill") && opts.pinnedGithubUrls) {
       const pinned = opts.pinnedGithubUrls.get(row.id);
       if (pinned && pinned !== row.url) {
         nextUrl = pinned;
@@ -145,7 +193,7 @@ export function repairV3Sources(
     const nextAuthor = deriveCanonicalSourceAuthor(plat, nextUrl, row.author);
     const authorChanged = nextAuthor !== row.author;
 
-    const normUrl = nextUrl.trim().replace(/\/+$/, "").toLowerCase();
+    const normUrl = normalizeDedupUrl(plat, nextUrl);
     const dedupKey = `${row.object_id}|${row.version_id ?? ""}|${plat}|${normUrl}`;
     if (seenCanonicalKeys.has(dedupKey)) {
       summary.duplicatesRemoved += 1;
@@ -249,13 +297,13 @@ async function resolveLegacyClawHubHandles(
 async function resolveVerifiedGithubPins(db: DatabaseSync, token: string): Promise<Map<number, string>> {
   const rows = db
     .prepare(
-      `SELECT s.id, s.url, v.skill_md_sha256
+      `SELECT s.id, s.url, v.skill_md_sha256, v.file_tree_json
        FROM object_sources s
        JOIN object_versions v ON v.version_id = s.version_id
        WHERE s.platform IN ('skillssh', 'agentskill')
          AND v.skill_md_sha256 IS NOT NULL`,
     )
-    .all() as { id: number; url: string; skill_md_sha256: string }[];
+    .all() as { id: number; url: string; skill_md_sha256: string; file_tree_json: string }[];
 
   const shaCache = new Map<string, string | null>();
   const out = new Map<number, string>();
@@ -301,9 +349,38 @@ async function resolveVerifiedGithubPins(db: DatabaseSync, token: string): Promi
       });
       if (!rawRes.ok) return;
       const text = await rawRes.text();
-      if (sha256Hex(normalizeForChecksum(text)) === r.skill_md_sha256) {
-        out.set(r.id, `https://github.com/${owner}/${repo}/blob/${sha}/${filePath}`);
+      if (sha256Hex(normalizeForChecksum(text)) !== r.skill_md_sha256) return;
+
+      let treeFiles: { path?: string; sha256?: string }[] = [];
+      try {
+        const parsed = JSON.parse(r.file_tree_json) as unknown;
+        if (Array.isArray(parsed)) treeFiles = parsed as { path?: string; sha256?: string }[];
+      } catch {
+        return;
       }
+      const dirPrefix = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
+      const companionFiles = treeFiles.filter(
+        (f) =>
+          typeof f.path === "string" &&
+          !isPlatformWrapperFile(f.path) &&
+          !/(^|\/)SKILL\.md$/i.test(f.path),
+      );
+      for (const cf of companionFiles) {
+        if (!cf.path || !cf.sha256) return;
+        const relEncoded = cf.path
+          .split("/")
+          .map((seg) => encodeURIComponent(seg))
+          .join("/");
+        const cRes = await fetch(
+          `https://raw.githubusercontent.com/${owner}/${repo}/${sha}/${dirPrefix}${relEncoded}`,
+          { headers: { "User-Agent": "Skillplexity/1.0" } },
+        );
+        if (!cRes.ok) return;
+        const cBuf = new Uint8Array(await cRes.arrayBuffer());
+        if (sha256Hex(cBuf) !== cf.sha256) return;
+      }
+
+      out.set(r.id, `https://github.com/${owner}/${repo}/blob/${sha}/${filePath}`);
     } catch {
     }
   });

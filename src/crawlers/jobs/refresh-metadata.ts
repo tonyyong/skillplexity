@@ -188,7 +188,12 @@ async function refreshClawhub(src: ProvenanceSource, skill: CanonicalSkill): Pro
   const handle = d.owner?.handle?.trim();
   const displayName = d.owner?.displayName?.trim() || "";
   const canonicalSlug = d.skill.slug?.trim() || slug;
-  if (handle && handle.toLowerCase() !== "unknown" && handle.toLowerCase() !== "skills") {
+  if (
+    handle &&
+    handle.toLowerCase() !== "unknown" &&
+    handle.toLowerCase() !== "skills" &&
+    canonicalSlug.toLowerCase() === slug.toLowerCase()
+  ) {
     const curAuthor = (skill.author ?? "").trim().toLowerCase();
     const authorSafe =
       !curAuthor ||

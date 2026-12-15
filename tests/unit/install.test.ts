@@ -837,5 +837,29 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     expect(blockedAfterCanon.ok).toBe(true);
     if (!blockedAfterCanon.ok) return;
     expect(blockedAfterCanon.response.installation.status).toBe("unavailable");
+
+    seedObject(db, { objectId: "obj:gh-root-td", primaryVersionId: "ver:grt1" });
+    seedVersion(db, {
+      versionId: "ver:grt1",
+      objectId: "obj:gh-root-td",
+      rootDir: "skills/taken-down",
+      frontmatterName: "taken-down",
+    });
+    seedSource(db, {
+      objectId: "obj:gh-root-td",
+      versionId: "ver:grt1",
+      platform: "github",
+      url: `https://github.com/okx/onchainos-skills/tree/${COMMIT_A}`,
+      author: "okx",
+    });
+    db.prepare(
+      `INSERT INTO excluded_fingerprints (
+        fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+      ) VALUES ('fp-td-gh-sub', 'obj:gh-td', 's:gh-td', 'Taken Down Subdir', ?, 'takedown: author-opt-out', NULL, NULL, '2026-12-01T00:00:00Z')`,
+    ).run(`https://github.com/okx/onchainos-skills/tree/${COMMIT_A}/skills/taken-down`);
+    const blockedSubdir = await resolver.resolve(db, { objectId: "obj:gh-root-td", agent: "codex" });
+    expect(blockedSubdir.ok).toBe(true);
+    if (!blockedSubdir.ok) return;
+    expect(blockedSubdir.response.installation.status).toBe("unavailable");
   });
 });

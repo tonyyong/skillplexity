@@ -742,7 +742,13 @@ export class InstallResolver {
     src: VersionSourceRow,
     version: CanonicalVersionRow,
     agent: TargetAgent,
-    probeState: { used: number; deadlineAt: number; clientKey: string; parentSignal?: AbortSignal },
+    probeState: {
+      used: number;
+      deadlineAt: number;
+      clientKey: string;
+      excludedUrls: ReadonlySet<string>;
+      parentSignal?: AbortSignal;
+    },
   ): Promise<{ candidate: EvaluatedCandidate } | { rateLimited: number }> {
     const parsed = parseGitHubSource(src.url);
     if (!parsed) {
@@ -870,7 +876,24 @@ export class InstallResolver {
       ? `https://github.com/${parsed.owner}/${parsed.repo}/tree/${parsed.commit}/${effectiveDir}`
       : `https://github.com/${parsed.owner}/${parsed.repo}/tree/${parsed.commit}`;
 
-    const cacheKey = `github|${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}@${parsed.commit}:${effectiveDir.toLowerCase()}|${declaredName.toLowerCase()}`;
+    if (isUrlExcluded(targetUrl, probeState.excludedUrls)) {
+      return {
+        candidate: {
+          rank: 4,
+          status: "unavailable",
+          reason: "provider_removed",
+          provider: "github",
+          publisher: null,
+          sourceUrl: null,
+          license: null,
+          checkedAt: new Date(this.now()).toISOString(),
+          argv: null,
+          sortKey: targetUrl,
+        },
+      };
+    }
+
+    const cacheKey = `github|${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}@${parsed.commit}:${effectiveDir}|${declaredName.toLowerCase()}`;
     const cached = this.getPositiveCache(cacheKey);
     if (cached) {
       return {

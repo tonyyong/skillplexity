@@ -176,11 +176,7 @@ async function main() {
   for (const it of candidates) {
     const id = itemId(it);
     const url = canonicalSkillhubPageUrl(id);
-    const legacyHomepage = typeof it.homepage === "string" && it.homepage ? it.homepage : null;
-    const found =
-      shByUrl.get(url) ??
-      (legacyHomepage ? shByUrl.get(legacyHomepage) : undefined) ??
-      shBySlug.get(id.toLowerCase());
+    const found = shByUrl.get(url) ?? shBySlug.get(id.toLowerCase());
     if (found) {
       let urlChanged = false;
       if (found.src.url !== url) {
@@ -198,7 +194,7 @@ async function main() {
       refreshed++;
       continue;
     }
-    if (known.has(url) || (legacyHomepage && known.has(legacyHomepage))) continue;
+    if (known.has(url)) continue;
     const name = itemName(it);
     const summary = (typeof it.description_zh === "string" && it.description_zh) || (typeof it.description === "string" && it.description) || "";
     if (!name && !summary) continue;

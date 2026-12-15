@@ -56,7 +56,7 @@ For every new or modified skill version:
 ### Step 5 — Safe Storage Commit & Structured Reporting
 
 1. **Optional Self-Hosted Object Storage Sync**: If a self-hosting operator explicitly sets `SKILL_PACKAGES_BUCKET` with valid GCS credentials, staging artifacts are synced before committing SQLite rows. By default (`SKILL_PACKAGES_BUCKET` unset), the pipeline operates purely against local SQLite.
-2. **True SQLite UPSERT**: Updates `objects`, `object_versions`, `object_facets`, `object_sources`, `legacy_id_map`, and `objects_fts` inside a single transaction using `ON CONFLICT DO UPDATE` (never `INSERT OR REPLACE`, which would cascade-delete child versions).
+2. **True SQLite UPSERT (Incremental Batched Checkpoints)**: Processes candidates in incremental batches (`REFRESH_BATCH_SIZE=150`, `REFRESH_DECIDE_CONCURRENCY=8`), isolating individual Gemini `prohibited_content` safety blocks into `excluded_fingerprints` without aborting the run and committing `objects`, `object_versions`, `object_facets`, `object_sources`, `legacy_id_map`, `objects_fts`, and `excluded_fingerprints` per batch via `BEGIN IMMEDIATE` + `ON CONFLICT DO UPDATE` so interrupted runs resume cleanly with zero wasted Gemini calls.
 3. **Structured Update Report**: Writes a timestamped JSON report (`YYYY-MM-DDTHH-mm-ss-SSSZ`) to `update_reports` (surfaced at `#/updates` and `GET /update-reports`).
 
 > Deployment to production hosting (such as Cloud Run) is intentionally decoupled from `daily-refresh.ts` so the open-source pipeline contains zero hardcoded cloud project IDs or deployment targets. See [`deployment.md`](./deployment.md) for deployment commands.

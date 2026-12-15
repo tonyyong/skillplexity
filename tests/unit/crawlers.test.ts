@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
 import { buildSkillDecisionInput } from "../../src/core/decision-questions.js";
+import { isGeminiSafetyBlock } from "../../src/pipeline/daily-refresh.js";
 import {
   backfillPackages,
   createCachedDownloader,
@@ -528,5 +529,9 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     const cachedMany = createCachedDownloader(async () => ({ ok: true, buf: hugeCountZip }));
     const cachedRes = await cachedMany("https://codeload.github.com/acme/huge-registry/zip/main", {}, "skills/a", "SKILL.md");
     expect(cachedRes).toMatchObject({ kind: "failed", status: -1, permanent: true, oversize: true });
+
+    expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 400: {"error":{"code":"prohibited_content"}}'))).toBe(true);
+    expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: safety service unavailable"))).toBe(false);
+    expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: Service Unavailable"))).toBe(false);
   });
 });

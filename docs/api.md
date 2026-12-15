@@ -104,7 +104,7 @@ Read-only installation source resolver. Returns `Cache-Control: no-store`.
 | Query Parameter | Required | Description |
 | :--- | :--- | :--- |
 | `versionId` | No | Exact `versionId` belonging to `objectId`. Defaults to `objects.primary_version_id`. |
-| `agent` | No | Target local client: `codex`, `claude-code`, or `openclaw`. Omit to receive a validated `link_only` page (`reason: "agent_required"`). |
+| `agent` | No | Target local client: `codex`, `claude-code`, `openclaw`, `antigravity`, or `pi`. Omit to receive a validated `link_only` page (`reason: "agent_required"`). |
 
 Unknown, empty, or repeated query parameters are rejected with `400`.
 

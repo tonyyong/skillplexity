@@ -139,8 +139,10 @@ async function main() {
     if (!detail?.skill) return;
     if (SAMPLE && rawSkills.length >= SAMPLE) return;
     const sk = detail.skill;
-    const owner = detail.owner?.handle || "unknown";
-    const skillUrl = `${BASE}/${owner}/${c.slug}`;
+    const ownerHandle = detail.owner?.handle?.trim() || null;
+    const skillUrl = ownerHandle && ownerHandle.toLowerCase() !== "unknown"
+      ? `${BASE}/${ownerHandle}/${c.slug}`
+      : `${BASE}/skills/${c.slug}`;
     if (known.has(skillUrl)) return;
     const summary = sk.summary || c.search.summary || "";
     const name = sk.displayName || c.search.displayName || c.slug;

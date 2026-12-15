@@ -97,6 +97,33 @@ interface VersionPayload {
   homepageUrl: string | null;
 }
 
+function resolveSourceAuthor(
+  src: CanonicalSkill["provenance"]["sources"][number],
+  skill: CanonicalSkill,
+): string {
+  const plat = src.platform.trim().toLowerCase();
+  if (plat === "github" || plat === "skillsmp" || plat === "skillssh" || plat === "agentskill") {
+    const ghMatch = src.url.match(/^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/[^/]+/i);
+    if (ghMatch?.[1]) return ghMatch[1];
+    if (src.repo && src.repo.includes("/")) {
+      const repoOwner = src.repo.split("/")[0]?.trim();
+      if (repoOwner) return repoOwner;
+    }
+  } else if (plat === "clawhub") {
+    const chMatch = src.url.match(/^https?:\/\/(?:www\.)?clawhub\.ai\/([^/]+)\/[^/]+/i);
+    const chOwner = chMatch?.[1]?.trim();
+    if (chOwner && chOwner.toLowerCase() !== "skills" && chOwner.toLowerCase() !== "unknown") {
+      return chOwner;
+    }
+    const hasOtherPlatform = skill.provenance.sources.some((x) => x.platform !== "clawhub");
+    if (hasOtherPlatform) return src.upstreamOwner ?? "";
+  } else if (plat === "modelscope") {
+    const msMatch = src.url.match(/^https?:\/\/(?:www\.)?modelscope\.cn\/skills\/([^/]+)\/[^/]+/i);
+    if (msMatch?.[1]) return msMatch[1];
+  }
+  return src.upstreamOwner ?? skill.author ?? "";
+}
+
 function synthesizeSkillObject(skill: CanonicalSkill): SkillObject {
   const hash16 = (s: string): string =>
     crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -977,7 +1004,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           s.platform,
           s.url,
           s.repo ?? s.path,
-          s.upstreamOwner ?? v.skill.author ?? "",
+          resolveSourceAuthor(s, v.skill),
           s.githubMeta?.downloads ?? 0,
           s.githubMeta?.stars ?? null,
           s.githubMeta?.forks ?? null,

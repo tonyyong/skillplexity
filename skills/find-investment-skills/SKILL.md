@@ -51,7 +51,7 @@ curl -fsSG https://skillplexity.com/api/objects/search \
 
 ## Step 3: Resolve the Selected Candidate and Version
 
-Once the user selects a candidate, resolve the exact `(objectId, versionId)` pair for the target client (`codex`, `claude-code`, or `openclaw`):
+Once the user selects a candidate, resolve the exact `(objectId, versionId)` pair for the target client (`codex`, `claude-code`, `openclaw`, `antigravity`, or `pi`):
 
 ```sh
 curl -fsSG "https://skillplexity.com/api/objects/${OBJECT_ID}/install" \
@@ -74,7 +74,7 @@ Before running any local installer, show the user:
 * Skill name, canonical `objectId`, `versionId`, and `versionLabel`
 * Publisher, provider, `sourceUrl`, and license (or `unknown` if `null`)
 * Access requirements (`accessPricing`, `authTier`, `envVars`) and scanned `pip`/`npm` dependencies (if available via MCP `get_skill`; note `null` means unscanned, not zero dependencies)
-* Target agent (`codex`, `claude-code`, or `openclaw`), local project/user scope, and the exact command rendered from `installation.argv`
+* Target agent (`codex`, `claude-code`, `openclaw`, `antigravity`, or `pi`), local project/user scope, and the exact command rendered from `installation.argv`
 
 Ask explicitly: *"Would you like me to install this skill using the command above?"*
 

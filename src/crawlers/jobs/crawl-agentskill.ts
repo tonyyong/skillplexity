@@ -117,9 +117,47 @@ async function fetchRawSkill(rawUrl: string): Promise<string | null> {
   }
 }
 
+const GH_SHA_RE = /^[0-9a-f]{40}$/i;
+
+async function resolveGithubCommitSha(
+  owner: string,
+  repo: string,
+  ref: string,
+  token: string | undefined,
+  shaCache: Map<string, string | null>,
+): Promise<string | null> {
+  if (GH_SHA_RE.test(ref)) return ref;
+  const key = `${owner.toLowerCase()}/${repo.toLowerCase()}@${ref}`;
+  if (shaCache.has(key)) return shaCache.get(key) ?? null;
+  if (!token) return null;
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(ref)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github.sha",
+          "User-Agent": "Skillplexity/1.0",
+        },
+      },
+    );
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 422) shaCache.set(key, null);
+      return null;
+    }
+    const sha = (await res.text()).trim();
+    const valid = GH_SHA_RE.test(sha) ? sha : null;
+    shaCache.set(key, valid);
+    return valid;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const sampleArg = process.argv.find((a) => a.startsWith("--sample="));
   const SAMPLE = sampleArg ? parseInt(sampleArg.split("=")[1], 10) : 0;
+  const token = process.env.GITHUB_TOKEN;
 
   console.log("agentskill.sh Investment-Skill Crawl (finance-accounting + keyword search)\n");
   const existing: CanonicalSkill[] = loadCorpus();
@@ -181,17 +219,28 @@ async function main() {
 
   console.log(`\n\n   ${candidates.length} unique investment candidates from agentskill.sh`);
 
+  const shaCache = new Map<string, string | null>();
   const rawSkills: RawSkill[] = [];
   for (const it of candidates) {
     const gh = resolveAgentSkillGithubUrls(it);
     if (!gh) continue;
-    const content = await fetchRawSkill(gh.rawUrl);
+    const owner = (it.githubOwner || "").trim();
+    const repoName = (it.githubRepo || "").trim();
+    const pinnedSha =
+      owner && repoName
+        ? await resolveGithubCommitSha(owner, repoName, gh.branch, token, shaCache)
+        : null;
+    const encodedPath = gh.filePath.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+    const effectiveRef = pinnedSha ?? gh.branch;
+    const effectiveRawUrl = `https://raw.githubusercontent.com/${gh.repo}/${encodeURIComponent(effectiveRef)}/${encodedPath}`;
+    const effectiveBlobUrl = `https://github.com/${gh.repo}/blob/${encodeURIComponent(effectiveRef)}/${encodedPath}`;
+    const content = await fetchRawSkill(effectiveRawUrl);
     await new Promise((r) => setTimeout(r, 80));
     if (!content || !isValidSkill(content)) continue;
     if (!isInvestmentRelevant(`${it.name || ""} ${it.description || ""} ${content.slice(0, 3000)}`)) continue;
 
     rawSkills.push({
-      url: gh.blobUrl,
+      url: effectiveBlobUrl,
       content,
       metadata: {
         source: "agentskill",

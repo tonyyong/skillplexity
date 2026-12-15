@@ -90,6 +90,23 @@ function refreshSkillhubMeta(src: ProvenanceSource, it: SHItem): boolean {
   return changed;
 }
 
+export function canonicalSkillhubPageUrl(slug: string): string {
+  return `https://skillhub.cn/skills/${encodeURIComponent(slug.trim())}`;
+}
+
+export function extractSkillhubSlugFromSource(src: Pick<ProvenanceSource, "url" | "path">): string | null {
+  const fromPath = (src.path || "").replace(/^skillhub:/i, "").trim();
+  if (fromPath) return fromPath.toLowerCase();
+  try {
+    const u = new URL(src.url);
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    const slug = parts[parts.length - 1];
+    return slug ? decodeURIComponent(slug).toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const sampleArg = process.argv.find((a) => a.startsWith("--sample="));
   const SAMPLE = sampleArg ? parseInt(sampleArg.split("=")[1], 10) : 0;
@@ -99,9 +116,14 @@ async function main() {
   const known = getExistingUrls(existing);
 
   const shByUrl = new Map<string, { skill: CanonicalSkill; src: ProvenanceSource }>();
+  const shBySlug = new Map<string, { skill: CanonicalSkill; src: ProvenanceSource }>();
   for (const skill of existing) {
     for (const src of skill.provenance?.sources ?? []) {
-      if (src.platform === "skillhub" && src.url) shByUrl.set(src.url, { skill, src });
+      if (src.platform === "skillhub" && src.url) {
+        shByUrl.set(src.url, { skill, src });
+        const slug = extractSkillhubSlugFromSource(src);
+        if (slug && !shBySlug.has(slug)) shBySlug.set(slug, { skill, src });
+      }
     }
   }
   const seen = new Set<string>();
@@ -153,17 +175,30 @@ async function main() {
   let refreshed = 0;
   for (const it of candidates) {
     const id = itemId(it);
-    const url = (typeof it.homepage === "string" && it.homepage) || `https://skillhub.cn/skills/${id}`;
-    const found = shByUrl.get(url);
+    const url = canonicalSkillhubPageUrl(id);
+    const legacyHomepage = typeof it.homepage === "string" && it.homepage ? it.homepage : null;
+    const found =
+      shByUrl.get(url) ??
+      (legacyHomepage ? shByUrl.get(legacyHomepage) : undefined) ??
+      shBySlug.get(id.toLowerCase());
     if (found) {
+      let urlChanged = false;
+      if (found.src.url !== url) {
+        const oldUrl = found.src.url;
+        found.src.url = url;
+        if (found.skill.package?.source.url === oldUrl) {
+          found.skill.package.source.url = url;
+        }
+        urlChanged = true;
+      }
       const metaChanged = refreshSkillhubMeta(found.src, it);
       if (metaChanged) recomputeAggregatedStats(found.skill);
       const verChanged = syncDeclaredVersion(found.skill, typeof it.version === "string" ? it.version : null);
-      if (metaChanged || verChanged) refreshedSkills.set(found.skill.id, found.skill);
+      if (urlChanged || metaChanged || verChanged) refreshedSkills.set(found.skill.id, found.skill);
       refreshed++;
       continue;
     }
-    if (known.has(url)) continue;
+    if (known.has(url) || (legacyHomepage && known.has(legacyHomepage))) continue;
     const name = itemName(it);
     const summary = (typeof it.description_zh === "string" && it.description_zh) || (typeof it.description === "string" && it.description) || "";
     if (!name && !summary) continue;

@@ -1,0 +1,347 @@
+#!/usr/bin/env node
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { loadEnv } from "../core/env.js";
+import { resolveV3DbPath } from "../core/db.js";
+import { mapWithConcurrency } from "../core/gemini-client.js";
+import { normalizeForChecksum, sha256Hex } from "../crawlers/package.js";
+
+const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,63})$/;
+const GH_SHA_RE = /^[0-9a-f]{40}$/i;
+
+export interface SourceRepairSummary {
+  skillhubUrlsFixed: number;
+  clawhubUrlsResolved: number;
+  githubUrlsPinned: number;
+  authorsFixed: number;
+  duplicatesRemoved: number;
+  objectsUpdated: number;
+}
+
+export function canonicalizeSkillHubUrl(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:" || u.hostname.toLowerCase() !== "api.skillhub.cn") return null;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.length !== 2) return null;
+    const slug = parts[1];
+    if (!SAFE_SLUG_RE.test(slug)) return null;
+    return `https://skillhub.cn/skills/${slug}`;
+  } catch {
+    return null;
+  }
+}
+
+export function extractLegacyClawHubSlug(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    if (host !== "clawhub.ai" && host !== "www.clawhub.ai") return null;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.length !== 2) return null;
+    const first = parts[0].toLowerCase();
+    if (first !== "skills" && first !== "unknown") return null;
+    return SAFE_SLUG_RE.test(parts[1]) ? parts[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+export function deriveCanonicalSourceAuthor(platform: string, url: string, currentAuthor: string): string {
+  const plat = platform.trim().toLowerCase();
+  if (plat === "github" || plat === "skillsmp" || plat === "skillssh" || plat === "agentskill") {
+    const m = url.match(/^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/[^/]+/i);
+    if (m?.[1]) return m[1];
+  } else if (plat === "clawhub") {
+    const m = url.match(/^https?:\/\/(?:www\.)?clawhub\.ai\/([^/]+)\/[^/]+/i);
+    const owner = m?.[1]?.trim();
+    if (owner && owner.toLowerCase() !== "skills" && owner.toLowerCase() !== "unknown") {
+      return owner;
+    }
+  } else if (plat === "modelscope") {
+    const m = url.match(/^https?:\/\/(?:www\.)?modelscope\.cn\/skills\/([^/]+)\/[^/]+/i);
+    if (m?.[1]) return m[1];
+  }
+  return currentAuthor;
+}
+
+interface SourceRow {
+  id: number;
+  object_id: string;
+  version_id: string | null;
+  platform: string;
+  url: string;
+  author: string;
+}
+
+export function repairV3Sources(
+  db: DatabaseSync,
+  opts: {
+    dryRun?: boolean;
+    clawhubHandles?: ReadonlyMap<string, { handle: string; slug: string; displayName?: string | null }>;
+    pinnedGithubUrls?: ReadonlyMap<number, string>;
+  } = {},
+): SourceRepairSummary {
+  const dryRun = opts.dryRun ?? false;
+  const rows = db
+    .prepare("SELECT id, object_id, version_id, platform, url, author FROM object_sources ORDER BY id ASC")
+    .all() as unknown as SourceRow[];
+
+  const summary: SourceRepairSummary = {
+    skillhubUrlsFixed: 0,
+    clawhubUrlsResolved: 0,
+    githubUrlsPinned: 0,
+    authorsFixed: 0,
+    duplicatesRemoved: 0,
+    objectsUpdated: 0,
+  };
+
+  const seenCanonicalKeys = new Set<string>();
+  const updates: { id: number; objectId: string; url: string; author: string }[] = [];
+  const deletes: { id: number; objectId: string }[] = [];
+  const touchedObjects = new Set<string>();
+
+  for (const row of rows) {
+    let nextUrl = row.url;
+    const plat = row.platform.trim().toLowerCase();
+    let fixedSh = false;
+    let resolvedCh = false;
+    let pinnedGh = false;
+
+    if (plat === "skillhub") {
+      const canonicalSh = canonicalizeSkillHubUrl(row.url);
+      if (canonicalSh && canonicalSh !== row.url) {
+        nextUrl = canonicalSh;
+        fixedSh = true;
+      }
+    } else if (plat === "clawhub" && opts.clawhubHandles) {
+      const legacySlug = extractLegacyClawHubSlug(row.url);
+      if (legacySlug) {
+        const resolved = opts.clawhubHandles.get(legacySlug.toLowerCase());
+        if (resolved && SAFE_HANDLE_RE.test(resolved.handle) && SAFE_SLUG_RE.test(resolved.slug)) {
+          const existingAuthor = row.author.trim().toLowerCase();
+          const disp = (resolved.displayName ?? "").trim().toLowerCase();
+          const authorSafe =
+            !existingAuthor ||
+            existingAuthor === "unknown" ||
+            existingAuthor === resolved.handle.toLowerCase() ||
+            (disp.length > 0 && existingAuthor === disp);
+          if (authorSafe) {
+            nextUrl = `https://clawhub.ai/${resolved.handle}/${resolved.slug}`;
+            resolvedCh = true;
+          }
+        }
+      }
+    } else if ((plat === "skillssh" || plat === "agentskill") && opts.pinnedGithubUrls) {
+      const pinned = opts.pinnedGithubUrls.get(row.id);
+      if (pinned && pinned !== row.url) {
+        nextUrl = pinned;
+        pinnedGh = true;
+      }
+    }
+
+    const nextAuthor = deriveCanonicalSourceAuthor(plat, nextUrl, row.author);
+    const authorChanged = nextAuthor !== row.author;
+
+    const normUrl = nextUrl.trim().replace(/\/+$/, "").toLowerCase();
+    const dedupKey = `${row.object_id}|${row.version_id ?? ""}|${plat}|${normUrl}`;
+    if (seenCanonicalKeys.has(dedupKey)) {
+      summary.duplicatesRemoved += 1;
+      deletes.push({ id: row.id, objectId: row.object_id });
+      touchedObjects.add(row.object_id);
+      continue;
+    }
+    seenCanonicalKeys.add(dedupKey);
+
+    if (fixedSh) summary.skillhubUrlsFixed += 1;
+    if (resolvedCh) summary.clawhubUrlsResolved += 1;
+    if (pinnedGh) summary.githubUrlsPinned += 1;
+    if (authorChanged) summary.authorsFixed += 1;
+
+    if (nextUrl !== row.url || authorChanged) {
+      updates.push({ id: row.id, objectId: row.object_id, url: nextUrl, author: nextAuthor });
+      touchedObjects.add(row.object_id);
+    }
+  }
+
+  summary.objectsUpdated = touchedObjects.size;
+  if (dryRun || (updates.length === 0 && deletes.length === 0)) {
+    return summary;
+  }
+
+  const updStmt = db.prepare("UPDATE object_sources SET url = ?, author = ? WHERE id = ?");
+  const delStmt = db.prepare("DELETE FROM object_sources WHERE id = ?");
+  const cntStmt = db.prepare(
+    "SELECT COUNT(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?",
+  );
+  const updObjCnt = db.prepare("UPDATE objects SET source_count = ? WHERE object_id = ?");
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const d of deletes) {
+      delStmt.run(d.id);
+    }
+    for (const u of updates) {
+      updStmt.run(u.url, u.author, u.id);
+    }
+    for (const objId of touchedObjects) {
+      const row = cntStmt.get(objId) as { c: number } | undefined;
+      updObjCnt.run(row?.c ?? 0, objId);
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+    }
+    throw e;
+  }
+
+  return summary;
+}
+
+function decodeOnce(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+async function resolveLegacyClawHubHandles(
+  db: DatabaseSync,
+): Promise<Map<string, { handle: string; slug: string; displayName: string | null }>> {
+  const rows = db
+    .prepare("SELECT DISTINCT url FROM object_sources WHERE platform = 'clawhub'")
+    .all() as { url: string }[];
+  const slugs = new Set<string>();
+  for (const r of rows) {
+    const slug = extractLegacyClawHubSlug(r.url);
+    if (slug) slugs.add(slug);
+  }
+  const out = new Map<string, { handle: string; slug: string; displayName: string | null }>();
+  if (slugs.size === 0) return out;
+
+  await mapWithConcurrency([...slugs], 4, async (slug) => {
+    try {
+      const res = await fetch(`https://clawhub.ai/api/skill?slug=${encodeURIComponent(slug)}`, {
+        headers: { Accept: "application/json", "User-Agent": "Skillplexity/1.0" },
+      });
+      if (!res.ok) return;
+      const d = (await res.json()) as {
+        skill?: { slug?: string };
+        owner?: { handle?: string; displayName?: string };
+      };
+      const handle = d.owner?.handle?.trim();
+      const displayName = d.owner?.displayName?.trim() || null;
+      const canonicalSlug = d.skill?.slug?.trim() || slug;
+      if (handle && SAFE_HANDLE_RE.test(handle) && SAFE_SLUG_RE.test(canonicalSlug)) {
+        out.set(slug.toLowerCase(), { handle, slug: canonicalSlug, displayName });
+      }
+    } catch {
+    }
+  });
+  return out;
+}
+
+async function resolveVerifiedGithubPins(db: DatabaseSync, token: string): Promise<Map<number, string>> {
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.url, v.skill_md_sha256
+       FROM object_sources s
+       JOIN object_versions v ON v.version_id = s.version_id
+       WHERE s.platform IN ('skillssh', 'agentskill')
+         AND v.skill_md_sha256 IS NOT NULL`,
+    )
+    .all() as { id: number; url: string; skill_md_sha256: string }[];
+
+  const shaCache = new Map<string, string | null>();
+  const out = new Map<number, string>();
+
+  const getSha = async (owner: string, repo: string, ref: string): Promise<string | null> => {
+    const decodedRef = decodeOnce(ref);
+    const key = `${owner.toLowerCase()}/${repo.toLowerCase()}@${decodedRef}`;
+    if (shaCache.has(key)) return shaCache.get(key) ?? null;
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(decodedRef)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/vnd.github.sha",
+            "User-Agent": "Skillplexity/1.0",
+          },
+        },
+      );
+      if (!res.ok) {
+        if (res.status === 404 || res.status === 422) shaCache.set(key, null);
+        return null;
+      }
+      const sha = (await res.text()).trim();
+      const valid = GH_SHA_RE.test(sha) ? sha : null;
+      shaCache.set(key, valid);
+      return valid;
+    } catch {
+      return null;
+    }
+  };
+
+  await mapWithConcurrency(rows, 4, async (r) => {
+    const m = r.url.match(/^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/i);
+    if (!m) return;
+    const [, owner, repo, ref, filePath] = m;
+    if (GH_SHA_RE.test(ref)) return;
+    const sha = await getSha(owner, repo, ref);
+    if (!sha) return;
+    try {
+      const rawRes = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${sha}/${filePath}`, {
+        headers: { "User-Agent": "Skillplexity/1.0" },
+      });
+      if (!rawRes.ok) return;
+      const text = await rawRes.text();
+      if (sha256Hex(normalizeForChecksum(text)) === r.skill_md_sha256) {
+        out.set(r.id, `https://github.com/${owner}/${repo}/blob/${sha}/${filePath}`);
+      }
+    } catch {
+    }
+  });
+
+  return out;
+}
+
+async function main() {
+  loadEnv();
+  const dbArg = process.argv.find((a) => a.startsWith("--db="));
+  const dbPath = dbArg ? path.resolve(dbArg.split("=")[1]) : resolveV3DbPath();
+  const dryRun = process.argv.includes("--dry-run");
+  const resolveClaw = process.argv.includes("--resolve-clawhub");
+  const pinGithub = process.argv.includes("--pin-github");
+
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA busy_timeout = 15000");
+  try {
+    const clawhubHandles = resolveClaw ? await resolveLegacyClawHubHandles(db) : undefined;
+    let pinnedGithubUrls: Map<number, string> | undefined;
+    if (pinGithub) {
+      const token = process.env.GITHUB_TOKEN;
+      if (!token) {
+        console.error("GITHUB_TOKEN is required for --pin-github");
+        process.exit(1);
+      }
+      pinnedGithubUrls = await resolveVerifiedGithubPins(db, token);
+    }
+    const summary = repairV3Sources(db, { dryRun, clawhubHandles, pinnedGithubUrls });
+    console.log(JSON.stringify({ dbPath, dryRun, ...summary }, null, 2));
+  } finally {
+    db.close();
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e: unknown) => {
+    console.error("Fatal:", e);
+    process.exit(1);
+  });
+}

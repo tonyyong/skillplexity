@@ -205,7 +205,10 @@ async function main() {
 
   console.log(`\n\n   ${candidates.length} unique investment candidates from ModelScope`);
   const rawSkills: RawSkill[] = [];
-  const packedEntriesByUrl = new Map<string, Record<string, Uint8Array>>();
+  const packedEntriesByUrl = new Map<
+    string,
+    { entries: Record<string, Uint8Array>; omittedFileCount: number; incompleteReason: string | null }
+  >();
   const skillConcurrency = SAMPLE ? Math.min(3, SAMPLE) : 3;
 
   await mapWithConcurrency(candidates, skillConcurrency, async (it) => {
@@ -221,9 +224,10 @@ async function main() {
 
     const entries: Record<string, Uint8Array> = { "SKILL.md": mdBytes };
     let totalBytes = mdBytes.byteLength;
-    const paths = (await fetchModelscopeFileList(owner, name))
-      .filter((p) => p.toLowerCase() !== "skill.md")
-      .slice(0, MAX_PACK_FILES - 1);
+    const allPaths = (await fetchModelscopeFileList(owner, name)).filter((p) => p.toLowerCase() !== "skill.md");
+    let omittedFileCount = Math.max(0, allPaths.length - (MAX_PACK_FILES - 1));
+    let incompleteReason: string | null = omittedFileCount > 0 ? "subdir-cap" : null;
+    const paths = allPaths.slice(0, MAX_PACK_FILES - 1);
     const BATCH = 3;
     for (let idx = 0; idx < paths.length; idx += BATCH) {
       const slice = paths.slice(idx, idx + BATCH);
@@ -231,15 +235,23 @@ async function main() {
         slice.map(async (relPath) => ({ relPath, bytes: await fetchModelscopeFileBytes(owner, name, relPath) })),
       );
       for (const { relPath, bytes } of fetched) {
-        if (!bytes) continue;
-        if (totalBytes + bytes.byteLength > MAX_PACK_BYTES) continue;
+        if (!bytes) {
+          omittedFileCount++;
+          incompleteReason ??= "partial-fetch";
+          continue;
+        }
+        if (totalBytes + bytes.byteLength > MAX_PACK_BYTES) {
+          omittedFileCount++;
+          incompleteReason = "subdir-cap";
+          continue;
+        }
         entries[relPath] = bytes;
         totalBytes += bytes.byteLength;
       }
     }
 
     if (SAMPLE && rawSkills.length >= SAMPLE) return;
-    packedEntriesByUrl.set(url, entries);
+    packedEntriesByUrl.set(url, { entries, omittedFileCount, incompleteReason });
     rawSkills.push({
       url,
       content,
@@ -340,16 +352,17 @@ async function main() {
         src.upstreamOwner = gh.repo.split("/")[0] || null;
       }
 
-      const entries = packedEntriesByUrl.get(src.url);
-      if (entries && Object.keys(entries).length > 0) {
-        const zipBytes = zipSync(entries);
-        const hashed = hashEntries(entries, "", "SKILL.md");
+      const packed = packedEntriesByUrl.get(src.url);
+      if (packed && Object.keys(packed.entries).length > 0) {
+        const zipBytes = zipSync(packed.entries);
+        const hashed = hashEntries(packed.entries, "", "SKILL.md");
         const { zipPath, zipSize } = persistZip(s.id, zipBytes);
         src.skillMdSha256 = hashed.skillMdSha256;
         src.packageSha = hashed.packageHash;
         src.fuzzyHash = hashed.fuzzyHash;
         src.tokenCount = hashed.tokenCount;
         src.files = hashed.files;
+        src.packageIncompleteReason = packed.incompleteReason;
         s.package = {
           rootDir: "",
           source: {
@@ -365,6 +378,10 @@ async function main() {
           zipPath,
           files: hashed.files,
           packagedAt: new Date().toISOString() as unknown as Date,
+          fetchMethod: "modelscope-files",
+          completeness: packed.omittedFileCount === 0 && !packed.incompleteReason ? "complete" : "partial",
+          incompleteReason: packed.incompleteReason,
+          omittedFileCount: packed.omittedFileCount,
         };
       }
       const pubIso = (md.publishedIso as string) ?? null;

@@ -1,7 +1,10 @@
+import { zipSync } from "fflate";
 import {
   fetchZipBuffer,
   safeUnzip,
   hashEntries,
+  isKept,
+  MAX_FILE_BYTES,
   normalizeForChecksum,
   sha256Hex,
 } from "./package.js";
@@ -10,6 +13,8 @@ import { fingerprintText } from "../identity/fingerprint/structural.js";
 import { deriveSkillHubSlug, deriveClawHubSlug } from "./enrich.js";
 import type {
   CanonicalSkill,
+  PackageCompleteness,
+  PackageFetchMethod,
   ProvenanceSource,
   Platform,
 } from "../identity/types.js";
@@ -76,11 +81,15 @@ export function resolveDownloadUrl(
 export interface DownloadedArtifact {
   buf: Uint8Array;
   pkg: HashedPackage;
+  fetchMethod?: PackageFetchMethod;
+  completeness?: PackageCompleteness;
+  incompleteReason?: string | null;
+  omittedFileCount?: number;
 }
 
 export type DownloadOutcome =
   | ({ kind: "ok"; cached?: boolean } & DownloadedArtifact)
-  | { kind: "failed"; status: number; permanent: boolean; cached?: boolean };
+  | { kind: "failed"; status: number; permanent: boolean; oversize?: boolean; cached?: boolean };
 
 export type Downloader = (
   url: string,
@@ -89,11 +98,247 @@ export type Downloader = (
   entryFile?: string | null,
 ) => Promise<DownloadOutcome>;
 
+export type GithubSubdirFetcher = (
+  owner: string,
+  repo: string,
+  sha: string,
+  rootDir: string,
+  entryFile: string | null,
+  headers: Record<string, string>,
+) => Promise<DownloadOutcome>;
+
 type ZipFetcher = (url: string, headers: Record<string, string>) => Promise<ZipFetchResult>;
 
 type CachedArchive =
   | { kind: "ok"; buf: Uint8Array; entries: Record<string, Uint8Array>; approxBytes: number }
-  | { kind: "failed"; status: number; permanent: boolean };
+  | { kind: "failed"; status: number; permanent: boolean; oversize?: boolean };
+
+const MAX_SUBDIR_FILES = 60;
+const MAX_SUBDIR_BYTES = 10 * 1024 * 1024;
+const MAX_SUBDIR_DEPTH = 4;
+const SUBDIR_FETCH_TIMEOUT_MS = 20_000;
+
+interface GhContentItem {
+  type?: string;
+  name?: string;
+  path?: string;
+  size?: number;
+  download_url?: string | null;
+}
+
+function encodeGithubPath(p: string): string {
+  return p
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function isTrustedGithubHost(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return (
+      u.protocol === "https:" &&
+      (u.hostname === "raw.githubusercontent.com" || u.hostname === "api.github.com" || u.hostname === "github.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isEntrySkillFile(relPath: string, entryFile: string | null): boolean {
+  const base = (relPath.split("/").pop() ?? relPath).toLowerCase();
+  if (entryFile && base === entryFile.toLowerCase()) return true;
+  return base === "skill.md";
+}
+
+function decodeOnce(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+export async function fetchGithubSubdirPackage(
+  owner: string,
+  repo: string,
+  sha: string,
+  rootDir: string,
+  entryFile: string | null,
+  headers: Record<string, string>,
+  opts: { maxFiles?: number; maxBytes?: number; maxDepth?: number } = {},
+): Promise<DownloadOutcome> {
+  const maxFiles = opts.maxFiles ?? MAX_SUBDIR_FILES;
+  const maxBytes = opts.maxBytes ?? MAX_SUBDIR_BYTES;
+  const maxDepth = opts.maxDepth ?? MAX_SUBDIR_DEPTH;
+  const normalizedRoot = rootDir.replace(/^\/+|\/+$/g, "");
+  if (!normalizedRoot) return { kind: "failed", status: 413, permanent: true, oversize: true };
+
+  const decodedSha = decodeOnce(sha);
+  const refQuery = decodedSha && decodedSha !== "HEAD" ? `?ref=${encodeURIComponent(decodedSha)}` : "";
+  const apiHeaders: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "Skillplexity/1.0",
+    ...headers,
+  };
+  const filesToFetch: { relPath: string; downloadUrl: string; size: number; isEntry: boolean }[] = [];
+  let omittedFileCount = 0;
+  let incompleteReason: string | null = null;
+  let rootFailure: { status: number; permanent: boolean } | null = null;
+
+  const listDir = async (dirPath: string, depth: number): Promise<void> => {
+    const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeGithubPath(dirPath)}${refQuery}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), SUBDIR_FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { headers: apiHeaders, signal: ctrl.signal });
+      if (!res.ok) {
+        if (depth === 0) {
+          rootFailure = { status: res.status, permanent: res.status === 404 || res.status === 410 };
+        } else {
+          omittedFileCount++;
+          incompleteReason ??= "partial-fetch";
+        }
+        return;
+      }
+      const data = (await res.json()) as unknown;
+      if (!Array.isArray(data)) return;
+      const items = data as GhContentItem[];
+      const subdirs: string[] = [];
+
+      for (const raw of items) {
+        const itemPath = (raw.path ?? "").replace(/^\/+/, "");
+        if (!itemPath) continue;
+        const relPath = itemPath.startsWith(`${normalizedRoot}/`)
+          ? itemPath.slice(normalizedRoot.length + 1)
+          : (raw.name ?? "");
+        if (!relPath) continue;
+        if (raw.type === "dir") {
+          if (depth + 1 > maxDepth) {
+            omittedFileCount++;
+            incompleteReason = "subdir-cap";
+          } else {
+            subdirs.push(itemPath);
+          }
+          continue;
+        }
+        if (raw.type !== "file") continue;
+        const size = typeof raw.size === "number" ? raw.size : 0;
+        if (!isKept(relPath, undefined)) continue;
+        if (size > MAX_FILE_BYTES) {
+          omittedFileCount++;
+          incompleteReason = "subdir-cap";
+          continue;
+        }
+        const isEntry = isEntrySkillFile(relPath, entryFile);
+        if (!isEntry && filesToFetch.length >= maxFiles) {
+          omittedFileCount++;
+          incompleteReason = "subdir-cap";
+          continue;
+        }
+        const downloadUrl =
+          raw.download_url ||
+          `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(decodedSha || "HEAD")}/${encodeGithubPath(itemPath)}`;
+        filesToFetch.push({ relPath, downloadUrl, size, isEntry });
+      }
+
+      for (const sub of subdirs) {
+        await listDir(sub, depth + 1);
+      }
+    } catch {
+      if (depth === 0) {
+        rootFailure = { status: 0, permanent: false };
+      } else {
+        omittedFileCount++;
+        incompleteReason ??= "partial-fetch";
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  await listDir(normalizedRoot, 0);
+  if (rootFailure) {
+    const fail: { status: number; permanent: boolean } = rootFailure;
+    return { kind: "failed", status: fail.status, permanent: fail.permanent };
+  }
+  if (filesToFetch.length === 0) {
+    return { kind: "failed", status: 404, permanent: true };
+  }
+
+  filesToFetch.sort((a, b) => {
+    if (a.isEntry !== b.isEntry) return a.isEntry ? -1 : 1;
+    return a.relPath.localeCompare(b.relPath);
+  });
+  if (filesToFetch.length > maxFiles) {
+    omittedFileCount += filesToFetch.length - maxFiles;
+    incompleteReason = "subdir-cap";
+    filesToFetch.length = maxFiles;
+  }
+
+  const entries: Record<string, Uint8Array> = {};
+  let totalBytes = 0;
+  let entryTransientFail = false;
+  const BATCH = 4;
+  for (let i = 0; i < filesToFetch.length; i += BATCH) {
+    const slice = filesToFetch.slice(i, i + BATCH);
+    const results = await Promise.all(
+      slice.map(async (f) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), SUBDIR_FETCH_TIMEOUT_MS);
+        try {
+          const reqHeaders: Record<string, string> = { "User-Agent": "Skillplexity/1.0" };
+          if (headers.Authorization && isTrustedGithubHost(f.downloadUrl)) {
+            reqHeaders.Authorization = headers.Authorization;
+          }
+          const res = await fetch(f.downloadUrl, { headers: reqHeaders, signal: ctrl.signal });
+          if (!res.ok) {
+            return { relPath: f.relPath, bytes: null, isEntry: f.isEntry, transient: res.status !== 404 && res.status !== 410 };
+          }
+          const buf = new Uint8Array(await res.arrayBuffer());
+          return { relPath: f.relPath, bytes: buf, isEntry: f.isEntry, transient: false };
+        } catch {
+          return { relPath: f.relPath, bytes: null, isEntry: f.isEntry, transient: true };
+        } finally {
+          clearTimeout(timer);
+        }
+      }),
+    );
+    for (const r of results) {
+      if (!r.bytes) {
+        if (r.isEntry && r.transient) entryTransientFail = true;
+        omittedFileCount++;
+        incompleteReason ??= "partial-fetch";
+        continue;
+      }
+      if (r.bytes.byteLength > MAX_FILE_BYTES || totalBytes + r.bytes.byteLength > maxBytes) {
+        omittedFileCount++;
+        incompleteReason = "subdir-cap";
+        continue;
+      }
+      entries[r.relPath] = r.bytes;
+      totalBytes += r.bytes.byteLength;
+    }
+  }
+
+  const pkg = hashEntries(entries, "", entryFile);
+  if (!pkg.skillMdSha256) {
+    if (entryTransientFail) return { kind: "failed", status: 503, permanent: false };
+    return { kind: "failed", status: 404, permanent: true };
+  }
+  const buf = zipSync(entries, { level: 6 });
+  const completeness: PackageCompleteness = omittedFileCount === 0 && !incompleteReason ? "complete" : "partial";
+  return {
+    kind: "ok",
+    buf,
+    pkg,
+    fetchMethod: "github-subdir",
+    completeness,
+    incompleteReason,
+    omittedFileCount,
+  };
+}
 
 function isSharedArchiveUrl(url: string): boolean {
   return url.startsWith("https://codeload.github.com/");
@@ -126,7 +371,7 @@ export function createCachedDownloader(
 
   const fetchAndUnzip = async (url: string, headers: Record<string, string>): Promise<CachedArchive> => {
     const res = await fetcher(url, headers);
-    if (!res.ok) return { kind: "failed", status: res.status, permanent: res.permanent };
+    if (!res.ok) return { kind: "failed", status: res.status, permanent: res.permanent, oversize: res.oversize };
     const entries = safeUnzip(res.buf);
     if (!entries) return { kind: "failed", status: -1, permanent: true };
     return { kind: "ok", buf: res.buf, entries, approxBytes: estimateArchiveBytes(res.buf, entries) };
@@ -172,12 +417,16 @@ export function createCachedDownloader(
   return async (url, headers, rootDir, entryFile) => {
     const { archive, cached } = await getArchive(url, headers);
     if (archive.kind === "failed") {
-      return { kind: "failed", status: archive.status, permanent: archive.permanent, cached };
+      return { kind: "failed", status: archive.status, permanent: archive.permanent, oversize: archive.oversize, cached };
     }
     return {
       kind: "ok",
       buf: archive.buf,
       pkg: hashEntries(archive.entries, rootDir, entryFile),
+      fetchMethod: "zip",
+      completeness: "complete",
+      incompleteReason: null,
+      omittedFileCount: 0,
       cached,
     };
   };
@@ -197,6 +446,7 @@ export interface BackfillOptions {
 
   onCheckpoint?: (processed: number, dirty: CanonicalSkill[]) => void;
   downloader?: Downloader;
+  subdirFetcher?: GithubSubdirFetcher;
 
   purgeGone?: boolean;
 }
@@ -234,6 +484,7 @@ function linkCanonicalPackage(
 ): void {
   applySourceMetadata(src, art.pkg, downloadUrl);
   src.packageAttempts = 0;
+  src.packageIncompleteReason = art.incompleteReason ?? null;
   const { zipPath, zipSize } = persistZip(skill.id, art.buf);
   skill.package = {
     rootDir: dl.rootDir,
@@ -244,6 +495,10 @@ function linkCanonicalPackage(
     zipPath,
     files: art.pkg.files,
     packagedAt: new Date().toISOString() as unknown as Date,
+    fetchMethod: art.fetchMethod ?? "zip",
+    completeness: art.completeness ?? "complete",
+    incompleteReason: art.incompleteReason ?? null,
+    omittedFileCount: art.omittedFileCount ?? 0,
   };
 }
 
@@ -317,6 +572,7 @@ export async function backfillPackages(
     checkpointEvery = 25,
     onCheckpoint,
     downloader = createCachedDownloader(),
+    subdirFetcher = fetchGithubSubdirPackage,
     purgeGone = false,
   } = opts;
 
@@ -419,7 +675,32 @@ export async function backfillPackages(
           break;
         }
         if (out.kind === "failed") {
-          if (out.permanent) {
+          if (out.oversize && dl.owner && dl.repo && dl.sha) {
+            if (dl.rootDir) {
+              const subOut = await subdirFetcher(dl.owner, dl.repo, dl.sha, dl.rootDir, dl.entryFile, dl.headers);
+              await sleep(delayMs);
+              if (subOut.kind === "ok" && subOut.pkg.skillMdSha256) {
+                linkCanonicalPackage(skill, src, subOut, dl.url, {
+                  rootDir: "",
+                  owner: dl.owner,
+                  repo: dl.repo,
+                  sha: dl.sha,
+                });
+                persisted = true;
+                break;
+              }
+              if (subOut.kind === "failed" && !subOut.permanent) {
+                transientFail = true;
+                src.packageAttempts = Math.max(0, (src.packageAttempts ?? 1) - 1);
+              } else {
+                src.packageIncompleteReason = "github-subdir-unavailable";
+                wentGone = true;
+              }
+            } else {
+              src.packageIncompleteReason = "repo-root-oversize";
+              wentGone = true;
+            }
+          } else if (out.permanent) {
             let recovered = false;
             for (const fbUrl of skillhubCosFallbacks(src, skill)) {
               const out2 = await downloader(fbUrl, {}, "", null);

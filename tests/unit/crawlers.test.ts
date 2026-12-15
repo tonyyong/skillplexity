@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
-import { backfillPackages, createCachedDownloader, resolveDownloadUrl } from "../../src/crawlers/backfill.js";
+import { buildSkillDecisionInput } from "../../src/core/decision-questions.js";
+import {
+  backfillPackages,
+  createCachedDownloader,
+  fetchGithubSubdirPackage,
+  resolveDownloadUrl,
+} from "../../src/crawlers/backfill.js";
 import { fetchZipBuffer } from "../../src/crawlers/package.js";
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
@@ -371,7 +377,7 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
 
     try {
       const res = await fetchZipBuffer("https://codeload.github.com/acme/huge/zip/main", {}, 100);
-      expect(res).toEqual({ ok: false, status: 200, permanent: true });
+      expect(res).toEqual({ ok: false, status: 200, permanent: true, oversize: true });
       expect(chunksPulled).toBeLessThanOrEqual(3);
     } finally {
       globalThis.fetch = origFetch;
@@ -419,5 +425,95 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     await dl(shUrl, {}, "skills/a", "SKILL.md");
     await dl(shUrl, {}, "skills/a", "SKILL.md");
     expect(fetchCalls).toBe(2);
+  });
+
+  it("falls back to GitHub single-directory fetch on >20MB monorepos and flags partial completeness honestly", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes("/contents/skills/dcf")) {
+        if (url.includes("/contents/skills/dcf/scripts")) {
+          return new Response(JSON.stringify([
+            { type: "file", name: "calc.py", path: "skills/dcf/scripts/calc.py", size: 40, download_url: "https://raw.example/calc.py" },
+            { type: "file", name: "extra.py", path: "skills/dcf/scripts/extra.py", size: 40, download_url: "https://raw.example/extra.py" },
+          ]), { status: 200 });
+        }
+        return new Response(JSON.stringify([
+          { type: "dir", name: "scripts", path: "skills/dcf/scripts" },
+          { type: "file", name: "SKILL.md", path: "skills/dcf/SKILL.md", size: 60, download_url: "https://raw.example/SKILL.md" },
+        ]), { status: 200 });
+      }
+      if (url === "https://raw.example/SKILL.md") return new Response("# DCF Skill\nRun `scripts/calc.py`", { status: 200 });
+      if (url === "https://raw.example/calc.py") return new Response("print('dcf')", { status: 200 });
+      if (url === "https://raw.example/extra.py") return new Response("print('extra')", { status: 200 });
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const complete = await fetchGithubSubdirPackage("acme", "mono", "main", "skills/dcf", "SKILL.md", {});
+      expect(complete.kind).toBe("ok");
+      if (complete.kind === "ok") {
+        expect(complete.fetchMethod).toBe("github-subdir");
+        expect(complete.completeness).toBe("complete");
+        expect(complete.omittedFileCount).toBe(0);
+        expect(complete.incompleteReason).toBeNull();
+        expect(complete.pkg.files.map((f) => f.path).sort()).toEqual(["SKILL.md", "scripts/calc.py", "scripts/extra.py"]);
+      }
+
+      const partial = await fetchGithubSubdirPackage("acme", "mono", "main", "skills/dcf", "SKILL.md", {}, { maxFiles: 2 });
+      expect(partial.kind).toBe("ok");
+      if (partial.kind === "ok") {
+        expect(partial.fetchMethod).toBe("github-subdir");
+        expect(partial.completeness).toBe("partial");
+        expect(partial.incompleteReason).toBe("subdir-cap");
+        expect(partial.omittedFileCount).toBe(1);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const partialPrompt = buildSkillDecisionInput({
+      objectId: "obj:test",
+      name: "DCF Skill",
+      summary: "DCF valuation",
+      tags: ["dcf"],
+      files: ["SKILL.md"],
+      envVars: [],
+      skillMd: "# DCF Skill\nRun `scripts/calc.py` to compute valuation.",
+      packageCompleteness: "partial",
+      packageIncompleteReason: "subdir-cap",
+      omittedFileCount: 3,
+    });
+    expect(partialPrompt).toContain("Package Completeness: partial (subdir-cap)");
+    expect(partialPrompt).toContain("3 file(s) omitted");
+    expect(partialPrompt).toContain("Missing Referenced Scripts/Data Not In Package: (not checked -- incomplete package listing)");
+
+    const partialWinPrompt = buildSkillDecisionInput({
+      objectId: "obj:test",
+      name: "Broken Local Skill",
+      summary: "Local script",
+      tags: [],
+      files: ["SKILL.md"],
+      envVars: [],
+      skillMd: "# Broken\nRun `D:/work/secret.py` and `scripts/ok.py`",
+      packageCompleteness: "partial",
+      packageIncompleteReason: "subdir-cap",
+      omittedFileCount: 2,
+    });
+    expect(partialWinPrompt).toContain("D:/work/secret.py (relative paths not checked -- incomplete package listing)");
+    expect(partialWinPrompt).not.toContain("scripts/ok.py (relative paths");
+
+    const completePrompt = buildSkillDecisionInput({
+      objectId: "obj:test",
+      name: "DCF Skill",
+      summary: "DCF valuation",
+      tags: ["dcf"],
+      files: ["SKILL.md"],
+      envVars: [],
+      skillMd: "# DCF Skill\nRun `scripts/calc.py` to compute valuation.",
+      packageCompleteness: "complete",
+    });
+    expect(completePrompt).not.toContain("Package Completeness:");
+    expect(completePrompt).toContain("Missing Referenced Scripts/Data Not In Package: scripts/calc.py");
   });
 });

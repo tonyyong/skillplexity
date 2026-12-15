@@ -626,6 +626,9 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       files: c.primaryVer.ext.files.map((f) => f.path),
       envVars: c.primaryVer.ext.envVars,
       skillMd: c.primaryVer.ext.skillMd,
+      packageCompleteness: c.primaryVer.ext.packageCompleteness,
+      packageIncompleteReason: c.primaryVer.ext.packageIncompleteReason,
+      omittedFileCount: c.primaryVer.ext.omittedFileCount,
     });
     const res = await client.decide(input, SKILL_DECISION_QUESTIONS);
     const derived = deriveV3Classification(res.answers, DEFAULT_V3_THRESHOLDS);
@@ -867,7 +870,11 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
         derived.authTier,
         derived.costStatus,
         derived.accessPricing,
-        c.primaryVer.ext.skillMdSource === "zip" ? "code-inspected" : "doc-claimed",
+        c.primaryVer.ext.skillMdSource === "zip"
+          ? c.primaryVer.ext.packageCompleteness === "partial"
+            ? "partial-package"
+            : "code-inspected"
+          : "doc-claimed",
         derived.language,
         Number(derived.qualityScore.toFixed(3)),
         c.obj.downloads,
@@ -924,6 +931,10 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           cleanPackageSha256: v.cleanPackageSha256,
           fuzzyHash: vSrc?.fuzzyHash ?? null,
           tokenCount: vSrc?.tokenCount ?? v.skill.quality.tokenCount,
+          packageFetchMethod: v.ext.packageFetchMethod,
+          packageCompleteness: v.ext.packageCompleteness,
+          packageIncompleteReason: v.ext.packageIncompleteReason,
+          omittedFileCount: v.ext.omittedFileCount,
         }),
         zipKey,
         v.packageSha256,

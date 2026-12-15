@@ -52,7 +52,7 @@ export const ZIP_DOWNLOAD_TIMEOUT_MS = 45_000;
 
 export type ZipFetchResult =
   | { ok: true; buf: Uint8Array }
-  | { ok: false; status: number; permanent: boolean };
+  | { ok: false; status: number; permanent: boolean; oversize?: boolean };
 
 export function extOf(p: string): string {
   const base = p.split("/").pop() || p;
@@ -237,11 +237,11 @@ export async function fetchZipBuffer(
     const cl = parseInt(res.headers.get("content-length") ?? "", 10);
     if (Number.isFinite(cl) && cl > maxBytes) {
       res.body?.cancel().catch(() => {});
-      return { ok: false, status: res.status, permanent: true };
+      return { ok: false, status: res.status, permanent: true, oversize: true };
     }
     if (!res.body) {
       const ab = await res.arrayBuffer();
-      if (ab.byteLength > maxBytes) return { ok: false, status: res.status, permanent: true };
+      if (ab.byteLength > maxBytes) return { ok: false, status: res.status, permanent: true, oversize: true };
       return { ok: true, buf: new Uint8Array(ab) };
     }
     const reader = res.body.getReader();
@@ -256,7 +256,7 @@ export async function fetchZipBuffer(
         if (total > maxBytes) {
           ctrl.abort();
           await reader.cancel().catch(() => {});
-          return { ok: false, status: res.status, permanent: true };
+          return { ok: false, status: res.status, permanent: true, oversize: true };
         }
         chunks.push(value);
       }

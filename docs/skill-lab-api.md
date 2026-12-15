@@ -54,7 +54,7 @@ curl -G https://skillplexity.com/api/objects/search \
 
 (Also aliased at `GET /objects/:objectId/install` with identical behavior.)
 
-Require a canonical `objectId` present in `objects` (never fall back to `skill_id` or `legacy_id_map`). An omitted `versionId` selects `objects.primary_version_id`. An explicit `versionId` must belong to this object in `object_versions`. Accept one optional `agent` from `codex`, `claude-code`, or `openclaw`. With no `agent`, return a safe validated page (`link_only`, reason `agent_required`) and ask the client to choose a target before requesting a command. Reject empty, repeated, or unknown query parameters with HTTP `400`. Accept no user-supplied URL, executable, directory, or shell text.
+Require a canonical `objectId` present in `objects` (never fall back to `skill_id` or `legacy_id_map`). An omitted `versionId` selects `objects.primary_version_id`. An explicit `versionId` must belong to this object in `object_versions`. Accept one optional `agent` from `codex`, `claude-code`, `openclaw`, `antigravity`, or `pi`. With no `agent`, return a safe validated page (`link_only`, reason `agent_required`) and ask the client to choose a target before requesting a command. Reject empty, repeated, or unknown query parameters with HTTP `400`. Accept no user-supplied URL, executable, directory, or shell text.
 
 Example with synthetic data and a successful provider check:
 
@@ -107,14 +107,15 @@ To ensure multi-version updates on version-invariant platforms (ClawHub, SkillHu
 
 | Provider | Evidence required | Handoff |
 | --- | --- | --- |
-| GitHub | Resolve owner, repository, 40-hex full commit SHA, exact skill directory, and unique declared skill name. Reject mutable-only branch/HEAD references unless the indexed revision can be established. Confirm commit and path via fixed-origin GitHub API metadata checks. | For `codex` and `claude-code`, return `["npx", "skills", "add", "https://github.com/OWNER/REPO/tree/COMMIT/PATH", "-a", AGENT]` (or repo root `.../tree/COMMIT` when skill sits at root and is the sole skill) only when verified as a single exact target; otherwise downgrade to `link_only` with the pinned page URL. |
-| ClawHub | Resolve canonical owner and slug from a validated `https://clawhub.ai/OWNER/SLUG` source URL, verify a provider version matching the indexed version label via `https://clawhub.ai/api/skill?slug=...`, and verify the owner handle matches indexed publisher/URL owner (rejecting reused slugs or mismatched owners). | For `openclaw`, return `["openclaw", "skills", "install", "@OWNER/SLUG", "--version", VERSION]`. Other agents (`codex`, `claude-code`) receive `link_only` unless a separately verified GitHub source exists for this exact version. |
+| GitHub (and pinned GitHub-backed `skillsmp`, `skillssh`, `agentskill`) | Resolve owner, repository, 40-hex full commit SHA, exact skill directory, and unique declared skill name. Reject mutable-only branch/HEAD references unless the indexed revision can be established. Confirm commit and path via fixed-origin GitHub API metadata checks. | For `codex`, `claude-code`, `antigravity`, and `pi`, return `["npx", "skills", "add", "https://github.com/OWNER/REPO/tree/COMMIT/PATH", "-a", AGENT]` (or repo root `.../tree/COMMIT` when skill sits at root and is the sole skill) only when verified as a single exact target; otherwise downgrade to `link_only` with the pinned page URL. |
+| ClawHub | Resolve canonical owner and slug from a validated `https://clawhub.ai/OWNER/SLUG` or legacy `https://clawhub.ai/skills/SLUG` source URL, verify a provider version matching the indexed version label via `https://clawhub.ai/api/skill?slug=...`, and verify the owner handle (and display name when indexed) matches without conflict (rejecting reused slugs or mismatched owners). | For `openclaw`, return `["openclaw", "skills", "install", "@OWNER/SLUG", "--version", VERSION]`. Other agents (`codex`, `claude-code`, `antigravity`, `pi`) receive `link_only` unless a separately verified GitHub source exists for this exact version. |
+| SkillHub | Validate public `https://skillhub.cn/...` or normalize legacy `https://api.skillhub.cn/OWNER/SLUG` to `https://skillhub.cn/skills/SLUG`. | `link_only` with the canonical `https://skillhub.cn/skills/SLUG` page URL (`argv: null`). |
 | SkillsMP | Recover a version-bound immutable GitHub commit URL and directory when present. | Apply GitHub checks if pinned to an immutable commit; otherwise return `link_only` with the validated public page (`unpinned_version`). |
 | SkillHub | Confirm canonical listing page on `https://skillhub.cn/...`. | `link_only` in the first release. Evaluate `skillhub install SLUG --dir DIRECTORY` locally in a later phase. |
 | Other providers | Require an approved canonical HTTPS public page. | `link_only`. Add provider-specific command construction only after fixtures and a controlled client smoke test. |
 
 Selection priority:
-1. Verified native route for the requested `agent` (e.g., ClawHub for `openclaw`, GitHub for `codex`/`claude-code`).
+1. Verified native route for the requested `agent` (e.g., ClawHub for `openclaw`, GitHub for `codex`/`claude-code`/`antigravity`/`pi`).
 2. Another verified compatible route for the requested `agent`.
 3. Validated canonical `link_only` page.
 4. `unavailable`.
@@ -145,7 +146,7 @@ Two read-only tools:
 | Tool | Input (strict schema, unknown keys rejected) | Output (`structuredContent` + JSON text content) |
 | --- | --- | --- |
 | `search_skills` | Required trimmed `query` (1..500 chars). Optional `market`, `assetClass`, `contentType`, `family`, `authTier`, `accessPricing`, `language`, `updatedWithin` using [API enums](api.md). Optional integer `page` (default `1`, min `1`), integer `limit` (default `5`, `1..10`). | `results[]` (`objectId`, `versionId`, `name`, `summary`, `versionLabel`, `accessPricing`, `authTier`, `language`, optional `likelihood`), plus `page`, `hasMore`, and `abstained`. |
-| `get_skill` | Required canonical `objectId`. Optional `versionId` and `agent` (`codex` \| `claude-code` \| `openclaw`). | Installation resolution payload (`objectId`, `versionId`, `versionLabel`, `agent`, `installation`), plus `name`, `summary`, `objectClassification` (`accessPricing`, `authTier`, `envVars`), and `versionScan` (`dependencies: { pip: string[], npm: string[] } \| null`). |
+| `get_skill` | Required canonical `objectId`. Optional `versionId` and `agent` (`codex` \| `claude-code` \| `openclaw` \| `antigravity` \| `pi`). | Installation resolution payload (`objectId`, `versionId`, `versionLabel`, `agent`, `installation`), plus `name`, `summary`, `objectClassification` (`accessPricing`, `authTier`, `envVars`), and `versionScan` (`dependencies: { pip: string[], npm: string[] } \| null`). |
 
 Implementation rules for MCP tools:
 * Invoke the shared in-process search handler directly (never calling the public host over the network).

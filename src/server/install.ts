@@ -7,7 +7,7 @@ import type { SlidingWindowRateLimiter } from "./rate-limit.js";
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_OPT_OUT_PATH = path.join(MODULE_ROOT, "data/opt-out-sources.json");
 
-export const SUPPORTED_AGENTS = ["codex", "claude-code", "openclaw"] as const;
+export const SUPPORTED_AGENTS = ["codex", "claude-code", "openclaw", "antigravity", "pi"] as const;
 export type TargetAgent = (typeof SUPPORTED_AGENTS)[number];
 
 export type InstallStatus = "verified" | "link_only" | "unavailable";
@@ -333,7 +333,7 @@ function parseGitHubSource(rawUrl: string): ParsedGitHubSource | null {
 }
 
 interface ParsedClawHubSource {
-  owner: string;
+  owner: string | null;
   slug: string;
   canonicalPageUrl: string;
 }
@@ -345,13 +345,20 @@ function parseClawHubSource(rawUrl: string): ParsedClawHubSource | null {
   if (host !== "clawhub.ai" && host !== "www.clawhub.ai") return null;
   const parts = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
   if (parts.length !== 2) return null;
-  const [owner, slug] = parts;
-  if (!CLAWHUB_OWNER_RE.test(owner) || !CLAWHUB_SLUG_RE.test(slug)) return null;
-  if (!isSafeCliToken(owner) || !isSafeCliToken(slug)) return null;
+  const [first, slug] = parts;
+  if (!CLAWHUB_SLUG_RE.test(slug) || !isSafeCliToken(slug)) return null;
+  if (first.toLowerCase() === "skills") {
+    return {
+      owner: null,
+      slug,
+      canonicalPageUrl: `https://clawhub.ai/skills/${slug}`,
+    };
+  }
+  if (!CLAWHUB_OWNER_RE.test(first) || !isSafeCliToken(first)) return null;
   return {
-    owner,
+    owner: first,
     slug,
-    canonicalPageUrl: `https://clawhub.ai/${owner}/${slug}`,
+    canonicalPageUrl: `https://clawhub.ai/${first}/${slug}`,
   };
 }
 
@@ -369,14 +376,36 @@ function parseValidatedLinkOnlyUrl(platform: string, rawUrl: string): string | n
     return ch?.canonicalPageUrl ?? null;
   }
   if (platform === "skillhub") {
-    if (host !== "skillhub.cn" && host !== "www.skillhub.cn") return null;
-    return `https://skillhub.cn${cleanPath || "/"}`;
+    if (host === "skillhub.cn" || host === "www.skillhub.cn") {
+      return `https://skillhub.cn${cleanPath || "/"}`;
+    }
+    if (host === "api.skillhub.cn") {
+      const parts = cleanPath.replace(/^\/+/, "").split("/").filter(Boolean);
+      if (parts.length !== 2) return null;
+      const slug = parts[1];
+      if (!SAFE_SKILL_NAME_RE.test(slug) || !isSafeCliToken(slug)) return null;
+      return `https://skillhub.cn/skills/${slug}`;
+    }
+    return null;
   }
   if (platform === "skillsmp") {
     const gh = parseGitHubSource(rawUrl);
     if (gh) return gh.canonicalPageUrl;
     if (host === "skillsmp.com" || host === "www.skillsmp.com") {
       return `https://skillsmp.com${cleanPath || "/"}`;
+    }
+    return null;
+  }
+  if (platform === "skillssh" || platform === "agentskill") {
+    const gh = parseGitHubSource(rawUrl);
+    if (gh) return gh.canonicalPageUrl;
+    if (
+      host === "skills.sh" ||
+      host === "www.skills.sh" ||
+      host === "agentskill.sh" ||
+      host === "www.agentskill.sh"
+    ) {
+      return `https://${host}${cleanPath || "/"}`;
     }
     return null;
   }
@@ -484,7 +513,7 @@ function hasConflictingPublishers(sources: readonly VersionSourceRow[]): boolean
     const plat = src.platform.trim().toLowerCase();
     let bucket = plat;
     let owner: string | null = null;
-    if (plat === "github" || plat === "skillsmp") {
+    if (plat === "github" || plat === "skillsmp" || plat === "skillssh" || plat === "agentskill") {
       const gh = parseGitHubSource(src.url);
       if (gh) {
         bucket = "github";
@@ -493,7 +522,7 @@ function hasConflictingPublishers(sources: readonly VersionSourceRow[]): boolean
         owner = cleanPublisher(src.author)?.toLowerCase() ?? null;
       }
     } else if (plat === "clawhub") {
-      owner = parseClawHubSource(src.url)?.owner.toLowerCase() ?? cleanPublisher(src.author)?.toLowerCase() ?? null;
+      owner = parseClawHubSource(src.url)?.owner?.toLowerCase() ?? cleanPublisher(src.author)?.toLowerCase() ?? null;
     } else {
       owner = cleanPublisher(src.author)?.toLowerCase() ?? null;
     }
@@ -713,7 +742,13 @@ export class InstallResolver {
     src: VersionSourceRow,
     version: CanonicalVersionRow,
     agent: TargetAgent,
-    probeState: { used: number; deadlineAt: number; clientKey: string; parentSignal?: AbortSignal },
+    probeState: {
+      used: number;
+      deadlineAt: number;
+      clientKey: string;
+      excludedUrls: ReadonlySet<string>;
+      parentSignal?: AbortSignal;
+    },
   ): Promise<{ candidate: EvaluatedCandidate } | { rateLimited: number }> {
     const parsed = parseGitHubSource(src.url);
     if (!parsed) {
@@ -841,7 +876,24 @@ export class InstallResolver {
       ? `https://github.com/${parsed.owner}/${parsed.repo}/tree/${parsed.commit}/${effectiveDir}`
       : `https://github.com/${parsed.owner}/${parsed.repo}/tree/${parsed.commit}`;
 
-    const cacheKey = `github|${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}@${parsed.commit}:${effectiveDir.toLowerCase()}|${declaredName.toLowerCase()}`;
+    if (isUrlExcluded(targetUrl, probeState.excludedUrls)) {
+      return {
+        candidate: {
+          rank: 4,
+          status: "unavailable",
+          reason: "provider_removed",
+          provider: "github",
+          publisher: null,
+          sourceUrl: null,
+          license: null,
+          checkedAt: new Date(this.now()).toISOString(),
+          argv: null,
+          sortKey: targetUrl,
+        },
+      };
+    }
+
+    const cacheKey = `github|${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}@${parsed.commit}:${effectiveDir}|${declaredName.toLowerCase()}`;
     const cached = this.getPositiveCache(cacheKey);
     if (cached) {
       return {
@@ -1047,7 +1099,13 @@ export class InstallResolver {
     src: VersionSourceRow,
     version: CanonicalVersionRow,
     agent: TargetAgent,
-    probeState: { used: number; deadlineAt: number; clientKey: string; parentSignal?: AbortSignal },
+    probeState: {
+      used: number;
+      deadlineAt: number;
+      clientKey: string;
+      excludedUrls: ReadonlySet<string>;
+      parentSignal?: AbortSignal;
+    },
   ): Promise<{ candidate: EvaluatedCandidate } | { rateLimited: number }> {
     const parsed = parseClawHubSource(src.url);
     if (!parsed) {
@@ -1068,22 +1126,7 @@ export class InstallResolver {
     }
 
     const indexedPublisher = cleanPublisher(src.author);
-    if (indexedPublisher && indexedPublisher.toLowerCase() !== parsed.owner.toLowerCase()) {
-      return {
-        candidate: {
-          rank: 3,
-          status: "link_only",
-          reason: "ambiguous_source",
-          provider: "clawhub",
-          publisher: parsed.owner,
-          sourceUrl: parsed.canonicalPageUrl,
-          license: src.license ?? null,
-          checkedAt: null,
-          argv: null,
-          sortKey: parsed.canonicalPageUrl,
-        },
-      };
-    }
+    const fallbackPublisher = parsed.owner ?? indexedPublisher;
 
     if (agent !== "openclaw") {
       return {
@@ -1092,7 +1135,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "unsupported_agent",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: null,
@@ -1110,7 +1153,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "unpinned_version",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: null,
@@ -1120,10 +1163,26 @@ export class InstallResolver {
       };
     }
 
-    const cacheKey = `clawhub|${parsed.owner.toLowerCase()}/${parsed.slug.toLowerCase()}|${verLabel}`;
+    const cacheKey = `clawhub|${parsed.owner?.toLowerCase() ?? "skills"}/${parsed.slug.toLowerCase()}|${indexedPublisher?.toLowerCase() ?? ""}|${verLabel}`;
     const cached = this.getPositiveCache(cacheKey);
-    if (cached) {
-      const cachedOwner = cached.publisher ?? parsed.owner;
+    if (cached && cached.publisher) {
+      if (isUrlExcluded(cached.sourceUrl, probeState.excludedUrls)) {
+        return {
+          candidate: {
+            rank: 4,
+            status: "unavailable",
+            reason: "provider_removed",
+            provider: "clawhub",
+            publisher: null,
+            sourceUrl: null,
+            license: null,
+            checkedAt: new Date(this.now()).toISOString(),
+            argv: null,
+            sortKey: parsed.canonicalPageUrl,
+          },
+        };
+      }
+      const cachedOwner = cached.publisher;
       const cachedSlug = cached.canonicalSlug ?? parsed.slug;
       return {
         candidate: {
@@ -1148,7 +1207,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "check_failed",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: null,
@@ -1184,7 +1243,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "check_failed",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: null,
@@ -1219,7 +1278,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "check_failed",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: null,
@@ -1239,7 +1298,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "check_failed",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: null,
@@ -1256,7 +1315,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "check_failed",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: null,
@@ -1284,13 +1343,25 @@ export class InstallResolver {
 
     const remoteSlug = typeof skillObj?.slug === "string" ? skillObj.slug.trim() : "";
     const remoteOwner = typeof ownerObj?.handle === "string" ? ownerObj.handle.trim() : "";
+    const remoteDisplayName = typeof ownerObj?.displayName === "string" ? ownerObj.displayName.trim() : "";
+    const ownerMatchesParsed =
+      parsed.owner === null || remoteOwner.toLowerCase() === parsed.owner.toLowerCase();
+    const indexedLower = indexedPublisher?.toLowerCase() ?? null;
+    const indexedMatchesRemote =
+      indexedLower === null ||
+      indexedLower === remoteOwner.toLowerCase() ||
+      (remoteDisplayName.length > 0 && indexedLower === remoteDisplayName.toLowerCase()) ||
+      (parsed.owner !== null && indexedLower === parsed.owner.toLowerCase());
     if (
       !remoteSlug ||
       remoteSlug.toLowerCase() !== parsed.slug.toLowerCase() ||
       !CLAWHUB_SLUG_RE.test(remoteSlug) ||
+      !isSafeCliToken(remoteSlug) ||
       !remoteOwner ||
-      remoteOwner.toLowerCase() !== parsed.owner.toLowerCase() ||
-      !CLAWHUB_OWNER_RE.test(remoteOwner)
+      !CLAWHUB_OWNER_RE.test(remoteOwner) ||
+      !isSafeCliToken(remoteOwner) ||
+      !ownerMatchesParsed ||
+      !indexedMatchesRemote
     ) {
       return {
         candidate: {
@@ -1298,7 +1369,7 @@ export class InstallResolver {
           status: "link_only",
           reason: "ambiguous_source",
           provider: "clawhub",
-          publisher: parsed.owner,
+          publisher: fallbackPublisher,
           sourceUrl: parsed.canonicalPageUrl,
           license: src.license ?? null,
           checkedAt: new Date(this.now()).toISOString(),
@@ -1341,6 +1412,22 @@ export class InstallResolver {
     }
 
     const canonicalUrl = `https://clawhub.ai/${remoteOwner}/${remoteSlug}`;
+    if (isUrlExcluded(canonicalUrl, probeState.excludedUrls)) {
+      return {
+        candidate: {
+          rank: 4,
+          status: "unavailable",
+          reason: "provider_removed",
+          provider: "clawhub",
+          publisher: null,
+          sourceUrl: null,
+          license: null,
+          checkedAt,
+          argv: null,
+          sortKey: parsed.canonicalPageUrl,
+        },
+      };
+    }
     const remoteLicense = typeof skillObj?.license === "string" && skillObj.license.trim() ? skillObj.license.trim() : null;
     const resolvedLicense = remoteLicense ?? src.license ?? null;
     this.setPositiveCache(cacheKey, {
@@ -1413,13 +1500,14 @@ export class InstallResolver {
       });
     }
 
+    const excludedUrls = this.loadTakedownExcludedUrls(db);
     const validLinks: { src: VersionSourceRow; url: string; provider: string; publisher: string | null }[] = [];
     for (const src of sources) {
       const plat = src.platform.trim().toLowerCase();
       const validated = parseValidatedLinkOnlyUrl(plat, src.url);
-      if (!validated) continue;
+      if (!validated || isUrlExcluded(validated, excludedUrls)) continue;
       let publisher = cleanPublisher(src.author);
-      if (!publisher && (plat === "github" || plat === "skillsmp")) {
+      if (!publisher && (plat === "github" || plat === "skillsmp" || plat === "skillssh" || plat === "agentskill")) {
         publisher = parseGitHubSource(src.url)?.owner ?? null;
       } else if (!publisher && plat === "clawhub") {
         publisher = parseClawHubSource(src.url)?.owner ?? null;
@@ -1469,9 +1557,13 @@ export class InstallResolver {
       });
     }
 
+    const isGitHubBacked = (plat: string, url: string): boolean =>
+      plat === "github" ||
+      ((plat === "skillsmp" || plat === "skillssh" || plat === "agentskill") && parseGitHubSource(url) !== null);
+
     const orderedSources = [...validLinks].sort((a, b) => {
       const priority = (item: typeof a): number => {
-        const isGh = item.provider === "github" || (item.provider === "skillsmp" && parseGitHubSource(item.src.url) !== null);
+        const isGh = isGitHubBacked(item.provider, item.src.url);
         if (agent === "openclaw") {
           if (item.provider === "clawhub") return 0;
           if (isGh) return 1;
@@ -1490,14 +1582,14 @@ export class InstallResolver {
       used: 0,
       deadlineAt: this.now() + this.deadlineMs,
       clientKey: params.clientKey ?? "anonymous",
+      excludedUrls,
       parentSignal: params.signal,
     };
 
     const evaluated: EvaluatedCandidate[] = [];
     for (const item of orderedSources) {
       const plat = item.provider;
-      const isSkillsMpGitHub = plat === "skillsmp" && parseGitHubSource(item.src.url) !== null;
-      if (plat === "github" || isSkillsMpGitHub) {
+      if (isGitHubBacked(plat, item.src.url)) {
         const res = await this.verifyGitHubCandidate(item.src, version, agent, probeState);
         if ("rateLimited" in res) {
           return {

@@ -1,7 +1,7 @@
 import { zipSync } from "fflate";
 import {
   fetchZipBuffer,
-  safeUnzip,
+  safeUnzipWithReason,
   hashEntries,
   isKept,
   MAX_FILE_BYTES,
@@ -372,9 +372,16 @@ export function createCachedDownloader(
   const fetchAndUnzip = async (url: string, headers: Record<string, string>): Promise<CachedArchive> => {
     const res = await fetcher(url, headers);
     if (!res.ok) return { kind: "failed", status: res.status, permanent: res.permanent, oversize: res.oversize };
-    const entries = safeUnzip(res.buf);
-    if (!entries) return { kind: "failed", status: -1, permanent: true };
-    return { kind: "ok", buf: res.buf, entries, approxBytes: estimateArchiveBytes(res.buf, entries) };
+    const unzipped = safeUnzipWithReason(res.buf);
+    if (!unzipped.ok) {
+      return { kind: "failed", status: -1, permanent: true, oversize: unzipped.oversize };
+    }
+    return {
+      kind: "ok",
+      buf: res.buf,
+      entries: unzipped.entries,
+      approxBytes: estimateArchiveBytes(res.buf, unzipped.entries),
+    };
   };
 
   const getArchive = async (

@@ -11,6 +11,11 @@ import {
   type ProviderProbeRequest,
 } from "../../src/server/install.js";
 import {
+  canonicalizeSkillHubUrl,
+  deriveCanonicalSourceAuthor,
+  repairV3Sources,
+} from "../../src/pipeline/repair-sources.js";
+import {
   extractClientKey,
   SlidingWindowRateLimiter,
 } from "../../src/server/rate-limit.js";
@@ -606,5 +611,255 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     expect(notBlocked.ok).toBe(true);
     if (!notBlocked.ok) return;
     expect(notBlocked.response.installation.status).toBe("verified");
+  });
+
+  it("handles ownerless ClawHub /skills/<slug>, display-name authors, api.skillhub.cn normalization, antigravity/pi agents, and source repair", async () => {
+    const { db, tmpDir, optOutPath } = createFixtureDb();
+    cleanups.push(() => {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    seedObject(db, { objectId: "obj:ch-skills-empty", primaryVersionId: "ver:cse1" });
+    seedVersion(db, { versionId: "ver:cse1", objectId: "obj:ch-skills-empty", versionLabel: "2.0.4" });
+    seedSource(db, {
+      objectId: "obj:ch-skills-empty",
+      versionId: "ver:cse1",
+      platform: "clawhub",
+      url: "https://clawhub.ai/skills/sec",
+      author: "",
+    });
+
+    seedObject(db, { objectId: "obj:ch-skills-display", primaryVersionId: "ver:csd1" });
+    seedVersion(db, { versionId: "ver:csd1", objectId: "obj:ch-skills-display", versionLabel: "1.1.0" });
+    seedSource(db, {
+      objectId: "obj:ch-skills-display",
+      versionId: "ver:csd1",
+      platform: "clawhub",
+      url: "https://clawhub.ai/skills/valuation-analysis",
+      author: "Frankski",
+    });
+
+    seedObject(db, { objectId: "obj:ch-skills-mismatch", primaryVersionId: "ver:csm1" });
+    seedVersion(db, { versionId: "ver:csm1", objectId: "obj:ch-skills-mismatch", versionLabel: "2.0.4" });
+    seedSource(db, {
+      objectId: "obj:ch-skills-mismatch",
+      versionId: "ver:csm1",
+      platform: "clawhub",
+      url: "https://clawhub.ai/skills/sec",
+      author: "wrong-author",
+    });
+
+    seedObject(db, { objectId: "obj:ch-owner-display", primaryVersionId: "ver:cod1" });
+    seedVersion(db, { versionId: "ver:cod1", objectId: "obj:ch-owner-display", versionLabel: "1.0.0" });
+    seedSource(db, {
+      objectId: "obj:ch-owner-display",
+      versionId: "ver:cod1",
+      platform: "clawhub",
+      url: "https://clawhub.ai/westock-skills/westock-data",
+      author: "galeqin(\u79e6\u4f73)",
+    });
+
+    seedObject(db, { objectId: "obj:sh-api", primaryVersionId: "ver:sha1" });
+    seedVersion(db, { versionId: "ver:sha1", objectId: "obj:sh-api", versionLabel: "1.0.0" });
+    seedSource(db, {
+      objectId: "obj:sh-api",
+      versionId: "ver:sha1",
+      platform: "skillhub",
+      url: "https://api.skillhub.cn/mysteel/mysteel-datasearch",
+      author: "mysteel",
+    });
+
+    seedObject(db, { objectId: "obj:ssh-pinned", primaryVersionId: "ver:ssp1" });
+    seedVersion(db, {
+      versionId: "ver:ssp1",
+      objectId: "obj:ssh-pinned",
+      rootDir: "skills/okx-dex",
+      frontmatterName: "okx-dex",
+    });
+    seedSource(db, {
+      objectId: "obj:ssh-pinned",
+      versionId: "ver:ssp1",
+      platform: "skillssh",
+      url: `https://github.com/okx/onchainos-skills/blob/${COMMIT_A}/skills/okx-dex/SKILL.md`,
+      author: "okx",
+    });
+
+    const fetchProvider: ProviderProbeFetcher = (req) => {
+      if (req.provider === "clawhub") {
+        if (req.url.includes("slug=sec")) {
+          return Promise.resolve({
+            status: 200,
+            bodyText: JSON.stringify({
+              skill: { slug: "sec" },
+              owner: { handle: "lkcair", displayName: "lkcair" },
+              latestVersion: { version: "2.0.4" },
+            }),
+          });
+        }
+        if (req.url.includes("slug=valuation-analysis")) {
+          return Promise.resolve({
+            status: 200,
+            bodyText: JSON.stringify({
+              skill: { slug: "valuation-analysis" },
+              owner: { handle: "frankski-dev", displayName: "Frankski" },
+              latestVersion: { version: "1.1.0" },
+            }),
+          });
+        }
+        if (req.url.includes("slug=westock-data")) {
+          return Promise.resolve({
+            status: 200,
+            bodyText: JSON.stringify({
+              skill: { slug: "westock-data" },
+              owner: { handle: "westock-skills", displayName: "galeqin(\u79e6\u4f73)" },
+              latestVersion: { version: "1.0.0" },
+            }),
+          });
+        }
+      }
+      if (req.provider === "github") {
+        return Promise.resolve({
+          status: 200,
+          bodyText: JSON.stringify([{ name: "SKILL.md", type: "file" }]),
+        });
+      }
+      return Promise.resolve({ status: 404, bodyText: "" });
+    };
+
+    const resolver = new InstallResolver({ fetchProvider, optOutPath });
+
+    const secOk = await resolver.resolve(db, { objectId: "obj:ch-skills-empty", agent: "openclaw" });
+    expect(secOk.ok).toBe(true);
+    if (!secOk.ok) return;
+    expect(secOk.response.installation.status).toBe("verified");
+    expect(secOk.response.installation.publisher).toBe("lkcair");
+    expect(secOk.response.installation.sourceUrl).toBe("https://clawhub.ai/lkcair/sec");
+    expect(secOk.response.installation.argv).toEqual([
+      "openclaw",
+      "skills",
+      "install",
+      "@lkcair/sec",
+      "--version",
+      "2.0.4",
+    ]);
+
+    const valOk = await resolver.resolve(db, { objectId: "obj:ch-skills-display", agent: "openclaw" });
+    expect(valOk.ok).toBe(true);
+    if (!valOk.ok) return;
+    expect(valOk.response.installation.status).toBe("verified");
+    expect(valOk.response.installation.publisher).toBe("frankski-dev");
+    expect(valOk.response.installation.argv).toEqual([
+      "openclaw",
+      "skills",
+      "install",
+      "@frankski-dev/valuation-analysis",
+      "--version",
+      "1.1.0",
+    ]);
+
+    const mismatch = await resolver.resolve(db, { objectId: "obj:ch-skills-mismatch", agent: "openclaw" });
+    expect(mismatch.ok).toBe(true);
+    if (!mismatch.ok) return;
+    expect(mismatch.response.installation.status).toBe("link_only");
+    expect(mismatch.response.installation.reason).toBe("ambiguous_source");
+    expect(mismatch.response.installation.argv).toBeNull();
+
+    const displayOk = await resolver.resolve(db, { objectId: "obj:ch-owner-display", agent: "openclaw" });
+    expect(displayOk.ok).toBe(true);
+    if (!displayOk.ok) return;
+    expect(displayOk.response.installation.status).toBe("verified");
+    expect(displayOk.response.installation.publisher).toBe("westock-skills");
+
+    const shRes = await resolver.resolve(db, { objectId: "obj:sh-api", agent: "codex" });
+    expect(shRes.ok).toBe(true);
+    if (!shRes.ok) return;
+    expect(shRes.response.installation.status).toBe("link_only");
+    expect(shRes.response.installation.sourceUrl).toBe("https://skillhub.cn/skills/mysteel-datasearch");
+    expect(shRes.response.installation.argv).toBeNull();
+
+    const agRes = await resolver.resolve(db, { objectId: "obj:ssh-pinned", agent: "antigravity" });
+    expect(agRes.ok).toBe(true);
+    if (!agRes.ok) return;
+    expect(agRes.response.installation.status).toBe("verified");
+    expect(agRes.response.installation.argv).toEqual([
+      "npx",
+      "skills",
+      "add",
+      `https://github.com/okx/onchainos-skills/tree/${COMMIT_A}/skills/okx-dex`,
+      "-a",
+      "antigravity",
+    ]);
+
+    const piRes = await resolver.resolve(db, { objectId: "obj:ssh-pinned", agent: "pi" });
+    expect(piRes.ok).toBe(true);
+    if (!piRes.ok) return;
+    expect(piRes.response.installation.status).toBe("verified");
+    expect(piRes.response.installation.argv?.[5]).toBe("pi");
+
+    expect(canonicalizeSkillHubUrl("https://api.skillhub.cn/mysteel/mysteel-datasearch")).toBe(
+      "https://skillhub.cn/skills/mysteel-datasearch",
+    );
+    expect(deriveCanonicalSourceAuthor("clawhub", "https://clawhub.ai/westock-skills/westock-data", "galeqin(\u79e6\u4f73)")).toBe(
+      "westock-skills",
+    );
+    const repaired = repairV3Sources(db, {
+      clawhubHandles: new Map([["sec", { handle: "lkcair", slug: "sec", displayName: "lkcair" }]]),
+    });
+    expect(repaired.skillhubUrlsFixed).toBe(1);
+    expect(repaired.clawhubUrlsResolved).toBe(1);
+    expect(repaired.authorsFixed).toBeGreaterThanOrEqual(2);
+    const untouchedHijack = db
+      .prepare("SELECT url, author FROM object_sources WHERE object_id = 'obj:ch-skills-mismatch'")
+      .get() as { url: string; author: string };
+    expect(untouchedHijack).toEqual({
+      url: "https://clawhub.ai/skills/sec",
+      author: "wrong-author",
+    });
+    const repairedSh = db
+      .prepare("SELECT url FROM object_sources WHERE object_id = 'obj:sh-api'")
+      .get() as { url: string };
+    expect(repairedSh.url).toBe("https://skillhub.cn/skills/mysteel-datasearch");
+    const repairedCh = db
+      .prepare("SELECT url, author FROM object_sources WHERE object_id = 'obj:ch-owner-display'")
+      .get() as { url: string; author: string };
+    expect(repairedCh).toEqual({
+      url: "https://clawhub.ai/westock-skills/westock-data",
+      author: "westock-skills",
+    });
+
+    db.prepare(
+      `INSERT INTO excluded_fingerprints (
+        fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+      ) VALUES ('fp-td-ch', 'obj:ch-td', 's:td', 'Taken Down', 'https://clawhub.ai/lkcair/sec', 'takedown: author-opt-out', NULL, NULL, '2026-12-01T00:00:00Z')`,
+    ).run();
+    const blockedAfterCanon = await resolver.resolve(db, { objectId: "obj:ch-skills-empty", agent: "openclaw" });
+    expect(blockedAfterCanon.ok).toBe(true);
+    if (!blockedAfterCanon.ok) return;
+    expect(blockedAfterCanon.response.installation.status).toBe("unavailable");
+
+    seedObject(db, { objectId: "obj:gh-root-td", primaryVersionId: "ver:grt1" });
+    seedVersion(db, {
+      versionId: "ver:grt1",
+      objectId: "obj:gh-root-td",
+      rootDir: "skills/taken-down",
+      frontmatterName: "taken-down",
+    });
+    seedSource(db, {
+      objectId: "obj:gh-root-td",
+      versionId: "ver:grt1",
+      platform: "github",
+      url: `https://github.com/okx/onchainos-skills/tree/${COMMIT_A}`,
+      author: "okx",
+    });
+    db.prepare(
+      `INSERT INTO excluded_fingerprints (
+        fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+      ) VALUES ('fp-td-gh-sub', 'obj:gh-td', 's:gh-td', 'Taken Down Subdir', ?, 'takedown: author-opt-out', NULL, NULL, '2026-12-01T00:00:00Z')`,
+    ).run(`https://github.com/okx/onchainos-skills/tree/${COMMIT_A}/skills/taken-down`);
+    const blockedSubdir = await resolver.resolve(db, { objectId: "obj:gh-root-td", agent: "codex" });
+    expect(blockedSubdir.ok).toBe(true);
+    if (!blockedSubdir.ok) return;
+    expect(blockedSubdir.response.installation.status).toBe("unavailable");
   });
 });

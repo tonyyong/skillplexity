@@ -97,6 +97,39 @@ interface VersionPayload {
   homepageUrl: string | null;
 }
 
+export function isGeminiSafetyBlock(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/\bHTTP\s+(?:429|5\d\d)\b/i.test(msg)) return false;
+  return /prohibited_content|prohibited use|harm_category|block_?reason|safety_?ratings|blocked by safety|content policy|input blocked/i.test(msg);
+}
+
+function resolveSourceAuthor(
+  src: CanonicalSkill["provenance"]["sources"][number],
+  skill: CanonicalSkill,
+): string {
+  const plat = src.platform.trim().toLowerCase();
+  if (plat === "github" || plat === "skillsmp" || plat === "skillssh" || plat === "agentskill") {
+    const ghMatch = src.url.match(/^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/[^/]+/i);
+    if (ghMatch?.[1]) return ghMatch[1];
+    if (src.repo && src.repo.includes("/")) {
+      const repoOwner = src.repo.split("/")[0]?.trim();
+      if (repoOwner) return repoOwner;
+    }
+  } else if (plat === "clawhub") {
+    const chMatch = src.url.match(/^https?:\/\/(?:www\.)?clawhub\.ai\/([^/]+)\/[^/]+/i);
+    const chOwner = chMatch?.[1]?.trim();
+    if (chOwner && chOwner.toLowerCase() !== "skills" && chOwner.toLowerCase() !== "unknown") {
+      return chOwner;
+    }
+    const hasOtherPlatform = skill.provenance.sources.some((x) => x.platform !== "clawhub");
+    if (hasOtherPlatform) return src.upstreamOwner ?? "";
+  } else if (plat === "modelscope") {
+    const msMatch = src.url.match(/^https?:\/\/(?:www\.)?modelscope\.cn\/skills\/([^/]+)\/[^/]+/i);
+    if (msMatch?.[1]) return msMatch[1];
+  }
+  return src.upstreamOwner ?? skill.author ?? "";
+}
+
 function synthesizeSkillObject(skill: CanonicalSkill): SkillObject {
   const hash16 = (s: string): string =>
     crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -603,161 +636,9 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
 
   const client = new GeminiV3Client();
   const nowIso = new Date().toISOString();
-  const admittedList: {
-    c: Candidate;
-    derived: ReturnType<typeof deriveV3Classification>;
-    inputTokens: number;
-    targetObjectId: string;
-    isCrossPlatformMerge: boolean;
-    decisionNewerHint?: "a_newer" | "b_newer" | "same_or_unclear";
-  }[] = [];
-  const purgedList: { c: Candidate; reason: string; invProb: number | null; subProb: number | null }[] = [];
-
-  await mapWithConcurrency(candidates, 5, async (c) => {
-    if (c.primaryVer.ext.skillMd.trim().length < 80) {
-      purgedList.push({ c, reason: "empty-or-tiny-skill-md", invProb: null, subProb: null });
-      return;
-    }
-    const input = buildSkillDecisionInput({
-      objectId: c.obj.objectId,
-      name: c.obj.name,
-      summary: c.summary,
-      tags: c.tags,
-      files: c.primaryVer.ext.files.map((f) => f.path),
-      envVars: c.primaryVer.ext.envVars,
-      skillMd: c.primaryVer.ext.skillMd,
-      packageCompleteness: c.primaryVer.ext.packageCompleteness,
-      packageIncompleteReason: c.primaryVer.ext.packageIncompleteReason,
-      omittedFileCount: c.primaryVer.ext.omittedFileCount,
-    });
-    const res = await client.decide(input, SKILL_DECISION_QUESTIONS);
-    const derived = deriveV3Classification(res.answers, DEFAULT_V3_THRESHOLDS);
-    if (derived.admitted) {
-      admittedList.push({
-        c,
-        derived,
-        inputTokens: res.usage.total_input_tokens,
-        targetObjectId: c.deterministicTargetId ?? c.obj.objectId,
-        isCrossPlatformMerge: c.deterministicTargetId !== null,
-      });
-    } else {
-      purgedList.push({
-        c,
-        reason:
-          derived.isInvestmentProb < DEFAULT_V3_THRESHOLDS.isInvestment
-            ? `non-investment (p=${derived.isInvestmentProb.toFixed(2)})`
-            : `non-substantive (p=${derived.isSubstantiveProb.toFixed(2)})`,
-        invProb: derived.isInvestmentProb,
-        subProb: derived.isSubstantiveProb,
-      });
-    }
-  });
-
-  const needSummary = admittedList.filter(
-    ({ c }) => !c.primaryVer.skill.classification?.aiSummary,
-  );
-  if (needSummary.length > 0) {
-    console.log(
-      `[daily-v3] Summarizing ${needSummary.length} newly admitted skill(s) via gemini-3.5-flash-lite...`,
-    );
-    await mapWithConcurrency(needSummary, 8, async ({ c, derived }) => {
-      try {
-        const res = await client.summarizeSkill({
-          name: c.obj.name,
-          description: c.primaryVer.skill.description || c.summary,
-          language: derived.language,
-          skillMd: c.primaryVer.ext.skillMd,
-        });
-        if (res.summary) c.summary = res.summary;
-        if (res.tags.length > 0) c.tags = res.tags;
-      } catch (err) {
-        console.warn(
-          `[daily-v3] Summary fallback to raw description for "${c.obj.name}":`,
-          err instanceof Error ? err.message : String(err),
-        );
-      }
-    });
-  }
-
-  const embedVectors =
-    admittedList.length > 0
-      ? await client.batchEmbedTexts(
-          admittedList.map(({ c, derived }) =>
-            formatEmbeddingDocument(
-              c.obj.name,
-              [
-                c.summary,
-                c.tags.length > 0 ? `Tags: ${c.tags.join(", ")}` : "",
-                derived.markets.length > 0 ? `Markets: ${derived.markets.join(", ")}` : "",
-                c.primaryVer.ext.envVars.length > 0 ? `Env: ${c.primaryVer.ext.envVars.join(", ")}` : "",
-                c.primaryVer.ext.skillMd.slice(0, 1800),
-              ]
-                .filter(Boolean)
-                .join("\n"),
-            ),
-          ),
-          768,
-          40,
-        )
-      : [];
-
-  let attachedAsVersion = 0;
-  for (let i = 0; i < admittedList.length; i += 1) {
-    const entry = admittedList[i];
-    if (entry.isCrossPlatformMerge) {
-      attachedAsVersion += 1;
-      continue;
-    }
-    entry.c.view.embedding = embedVectors[i];
-    const recalled = recallCrossPlatformCandidates(entry.c.view, existingViews, 3).filter((cand) =>
-      isCrossPlatformOrSameSlug(entry.c.view, cand.target),
-    );
-    for (const cand of recalled) {
-      const lineage = await judgeCrossPlatformLineage(
-        client,
-        entry.c.view,
-        cand.target,
-        cand.sharedFiles,
-      );
-      if (lineage.sameSkillLineage) {
-        entry.targetObjectId = cand.target.objectId;
-        entry.isCrossPlatformMerge = true;
-        entry.decisionNewerHint = lineage.whichIsNewer;
-        attachedAsVersion += 1;
-        console.log(
-          `[daily-refresh] Cross-platform version merged: "${entry.c.obj.name}" -> "${cand.target.name}" (${cand.target.objectId}, p=${lineage.sameSkillProb.toFixed(2)}, ${lineage.whichIsNewer})`,
-        );
-        break;
-      }
-    }
-    if (!entry.isCrossPlatformMerge) {
-      existingViews.push(entry.c.view);
-    }
-  }
-
-  const bucket = getGcsBucketName();
-  const zipsToUpload = new Set<string>();
-  if (bucket) {
-    for (const { c } of admittedList) {
-      for (const v of c.versions) {
-        if (v.ext.zipPath) zipsToUpload.add(path.basename(v.ext.zipPath));
-      }
-    }
-  }
-  const uploadedZips: string[] = [];
-  if (bucket) {
-    for (const zipBase of zipsToUpload) {
-      const localZip = path.join(PACKAGES_DIR, zipBase);
-      if (fs.existsSync(localZip)) {
-        runStep(
-          `gcs-upload (${zipBase})`,
-          "gcloud",
-          ["storage", "cp", localZip, `gs://${bucket}/packages/${zipBase}`],
-        );
-        uploadedZips.push(zipBase);
-      }
-    }
-  }
+  const batchSize = Math.max(1, parseInt(process.env.REFRESH_BATCH_SIZE ?? "150", 10) || 150);
+  const decideConcurrency = Math.max(1, parseInt(process.env.REFRESH_DECIDE_CONCURRENCY ?? "8", 10) || 8);
+  const totalBatches = Math.ceil(candidates.length / batchSize);
 
   const upsertObj = v3Db.prepare(`
     INSERT INTO objects (
@@ -823,238 +704,491 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       stars, forks, license, safety_json, ai_eval_json, fetched_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  const delFacets = v3Db.prepare("DELETE FROM object_facets WHERE object_id = ?");
+  const insFacet = v3Db.prepare("INSERT OR IGNORE INTO object_facets VALUES (?, ?, ?, ?)");
+  const resetPrimaryVer = v3Db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?");
+  const upsertLegacy = v3Db.prepare("INSERT OR REPLACE INTO legacy_id_map VALUES (?, ?, ?, ?)");
+  const ignoreLegacy = v3Db.prepare("INSERT OR IGNORE INTO legacy_id_map VALUES (?, ?, ?, ?)");
+  const selObjSources = v3Db.prepare("SELECT version_id, platform, url FROM object_sources WHERE object_id = ?");
+  const cntVerStmt = v3Db.prepare("SELECT count(*) AS c FROM object_versions WHERE object_id = ?");
+  const cntSrcStmt = v3Db.prepare("SELECT count(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?");
+  const updObjCounts = v3Db.prepare(
+    "UPDATE objects SET version_count = ?, source_count = ?, group_kind = ? WHERE object_id = ?",
+  );
+  const insExcluded = v3Db.prepare(
+    `INSERT OR REPLACE INTO excluded_fingerprints (
+      fingerprint, object_id, skill_id, name, source_url, reason,
+      is_investment_prob, is_substantive_prob, excluded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const checkLiveExcluded = v3Db.prepare(
+    `SELECT 1 FROM excluded_fingerprints
+     WHERE fingerprint = ? OR object_id = ? OR source_url = ?
+     LIMIT 1`,
+  );
 
+  const bucket = getGcsBucketName();
+  const uploadedZips: string[] = [];
+  const uploadedZipSet = new Set<string>();
   const candidatePurgeZips = new Set<string>();
+  const allAddedEntries: { name: string; source: string; assetClass: string | null; updated: boolean }[] = [];
+  const allDeletedEntries: { name: string; source: string; reason: string }[] = [];
+  let totalEvaluated = 0;
+  let totalAdmitted = 0;
+  let totalPurged = 0;
+  let attachedAsVersion = 0;
+  let totalRetryLater = 0;
 
-  v3Db.exec("BEGIN");
-  let reportId = "";
-  try {
-    for (let i = 0; i < admittedList.length; i += 1) {
-    const { c, derived, inputTokens, targetObjectId, isCrossPlatformMerge, decisionNewerHint } =
-      admittedList[i];
-    const emb = quantizeInt8(embedVectors[i]);
-    const ps = c.primaryVer.skill;
+  for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
+    const batch = candidates.slice(batchIdx * batchSize, (batchIdx + 1) * batchSize);
+    const batchAdmitted: {
+      c: Candidate;
+      derived: ReturnType<typeof deriveV3Classification>;
+      inputTokens: number;
+      targetObjectId: string;
+      isCrossPlatformMerge: boolean;
+      decisionNewerHint?: "a_newer" | "b_newer" | "same_or_unclear";
+    }[] = [];
+    const batchPurged: { c: Candidate; reason: string; invProb: number | null; subProb: number | null }[] = [];
+    let batchRetryLater = 0;
 
-    const existingTarget = byObjectId.get(targetObjectId);
-    let incomingWinsPrimary = true;
-    if (isCrossPlatformMerge && existingTarget) {
-      const incAuthorCount = c.primaryVer.ext.files.filter((f) => !isPlatformWrapperFile(f.path)).length;
-      const exAuthorCount = existingTarget.files.filter((f) => !isPlatformWrapperFile(f.path)).length;
-      incomingWinsPrimary =
-        comparePrimaryVersion(
-          {
-            versionLabel: c.primaryVer.versionLabel,
-            authorFileCount: incAuthorCount,
-            downloads: c.obj.downloads,
-            publishedAt: c.primaryVer.publishedAt,
-          },
-          {
-            versionLabel: existingTarget.versionLabel,
-            authorFileCount: exAuthorCount,
-            downloads: existingTarget.downloads,
-            publishedAt: existingTarget.publishedAt,
-          },
-          decisionNewerHint,
-        ) < 0;
-    }
-
-    if (!existingTarget || incomingWinsPrimary) {
-      upsertObj.run(
-        targetObjectId,
-        c.obj.name,
-        ps.author ?? "",
-        c.summary,
-        c.primaryVer.versionId,
-        c.versions.length > 1 || isCrossPlatformMerge ? "multi-version" : "single",
-        derived.contentType,
-        derived.authTier,
-        derived.costStatus,
-        derived.accessPricing,
-        c.primaryVer.ext.skillMdSource === "zip"
-          ? c.primaryVer.ext.packageCompleteness === "partial"
-            ? "partial-package"
-            : "code-inspected"
-          : "doc-claimed",
-        derived.language,
-        Number(derived.qualityScore.toFixed(3)),
-        c.obj.downloads,
-        c.obj.installs,
-        c.obj.sources.length,
-        c.versions.length,
-        String(ps.stats.firstSeen),
-        c.primaryVer.publishedAt || String(ps.stats.lastUpdated),
-        JSON.stringify(c.obj.links),
-        JSON.stringify({
-          model: "gemini-decision-1",
-          promptVersion: V3_DECISION_PROMPT_VERSION,
-          decidedAt: nowIso,
-          inputTokens,
-        }),
-        emb,
-      );
-
-      v3Db.prepare("DELETE FROM object_facets WHERE object_id = ?").run(targetObjectId);
-      const insFacet = v3Db.prepare("INSERT OR IGNORE INTO object_facets VALUES (?, ?, ?, ?)");
-      for (const m of derived.markets) insFacet.run(targetObjectId, "market", m, 1.0);
-      for (const a of derived.assetClasses) insFacet.run(targetObjectId, "asset_class", a, 1.0);
-      for (const f of derived.families) insFacet.run(targetObjectId, "family", f, 1.0);
-      for (const t of c.tags) {
-        if (t.trim()) insFacet.run(targetObjectId, "tag", t.trim(), 1.0);
+    await mapWithConcurrency(batch, decideConcurrency, async (c) => {
+      if (c.primaryVer.ext.skillMd.trim().length < 80) {
+        batchPurged.push({ c, reason: "empty-or-tiny-skill-md", invProb: null, subProb: null });
+        return;
       }
-      for (const ev of c.primaryVer.ext.envVars) insFacet.run(targetObjectId, "env_var", ev, 1.0);
-    }
-
-    if (incomingWinsPrimary) {
-      v3Db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?").run(targetObjectId);
-    }
-    for (const v of c.versions) {
-      const zipKey = v.ext.zipPath ? toGcsObjectKey(v.ext.zipPath) : null;
-      const accessProfile = accessProfileFor(v.skill.id);
-      const vSrc = v.skill.provenance.sources.at(0);
-      upsertVer.run(
-        v.versionId,
-        targetObjectId,
-        v.skill.id,
-        v.versionLabel,
-        v.labelSource,
-        v.publishedAt,
-        v.selectionReason,
-        incomingWinsPrimary && v.isPrimary ? 1 : 0,
-        v.downloads,
-        v.ext.skillMd,
-        v.ext.entryPath,
-        v.skill.package?.rootDir ?? "",
-        JSON.stringify(v.ext.files),
-        JSON.stringify({
-          skillMdSha256: v.skillMdSha256 ?? vSrc?.skillMdSha256 ?? null,
-          packageSha256: v.packageSha256 ?? vSrc?.packageSha ?? null,
-          cleanPackageSha256: v.cleanPackageSha256,
-          fuzzyHash: vSrc?.fuzzyHash ?? null,
-          tokenCount: vSrc?.tokenCount ?? v.skill.quality.tokenCount,
-          packageFetchMethod: v.ext.packageFetchMethod,
-          packageCompleteness: v.ext.packageCompleteness,
-          packageIncompleteReason: v.ext.packageIncompleteReason,
-          omittedFileCount: v.ext.omittedFileCount,
-        }),
-        zipKey,
-        v.packageSha256,
-        v.cleanPackageSha256,
-        v.skillMdSha256,
-        v.frontmatterName,
-        accessProfile ? JSON.stringify(accessProfile) : null,
-      );
-      v3Db
-        .prepare("INSERT OR REPLACE INTO legacy_id_map VALUES (?, ?, ?, ?)")
-        .run(v.skill.id, targetObjectId, v.versionId, "daily-v3");
-    }
-
-    for (const sid of c.obj.legacySkillIds) {
-      v3Db
-        .prepare("INSERT OR IGNORE INTO legacy_id_map VALUES (?, ?, ?, ?)")
-        .run(sid, targetObjectId, c.primaryVer.versionId, "daily-v3-legacy");
-    }
-    if (targetObjectId !== c.obj.objectId) {
-      v3Db
-        .prepare("INSERT OR REPLACE INTO legacy_id_map VALUES (?, ?, ?, 'daily-v3-merged')")
-        .run(c.obj.objectId, targetObjectId, c.primaryVer.versionId);
-    }
-
-    const existingSrcKeys = new Set(
-      (
-        v3Db
-          .prepare("SELECT version_id, platform, url FROM object_sources WHERE object_id = ?")
-          .all(targetObjectId) as { version_id: string | null; platform: string; url: string }[]
-      ).map((s) => `${s.version_id ?? ""}|${s.platform}|${s.url}`),
-    );
-    for (const v of c.versions) {
-      for (const s of v.skill.provenance.sources) {
-        const key = `${v.versionId}|${s.platform}|${s.url}`;
-        if (existingSrcKeys.has(key)) continue;
-        existingSrcKeys.add(key);
-        insSrc.run(
-          targetObjectId,
-          v.versionId,
-          s.platform,
-          s.url,
-          s.repo ?? s.path,
-          s.upstreamOwner ?? v.skill.author ?? "",
-          s.githubMeta?.downloads ?? 0,
-          s.githubMeta?.stars ?? null,
-          s.githubMeta?.forks ?? null,
-          s.githubMeta?.license ?? null,
-          s.safety ? JSON.stringify(s.safety) : null,
-          s.sourceEvaluation ? JSON.stringify(s.sourceEvaluation) : null,
-          String(s.crawledAt),
-        );
-      }
-    }
-
-    const verCount = (
-      v3Db
-        .prepare("SELECT count(*) AS c FROM object_versions WHERE object_id = ?")
-        .get(targetObjectId) as { c: number }
-    ).c;
-    const srcCount = (
-      v3Db
-        .prepare("SELECT count(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?")
-        .get(targetObjectId) as { c: number }
-    ).c;
-    v3Db
-      .prepare(
-        "UPDATE objects SET version_count = ?, source_count = ?, group_kind = ? WHERE object_id = ?",
-      )
-      .run(verCount, srcCount, verCount > 1 ? "multi-version" : "single", targetObjectId);
-
-    if (!existingTarget || incomingWinsPrimary) {
-      upsertFtsRow(v3Db, {
-        objectId: targetObjectId,
+      const input = buildSkillDecisionInput({
+        objectId: c.obj.objectId,
         name: c.obj.name,
         summary: c.summary,
         tags: c.tags,
+        files: c.primaryVer.ext.files.map((f) => f.path),
         envVars: c.primaryVer.ext.envVars,
         skillMd: c.primaryVer.ext.skillMd,
+        packageCompleteness: c.primaryVer.ext.packageCompleteness,
+        packageIncompleteReason: c.primaryVer.ext.packageIncompleteReason,
+        omittedFileCount: c.primaryVer.ext.omittedFileCount,
+      });
+      try {
+        const res = await client.decide(input, SKILL_DECISION_QUESTIONS);
+        const derived = deriveV3Classification(res.answers, DEFAULT_V3_THRESHOLDS);
+        if (derived.admitted) {
+          batchAdmitted.push({
+            c,
+            derived,
+            inputTokens: res.usage.total_input_tokens,
+            targetObjectId: c.deterministicTargetId ?? c.obj.objectId,
+            isCrossPlatformMerge: c.deterministicTargetId !== null,
+          });
+        } else {
+          batchPurged.push({
+            c,
+            reason:
+              derived.isInvestmentProb < DEFAULT_V3_THRESHOLDS.isInvestment
+                ? `non-investment (p=${derived.isInvestmentProb.toFixed(2)})`
+                : `non-substantive (p=${derived.isSubstantiveProb.toFixed(2)})`,
+            invProb: derived.isInvestmentProb,
+            subProb: derived.isSubstantiveProb,
+          });
+        }
+      } catch (err) {
+        if (isGeminiSafetyBlock(err)) {
+          console.warn(`[daily-v3] Safety-blocked candidate "${c.obj.name}" (${c.obj.objectId}) -> excluded`);
+          batchPurged.push({ c, reason: "gemini-prohibited-content", invProb: null, subProb: null });
+        } else {
+          batchRetryLater += 1;
+          console.warn(
+            `[daily-v3] Skipping "${c.obj.name}" after decision error (will retry next run):`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      }
+    });
+
+    const needSummary = batchAdmitted.filter(
+      ({ c }) => !c.primaryVer.skill.classification?.aiSummary,
+    );
+    if (needSummary.length > 0) {
+      await mapWithConcurrency(needSummary, 8, async ({ c, derived }) => {
+        try {
+          const res = await client.summarizeSkill({
+            name: c.obj.name,
+            description: c.primaryVer.skill.description || c.summary,
+            language: derived.language,
+            skillMd: c.primaryVer.ext.skillMd,
+          });
+          if (res.summary) c.summary = res.summary;
+          if (res.tags.length > 0) c.tags = res.tags;
+        } catch (err) {
+          console.warn(
+            `[daily-v3] Summary fallback to raw description for "${c.obj.name}":`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
       });
     }
-  }
 
-  for (const p of purgedList) {
-    v3Db
-      .prepare(
-        `INSERT OR REPLACE INTO excluded_fingerprints (
-          fingerprint, object_id, skill_id, name, source_url, reason,
-          is_investment_prob, is_substantive_prob, excluded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        p.c.fingerprint,
-        p.c.obj.objectId,
-        p.c.primaryVer.skill.id,
-        p.c.obj.name,
-        p.c.sourceUrl,
-        p.reason,
-        p.invProb,
-        p.subProb,
-        nowIso,
-      );
-    for (const v of p.c.versions) {
-      if (v.ext.zipPath) candidatePurgeZips.add(path.basename(v.ext.zipPath));
+    const embedDocs = batchAdmitted.map(({ c, derived }) =>
+      formatEmbeddingDocument(
+        c.obj.name,
+        [
+          c.summary,
+          c.tags.length > 0 ? `Tags: ${c.tags.join(", ")}` : "",
+          derived.markets.length > 0 ? `Markets: ${derived.markets.join(", ")}` : "",
+          c.primaryVer.ext.envVars.length > 0 ? `Env: ${c.primaryVer.ext.envVars.join(", ")}` : "",
+          c.primaryVer.ext.skillMd.slice(0, 1800),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      ),
+    );
+    let embedVectors: (Float32Array | null)[] = [];
+    if (batchAdmitted.length > 0) {
+      try {
+        embedVectors = await client.batchEmbedTexts(embedDocs, 768, 40);
+      } catch (batchErr) {
+        console.warn(
+          "[daily-v3] Batch embed failed, falling back to per-item embedding:",
+          batchErr instanceof Error ? batchErr.message : String(batchErr),
+        );
+        embedVectors = await mapWithConcurrency(embedDocs, 4, async (doc, idx) => {
+          try {
+            return await client.embedText(doc, 768);
+          } catch (itemErr) {
+            const bad = batchAdmitted[idx];
+            if (isGeminiSafetyBlock(itemErr)) {
+              batchPurged.push({ c: bad.c, reason: "gemini-prohibited-content", invProb: null, subProb: null });
+            } else {
+              batchRetryLater += 1;
+              console.warn(
+                `[daily-v3] Skipping "${bad.c.obj.name}" after embed error (will retry next run):`,
+                itemErr instanceof Error ? itemErr.message : String(itemErr),
+              );
+            }
+            return null;
+          }
+        });
+      }
     }
+
+    const readyAdmitted: { entry: (typeof batchAdmitted)[number]; vec: Float32Array }[] = [];
+    for (let i = 0; i < batchAdmitted.length; i += 1) {
+      const vec = embedVectors[i];
+      if (!vec) continue;
+      readyAdmitted.push({ entry: batchAdmitted[i], vec });
+    }
+
+    const committedAdmitted: { entry: (typeof batchAdmitted)[number]; vec: Float32Array }[] = [];
+    for (const item of readyAdmitted) {
+      const { entry, vec } = item;
+      if (entry.isCrossPlatformMerge) {
+        attachedAsVersion += 1;
+        committedAdmitted.push(item);
+        continue;
+      }
+      entry.c.view.embedding = vec;
+      const recalled = recallCrossPlatformCandidates(entry.c.view, existingViews, 3).filter((cand) =>
+        isCrossPlatformOrSameSlug(entry.c.view, cand.target),
+      );
+      let lineageTransientError = false;
+      for (const cand of recalled) {
+        try {
+          const lineage = await judgeCrossPlatformLineage(
+            client,
+            entry.c.view,
+            cand.target,
+            cand.sharedFiles,
+          );
+          if (lineage.sameSkillLineage) {
+            entry.targetObjectId = cand.target.objectId;
+            entry.isCrossPlatformMerge = true;
+            entry.decisionNewerHint = lineage.whichIsNewer;
+            attachedAsVersion += 1;
+            console.log(
+              `[daily-refresh] Cross-platform version merged: "${entry.c.obj.name}" -> "${cand.target.name}" (${cand.target.objectId}, p=${lineage.sameSkillProb.toFixed(2)}, ${lineage.whichIsNewer})`,
+            );
+            break;
+          }
+        } catch (err) {
+          if (!isGeminiSafetyBlock(err)) {
+            lineageTransientError = true;
+            batchRetryLater += 1;
+            console.warn(
+              `[daily-v3] Deferring "${entry.c.obj.name}" after transient lineage error (will retry next run):`,
+              err instanceof Error ? err.message : String(err),
+            );
+            break;
+          }
+          console.warn(
+            `[daily-v3] Lineage check safety-blocked for "${entry.c.obj.name}":`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      }
+      if (lineageTransientError) continue;
+      committedAdmitted.push(item);
+      if (!entry.isCrossPlatformMerge) {
+        existingViews.push(entry.c.view);
+      }
+    }
+
+    if (bucket) {
+      for (const { entry } of committedAdmitted) {
+        for (const v of entry.c.versions) {
+          if (!v.ext.zipPath) continue;
+          const zipBase = path.basename(v.ext.zipPath);
+          if (uploadedZipSet.has(zipBase)) continue;
+          const localZip = path.join(PACKAGES_DIR, zipBase);
+          if (fs.existsSync(localZip)) {
+            runStep(
+              `gcs-upload (${zipBase})`,
+              "gcloud",
+              ["storage", "cp", localZip, `gs://${bucket}/packages/${zipBase}`],
+            );
+            uploadedZipSet.add(zipBase);
+            uploadedZips.push(zipBase);
+          }
+        }
+      }
+    }
+
+    let batchActuallyAdmitted = 0;
+    v3Db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const { entry, vec } of committedAdmitted) {
+        const { c, derived, inputTokens, targetObjectId, isCrossPlatformMerge, decisionNewerHint } = entry;
+        const excludedNow =
+          checkLiveExcluded.get(c.fingerprint, targetObjectId, c.sourceUrl) !== undefined ||
+          checkLiveExcluded.get(c.fingerprint, c.obj.objectId, c.sourceUrl) !== undefined ||
+          c.versions.some((v) =>
+            v.skill.provenance.sources.some(
+              (s) => checkLiveExcluded.get(c.fingerprint, targetObjectId, s.url) !== undefined,
+            ),
+          );
+        if (excludedNow) {
+          skippedExcluded += 1;
+          continue;
+        }
+        batchActuallyAdmitted += 1;
+        const emb = quantizeInt8(vec);
+        const ps = c.primaryVer.skill;
+
+        const existingTarget = byObjectId.get(targetObjectId);
+        let incomingWinsPrimary = true;
+        if (isCrossPlatformMerge && existingTarget) {
+          const incAuthorCount = c.primaryVer.ext.files.filter((f) => !isPlatformWrapperFile(f.path)).length;
+          const exAuthorCount = existingTarget.files.filter((f) => !isPlatformWrapperFile(f.path)).length;
+          incomingWinsPrimary =
+            comparePrimaryVersion(
+              {
+                versionLabel: c.primaryVer.versionLabel,
+                authorFileCount: incAuthorCount,
+                downloads: c.obj.downloads,
+                publishedAt: c.primaryVer.publishedAt,
+              },
+              {
+                versionLabel: existingTarget.versionLabel,
+                authorFileCount: exAuthorCount,
+                downloads: existingTarget.downloads,
+                publishedAt: existingTarget.publishedAt,
+              },
+              decisionNewerHint,
+            ) < 0;
+        }
+
+        if (!existingTarget || incomingWinsPrimary) {
+          upsertObj.run(
+            targetObjectId,
+            c.obj.name,
+            ps.author ?? "",
+            c.summary,
+            c.primaryVer.versionId,
+            c.versions.length > 1 || isCrossPlatformMerge ? "multi-version" : "single",
+            derived.contentType,
+            derived.authTier,
+            derived.costStatus,
+            derived.accessPricing,
+            c.primaryVer.ext.skillMdSource === "zip"
+              ? c.primaryVer.ext.packageCompleteness === "partial"
+                ? "partial-package"
+                : "code-inspected"
+              : "doc-claimed",
+            derived.language,
+            Number(derived.qualityScore.toFixed(3)),
+            c.obj.downloads,
+            c.obj.installs,
+            c.obj.sources.length,
+            c.versions.length,
+            String(ps.stats.firstSeen),
+            c.primaryVer.publishedAt || String(ps.stats.lastUpdated),
+            JSON.stringify(c.obj.links),
+            JSON.stringify({
+              model: "gemini-decision-1",
+              promptVersion: V3_DECISION_PROMPT_VERSION,
+              decidedAt: nowIso,
+              inputTokens,
+            }),
+            emb,
+          );
+
+          delFacets.run(targetObjectId);
+          for (const m of derived.markets) insFacet.run(targetObjectId, "market", m, 1.0);
+          for (const a of derived.assetClasses) insFacet.run(targetObjectId, "asset_class", a, 1.0);
+          for (const f of derived.families) insFacet.run(targetObjectId, "family", f, 1.0);
+          for (const t of c.tags) {
+            if (t.trim()) insFacet.run(targetObjectId, "tag", t.trim(), 1.0);
+          }
+          for (const ev of c.primaryVer.ext.envVars) insFacet.run(targetObjectId, "env_var", ev, 1.0);
+          const canonicalView = { ...c.view, objectId: targetObjectId, embedding: vec };
+          byObjectId.set(targetObjectId, canonicalView);
+          const viewIdx = existingViews.findIndex((v) => v.objectId === targetObjectId);
+          if (viewIdx >= 0) existingViews[viewIdx] = canonicalView;
+          else existingViews.push(canonicalView);
+        }
+
+        if (incomingWinsPrimary) {
+          resetPrimaryVer.run(targetObjectId);
+        }
+        for (const v of c.versions) {
+          const zipKey = v.ext.zipPath ? toGcsObjectKey(v.ext.zipPath) : null;
+          const accessProfile = accessProfileFor(v.skill.id);
+          const vSrc = v.skill.provenance.sources.at(0);
+          upsertVer.run(
+            v.versionId,
+            targetObjectId,
+            v.skill.id,
+            v.versionLabel,
+            v.labelSource,
+            v.publishedAt,
+            v.selectionReason,
+            incomingWinsPrimary && v.isPrimary ? 1 : 0,
+            v.downloads,
+            v.ext.skillMd,
+            v.ext.entryPath,
+            v.skill.package?.rootDir ?? "",
+            JSON.stringify(v.ext.files),
+            JSON.stringify({
+              skillMdSha256: v.skillMdSha256 ?? vSrc?.skillMdSha256 ?? null,
+              packageSha256: v.packageSha256 ?? vSrc?.packageSha ?? null,
+              cleanPackageSha256: v.cleanPackageSha256,
+              fuzzyHash: vSrc?.fuzzyHash ?? null,
+              tokenCount: vSrc?.tokenCount ?? v.skill.quality.tokenCount,
+              packageFetchMethod: v.ext.packageFetchMethod,
+              packageCompleteness: v.ext.packageCompleteness,
+              packageIncompleteReason: v.ext.packageIncompleteReason,
+              omittedFileCount: v.ext.omittedFileCount,
+            }),
+            zipKey,
+            v.packageSha256,
+            v.cleanPackageSha256,
+            v.skillMdSha256,
+            v.frontmatterName,
+            accessProfile ? JSON.stringify(accessProfile) : null,
+          );
+          upsertLegacy.run(v.skill.id, targetObjectId, v.versionId, "daily-v3");
+        }
+
+        for (const sid of c.obj.legacySkillIds) {
+          ignoreLegacy.run(sid, targetObjectId, c.primaryVer.versionId, "daily-v3-legacy");
+        }
+        if (targetObjectId !== c.obj.objectId) {
+          upsertLegacy.run(c.obj.objectId, targetObjectId, c.primaryVer.versionId, "daily-v3-merged");
+        }
+
+        const existingSrcKeys = new Set(
+          (selObjSources.all(targetObjectId) as { version_id: string | null; platform: string; url: string }[]).map(
+            (s) => `${s.version_id ?? ""}|${s.platform}|${s.url}`,
+          ),
+        );
+        for (const v of c.versions) {
+          for (const s of v.skill.provenance.sources) {
+            const key = `${v.versionId}|${s.platform}|${s.url}`;
+            if (existingSrcKeys.has(key)) continue;
+            existingSrcKeys.add(key);
+            insSrc.run(
+              targetObjectId,
+              v.versionId,
+              s.platform,
+              s.url,
+              s.repo ?? s.path,
+              resolveSourceAuthor(s, v.skill),
+              s.githubMeta?.downloads ?? 0,
+              s.githubMeta?.stars ?? null,
+              s.githubMeta?.forks ?? null,
+              s.githubMeta?.license ?? null,
+              s.safety ? JSON.stringify(s.safety) : null,
+              s.sourceEvaluation ? JSON.stringify(s.sourceEvaluation) : null,
+              String(s.crawledAt),
+            );
+          }
+        }
+
+        const verCount = (cntVerStmt.get(targetObjectId) as { c: number }).c;
+        const srcCount = (cntSrcStmt.get(targetObjectId) as { c: number }).c;
+        updObjCounts.run(verCount, srcCount, verCount > 1 ? "multi-version" : "single", targetObjectId);
+
+        if (!existingTarget || incomingWinsPrimary) {
+          upsertFtsRow(v3Db, {
+            objectId: targetObjectId,
+            name: c.obj.name,
+            summary: c.summary,
+            tags: c.tags,
+            envVars: c.primaryVer.ext.envVars,
+            skillMd: c.primaryVer.ext.skillMd,
+          });
+        }
+
+        allAddedEntries.push({
+          name: c.obj.name,
+          source: c.primaryVer.skill.provenance.sources.at(0)?.platform ?? "unknown",
+          assetClass: derived.assetClasses.at(0) ?? null,
+          updated: isCrossPlatformMerge || c.deterministicTargetId !== null,
+        });
+      }
+
+      for (const p of batchPurged) {
+        insExcluded.run(
+          p.c.fingerprint,
+          p.c.obj.objectId,
+          p.c.primaryVer.skill.id,
+          p.c.obj.name,
+          p.c.sourceUrl,
+          p.reason,
+          p.invProb,
+          p.subProb,
+          nowIso,
+        );
+        for (const v of p.c.versions) {
+          if (v.ext.zipPath) candidatePurgeZips.add(path.basename(v.ext.zipPath));
+        }
+        allDeletedEntries.push({
+          name: p.c.obj.name,
+          source: p.c.primaryVer.skill.provenance.sources.at(0)?.platform ?? "unknown",
+          reason: p.reason,
+        });
+      }
+      v3Db.exec("COMMIT");
+    } catch (err) {
+      try {
+        v3Db.exec("ROLLBACK");
+      } catch {
+      }
+      v3Db.close();
+      throw err;
+    }
+
+    totalAdmitted += batchActuallyAdmitted;
+    totalPurged += batchPurged.length;
+    totalRetryLater += batchRetryLater;
+    totalEvaluated += batchActuallyAdmitted + batchPurged.length;
+    console.log(
+      `[daily-v3] Batch ${batchIdx + 1}/${totalBatches} committed (${Math.min((batchIdx + 1) * batchSize, candidates.length)}/${candidates.length}): +${batchActuallyAdmitted} admitted, ${batchPurged.length} purged${batchRetryLater > 0 ? `, ${batchRetryLater} retry-later` : ""} (cumulative: ${totalAdmitted} admitted, ${totalPurged} purged)`,
+    );
   }
 
   const corpusAfter = (v3Db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
   const netDelta = corpusAfter - corpusBefore;
-  reportId = nowIso.replace(/[:.]/g, "-");
-  const addedEntries = admittedList.map((entry) => ({
-    name: entry.c.obj.name,
-    source: entry.c.primaryVer.skill.provenance.sources.at(0)?.platform ?? "unknown",
-    assetClass: entry.derived.assetClasses.at(0) ?? null,
-    updated: entry.isCrossPlatformMerge || entry.c.deterministicTargetId !== null,
-  }));
-  const deletedEntries = purgedList.map((p) => ({
-    name: p.c.obj.name,
-    source: p.c.primaryVer.skill.provenance.sources.at(0)?.platform ?? "unknown",
-    reason: p.reason,
-  }));
+  const reportId = nowIso.replace(/[:.]/g, "-");
 
   const reportObj = {
     date: nowIso.slice(0, 10),
@@ -1065,28 +1199,29 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     corpusBefore,
     corpusAfter,
     netDelta,
-    classifiedNew: candidates.length,
-    addedCount: addedEntries.length,
-    deletedCount: deletedEntries.length,
-    removedRealCount: deletedEntries.length,
+    classifiedNew: totalEvaluated,
+    addedCount: allAddedEntries.length,
+    deletedCount: allDeletedEntries.length,
+    removedRealCount: allDeletedEntries.length,
     churnedCount: 0,
     deploy: "local-only",
     stages: {
       crawl: opts.skipCrawl ? "skipped" : "ok",
-      decide: "ok",
+      decide: totalRetryLater > 0 ? "partial" : "ok",
       gcs: uploadedZips.length > 0 ? "ok" : "noop",
       index: "ok",
     },
-    added: addedEntries,
-    deleted: deletedEntries,
+    added: allAddedEntries,
+    deleted: allDeletedEntries,
     summary: {
-      evaluated: candidates.length,
-      admitted: admittedList.length,
+      evaluated: totalEvaluated,
+      admitted: totalAdmitted,
       attachedAsVersion,
-      purged: purgedList.length,
+      purged: totalPurged,
       skippedKnown,
       refreshedMetadata,
       skippedExcluded,
+      retryLater: totalRetryLater,
       decisionInputTokens: client.stats.decisionInputTokens,
       decisionOutputTokens: client.stats.decisionOutputTokens,
     },
@@ -1094,15 +1229,6 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   v3Db
     .prepare("INSERT OR REPLACE INTO update_reports VALUES (?, ?, ?)")
     .run(reportId, nowIso, JSON.stringify(reportObj));
-  v3Db.exec("COMMIT");
-  } catch (err) {
-    try {
-      v3Db.exec("ROLLBACK");
-    } catch {
-    }
-    v3Db.close();
-    throw err;
-  }
 
   let deletedLocalZips = 0;
   const checkZipRef = v3Db.prepare("SELECT 1 FROM object_versions WHERE zip_key = ? LIMIT 1");
@@ -1120,10 +1246,10 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   v3Db.close();
 
   return {
-    evaluated: candidates.length,
-    admitted: admittedList.length,
+    evaluated: totalEvaluated,
+    admitted: totalAdmitted,
     attachedAsVersion,
-    purged: purgedList.length,
+    purged: totalPurged,
     skippedKnown,
     refreshedMetadata,
     skippedExcluded,

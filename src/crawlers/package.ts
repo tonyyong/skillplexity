@@ -196,6 +196,9 @@ export function zipStat(buf: Uint8Array): { entries: number; totalUncompressed: 
   if (eocd < 0) return null;
   const cdCount = readU16(buf, eocd + 10);
   let off = readU32(buf, eocd + 16);
+  if (cdCount === 0xffff || off === 0xffffffff) {
+    return { entries: MAX_FILES + 1, totalUncompressed: MAX_TOTAL_DECOMPRESSED + 1 };
+  }
   let entries = 0;
   let total = 0;
   for (let i = 0; i < cdCount; i++) {
@@ -208,16 +211,26 @@ export function zipStat(buf: Uint8Array): { entries: number; totalUncompressed: 
   return { entries, totalUncompressed: total };
 }
 
-export function safeUnzip(buf: Uint8Array): Record<string, Uint8Array> | null {
+export type SafeUnzipResult =
+  | { ok: true; entries: Record<string, Uint8Array> }
+  | { ok: false; oversize: boolean };
+
+export function safeUnzipWithReason(buf: Uint8Array): SafeUnzipResult {
   const stat = zipStat(buf);
-  if (!stat) return null;
-  if (stat.entries > MAX_FILES) return null;
-  if (stat.totalUncompressed > MAX_TOTAL_DECOMPRESSED) return null;
-  try {
-    return unzipSync(buf);
-  } catch {
-    return null;
+  if (!stat) return { ok: false, oversize: false };
+  if (stat.entries > MAX_FILES || stat.totalUncompressed > MAX_TOTAL_DECOMPRESSED) {
+    return { ok: false, oversize: true };
   }
+  try {
+    return { ok: true, entries: unzipSync(buf) };
+  } catch {
+    return { ok: false, oversize: false };
+  }
+}
+
+export function safeUnzip(buf: Uint8Array): Record<string, Uint8Array> | null {
+  const res = safeUnzipWithReason(buf);
+  return res.ok ? res.entries : null;
 }
 
 export async function fetchZipBuffer(

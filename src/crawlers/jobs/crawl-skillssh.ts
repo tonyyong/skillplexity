@@ -152,15 +152,55 @@ async function fetchRepoTreeSkillPaths(
   }
 }
 
+const GH_SHA_RE = /^[0-9a-f]{40}$/i;
+
+async function resolveGithubCommitSha(
+  owner: string,
+  repo: string,
+  ref: string,
+  token: string | undefined,
+  shaCache: Map<string, string | null>,
+): Promise<string | null> {
+  if (GH_SHA_RE.test(ref)) return ref;
+  const key = `${owner.toLowerCase()}/${repo.toLowerCase()}@${ref}`;
+  if (shaCache.has(key)) return shaCache.get(key) ?? null;
+  if (!token) return null;
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(ref)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github.sha",
+          "User-Agent": "Skillplexity/1.0",
+        },
+      },
+    );
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 422) shaCache.set(key, null);
+      return null;
+    }
+    const sha = (await res.text()).trim();
+    const valid = GH_SHA_RE.test(sha) ? sha : null;
+    shaCache.set(key, valid);
+    return valid;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveSkillContent(
   entry: SkillsshEntry,
   token: string | undefined,
   treeCache: Map<string, { branch: string; paths: string[] } | null>,
+  shaCache: Map<string, string | null>,
 ): Promise<{ branch: string; filePath: string; content: string } | null> {
+  const pinnedHead = await resolveGithubCommitSha(entry.owner, entry.repo, "HEAD", token, shaCache);
+  const headRef = pinnedHead ?? "HEAD";
   for (const cand of candidateGithubPathsForSlug(entry.slug)) {
-    const rawUrl = `https://raw.githubusercontent.com/${entry.owner}/${entry.repo}/HEAD/${encodeGithubPath(cand)}`;
+    const rawUrl = `https://raw.githubusercontent.com/${entry.owner}/${entry.repo}/${encodeURIComponent(headRef)}/${encodeGithubPath(cand)}`;
     const text = await fetchText(rawUrl);
-    if (text) return { branch: "HEAD", filePath: cand, content: text };
+    if (text) return { branch: headRef, filePath: cand, content: text };
   }
   if (token) {
     const tree = await fetchRepoTreeSkillPaths(entry.owner, entry.repo, token, treeCache);
@@ -170,17 +210,19 @@ async function resolveSkillContent(
         tree.paths.find((p) => p.toLowerCase().includes(`/${slugLower}/skill.md`) || p.toLowerCase() === `${slugLower}/skill.md`) ??
         (tree.paths.length === 1 ? tree.paths[0] : null);
       if (matched) {
-        const rawUrl = `https://raw.githubusercontent.com/${entry.owner}/${entry.repo}/${encodeURIComponent(tree.branch)}/${encodeGithubPath(matched)}`;
+        const pinnedBranch =
+          pinnedHead ?? (await resolveGithubCommitSha(entry.owner, entry.repo, tree.branch, token, shaCache)) ?? tree.branch;
+        const rawUrl = `https://raw.githubusercontent.com/${entry.owner}/${entry.repo}/${encodeURIComponent(pinnedBranch)}/${encodeGithubPath(matched)}`;
         const text = await fetchText(rawUrl);
-        if (text) return { branch: tree.branch, filePath: matched, content: text };
+        if (text) return { branch: pinnedBranch, filePath: matched, content: text };
       }
       return null;
     }
   }
   if (entry.slug.toLowerCase() === entry.repo.toLowerCase()) {
-    const rootUrl = `https://raw.githubusercontent.com/${entry.owner}/${entry.repo}/HEAD/SKILL.md`;
+    const rootUrl = `https://raw.githubusercontent.com/${entry.owner}/${entry.repo}/${encodeURIComponent(headRef)}/SKILL.md`;
     const rootText = await fetchText(rootUrl);
-    if (rootText) return { branch: "HEAD", filePath: "SKILL.md", content: rootText };
+    if (rootText) return { branch: headRef, filePath: "SKILL.md", content: rootText };
   }
   return null;
 }
@@ -243,9 +285,10 @@ async function main() {
   console.log(`   ${candidates.length} slug-matched investment candidates from skills.sh`);
 
   const treeCache = new Map<string, { branch: string; paths: string[] } | null>();
+  const shaCache = new Map<string, string | null>();
   const rawSkills: RawSkill[] = [];
   for (const c of candidates) {
-    const resolved = await resolveSkillContent(c, token, treeCache);
+    const resolved = await resolveSkillContent(c, token, treeCache, shaCache);
     await new Promise((r) => setTimeout(r, 80));
     if (!resolved) continue;
     const repoFull = `${c.owner}/${c.repo}`;

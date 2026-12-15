@@ -2,13 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
 import { buildSkillDecisionInput } from "../../src/core/decision-questions.js";
+import { isGeminiSafetyBlock } from "../../src/pipeline/daily-refresh.js";
 import {
   backfillPackages,
   createCachedDownloader,
   fetchGithubSubdirPackage,
   resolveDownloadUrl,
 } from "../../src/crawlers/backfill.js";
-import { fetchZipBuffer } from "../../src/crawlers/package.js";
+import { fetchZipBuffer, MAX_FILES, safeUnzipWithReason } from "../../src/crawlers/package.js";
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
 import { partitionStages } from "../../src/pipeline/daily-crawl.js";
@@ -515,5 +516,22 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     });
     expect(completePrompt).not.toContain("Package Completeness:");
     expect(completePrompt).toContain("Missing Referenced Scripts/Data Not In Package: scripts/calc.py");
+
+    const manyFiles: Record<string, Uint8Array> = {};
+    const tiny = strToU8("x");
+    for (let i = 0; i < MAX_FILES + 5; i++) {
+      manyFiles[`repo-main/f${i}.md`] = tiny;
+    }
+    const hugeCountZip = zipSync(manyFiles, { level: 0 });
+    expect(safeUnzipWithReason(hugeCountZip)).toEqual({ ok: false, oversize: true });
+    expect(safeUnzipWithReason(new Uint8Array([1, 2, 3]))).toEqual({ ok: false, oversize: false });
+
+    const cachedMany = createCachedDownloader(async () => ({ ok: true, buf: hugeCountZip }));
+    const cachedRes = await cachedMany("https://codeload.github.com/acme/huge-registry/zip/main", {}, "skills/a", "SKILL.md");
+    expect(cachedRes).toMatchObject({ kind: "failed", status: -1, permanent: true, oversize: true });
+
+    expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 400: {"error":{"code":"prohibited_content"}}'))).toBe(true);
+    expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: safety service unavailable"))).toBe(false);
+    expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: Service Unavailable"))).toBe(false);
   });
 });

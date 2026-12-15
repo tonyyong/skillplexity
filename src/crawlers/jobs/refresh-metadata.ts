@@ -105,6 +105,7 @@ interface CachedRepoInfo {
 
 interface ClawhubResponse {
   skill?: {
+    slug?: string;
     updatedAt?: number;
     stats?: {
       stars?: number;
@@ -115,6 +116,7 @@ interface ClawhubResponse {
       versions?: number;
     };
   };
+  owner?: { handle?: string; displayName?: string };
   latestVersion?: { version?: string; createdAt?: number };
 }
 
@@ -177,12 +179,38 @@ async function refreshGithub(
   return true;
 }
 
-async function refreshClawhub(src: ProvenanceSource): Promise<boolean> {
+async function refreshClawhub(src: ProvenanceSource, skill: CanonicalSkill): Promise<boolean> {
   const raw = (src.path || "").replace(/^clawhub:/, "") || src.url || "";
   const slug = raw.split(/[?#]/)[0].split("/").filter(Boolean).pop();
   if (!slug) return false;
   const d = (await getJSON(`https://clawhub.ai/api/skill?slug=${encodeURIComponent(slug)}`)) as ClawhubResponse | null;
   if (!d?.skill) return false;
+  const handle = d.owner?.handle?.trim();
+  const displayName = d.owner?.displayName?.trim() || "";
+  const canonicalSlug = d.skill.slug?.trim() || slug;
+  if (
+    handle &&
+    handle.toLowerCase() !== "unknown" &&
+    handle.toLowerCase() !== "skills" &&
+    canonicalSlug.toLowerCase() === slug.toLowerCase()
+  ) {
+    const curAuthor = (skill.author ?? "").trim().toLowerCase();
+    const authorSafe =
+      !curAuthor ||
+      curAuthor === "unknown" ||
+      curAuthor === handle.toLowerCase() ||
+      (displayName.length > 0 && curAuthor === displayName.toLowerCase());
+    if (authorSafe && /^https?:\/\/(?:www\.)?clawhub\.ai\/(?:skills|unknown)\//i.test(src.url)) {
+      const oldUrl = src.url;
+      src.url = `https://clawhub.ai/${handle}/${canonicalSlug}`;
+      if (skill.package?.source.url === oldUrl) {
+        skill.package.source.url = src.url;
+      }
+    }
+    if (!curAuthor || curAuthor === "unknown") {
+      skill.author = handle;
+    }
+  }
   const st = d.skill.stats || {};
   const lv = d.latestVersion || {};
   const prev = (src.githubMeta || {}) as GitHubMeta;
@@ -246,7 +274,7 @@ async function main() {
         if (src.platform === "github" || src.platform === "skillssh" || src.platform === "agentskill" || ownerRepo(src.url)) {
           ok = await refreshGithub(src, ghHeaders, repoCache);
         } else if (src.platform === "clawhub") {
-          ok = await refreshClawhub(src);
+          ok = await refreshClawhub(src, s);
         }
       } catch {
         ok = false;

@@ -341,6 +341,16 @@ const objectHref = (id) => `#/object/${encodeURIComponent(id)}`;
 let libRequest = 0;
 let objRequest = 0;
 let mdRequest = 0;
+let fileInspectionEnabledPromise = null;
+
+function isFileInspectionEnabled() {
+  if (!fileInspectionEnabledPromise) {
+    fileInspectionEnabledPromise = getJSON(`${API}/health`)
+      .then((h) => Boolean(h && h.fileInspectionEnabled === true))
+      .catch(() => false);
+  }
+  return fileInspectionEnabledPromise;
+}
 
 async function renderLibrary() {
   app.innerHTML = `<div class="wrap">
@@ -534,25 +544,27 @@ async function renderDetail(id) {
   const object = await getJSON(`${API}/objects/resolve?skillId=${encodeURIComponent(s.id)}`);
   if (mine !== objRequest || location.hash !== expectedHash) return;
   const oid = object && object.objectId ? object.objectId : null;
-  const [v, o] = oid
+  const [v, o, allowFiles] = oid
     ? await Promise.all([
         getJSON(`${API}/objects/${encodeURIComponent(oid)}/wiki`),
         getJSON(`${API}/objects/${encodeURIComponent(oid)}`),
+        isFileInspectionEnabled(),
       ])
-    : [null, null];
+    : [null, null, await isFileInspectionEnabled()];
   if (mine !== objRequest || location.hash !== expectedHash) return;
-  renderEnrichedDetail(s, v && !v.error ? v : null, o && !o.error ? o : null);
+  renderEnrichedDetail(s, v && !v.error ? v : null, o && !o.error ? o : null, allowFiles);
 }
 
 async function renderObject(objectId, versionId) {
   const mine = ++objRequest;
   const expectedHash = location.hash;
   app.innerHTML = `<div class="detail"><div class="loading">Loading skill…</div></div>`;
-  const [v, o] = await Promise.all([
+  const [v, o, allowFiles] = await Promise.all([
     getJSON(
       `${API}/objects/${encodeURIComponent(objectId)}/wiki${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`,
     ),
     getJSON(`${API}/objects/${encodeURIComponent(objectId)}`),
+    isFileInspectionEnabled(),
   ]);
   if (mine !== objRequest || location.hash !== expectedHash) return;
   if (!v || v.error) {
@@ -563,7 +575,7 @@ async function renderObject(objectId, versionId) {
   const skillId = v.primarySkillId || verMatch?.skillId || null;
   const s = skillId ? await getJSON(`${API}/skills/${encodeURIComponent(skillId)}`) : null;
   if (mine !== objRequest || location.hash !== expectedHash) return;
-  renderEnrichedDetail(s && !s.error ? s : null, v, o && !o.error ? o : null);
+  renderEnrichedDetail(s && !s.error ? s : null, v, o && !o.error ? o : null, allowFiles);
 }
 
 function objectSourceCard(os) {
@@ -635,7 +647,7 @@ function sourceCard(src) {
   </div>`;
 }
 
-function renderEnrichedDetail(s, v, o) {
+function renderEnrichedDetail(s, v, o, allowFiles = false) {
   const objVersionsById = new Map((o?.versions || []).map((ov) => [ov.versionId, ov]));
   const rawVersions = (v?.versions && v.versions.length ? v.versions : o?.versions) || [];
   const versions = rawVersions.map((ver) => {
@@ -730,11 +742,15 @@ function renderEnrichedDetail(s, v, o) {
         ? `<span class="pill">${esc(activeVersion.displayLabel)}</span>`
         : "";
 
-  const showFiles = v ? (activeVersion?.hasOwnFiles ?? v.hasOwnFiles) !== false : true;
+  const showFiles = allowFiles && (v ? (activeVersion?.hasOwnFiles ?? v.hasOwnFiles) !== false : true);
   const sourcesTitle =
     activeVersion && versions.length > 1
       ? `Sources for ${activeVersion.shortLabel} (${activeSourcesCount})`
       : `Sources (${activeSourcesCount})`;
+  const primaryColumnHtml = allowFiles
+    ? `<div class="section"><h2>SKILL.md</h2><div id="md" class="mdview">${s && showFiles ? "Loading…" : s ? '<p class="faint">SKILL.md content is not bundled in this index snapshot. Visit the upstream source link below.</p>' : '<p class="faint">SKILL.md content not stored.</p>'}</div></div>
+        <div class="section"><h2>Package files</h2><div id="tree" class="tree"></div></div>`
+    : `<div class="section"><h2>${esc(sourcesTitle)}</h2>${activeSourcesCount ? sourcesHtml : '<p class="faint">No upstream source links available for this version.</p>'}<p class="faint" style="margin-top:12px">Skillplexity links directly to upstream publishers and does not serve third-party skill files publicly.</p></div>`;
 
   app.innerHTML = `<div class="detail">
     <a class="back" href="#/">‹ Back to skills</a>
@@ -753,14 +769,13 @@ function renderEnrichedDetail(s, v, o) {
     ${tagsHtml}
     <div class="detail-grid">
       <div>
-        <div class="section"><h2>SKILL.md</h2><div id="md" class="mdview">${s && showFiles ? "Loading…" : s ? '<p class="faint">SKILL.md content is not bundled in this index snapshot. Visit the upstream source link below.</p>' : '<p class="faint">SKILL.md content not stored.</p>'}</div></div>
-        <div class="section"><h2>Package files</h2><div id="tree" class="tree"></div></div>
+        ${primaryColumnHtml}
       </div>
       <div>
         <div class="section"><h2>Metadata</h2>${metaRows ? `<table class="meta">${metaRows}</table>` : '<p class="faint">No detailed metadata available.</p>'}</div>
       </div>
     </div>
-    ${activeSourcesCount ? `<div class="section"><h2>${esc(sourcesTitle)}</h2>${sourcesHtml}</div>` : ""}
+    ${allowFiles && activeSourcesCount ? `<div class="section"><h2>${esc(sourcesTitle)}</h2>${sourcesHtml}</div>` : ""}
   </div>`;
 
   const verSel = $("#obj-version");
@@ -770,11 +785,13 @@ function renderEnrichedDetail(s, v, o) {
   }
 
   ++mdRequest;
-  const treeFiles = (s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
-  if (s && showFiles) {
-    renderSkillMd(s.id, "SKILL.md");
+  if (allowFiles) {
+    const treeFiles = (s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
+    if (s && showFiles) {
+      renderSkillMd(s.id, "SKILL.md");
+    }
+    renderTree(s?.id || "", treeFiles);
   }
-  renderTree(s?.id || "", treeFiles);
 }
 
 async function renderSkillMd(id, filePath) {

@@ -4,7 +4,7 @@
 
 ## 1. Local Quickstart (Zero API Keys Required)
 
-Skillplexity ships with a compact demo corpus (`data/demo/skills-demo.db`, `< 500 KB`) so you can run the UI, API, and test suite immediately after cloning.
+Skillplexity ships with a compact demo corpus (`data/demo/skills-demo.db`, `< 500 KB`) so you can run the UI, REST API, `/mcp` endpoint, and test suite immediately after cloning.
 
 ```bash
 git clone https://github.com/tonyyong/skillplexity.git
@@ -13,7 +13,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000/`. Browse, all 7 facet filters, detail inspection, and offline SQLite FTS5 search work out of the box with zero secrets.
+Open `http://localhost:3000/`. Browse, all 7 facet filters, detail inspection, offline SQLite FTS5 search, `/api/objects/:objectId/install`, and `POST /mcp` work out of the box with zero secrets.
 
 To enable full 2-stage hybrid semantic search (768d embeddings + `gemini-decision-1` precision gate):
 
@@ -44,7 +44,7 @@ Override the database location at runtime with `SKILLS_DB_PATH=/path/to/skills-v
 
 ## 3. Docker Build & Local Container Smoke Test
 
-The repository root `Dockerfile` uses `node:24-bookworm-slim` (for built-in `node:sqlite`, zero C++ build toolchain required) and packages only the compiled runtime deps (`hono`, `fflate`, `tsx`), `src/`, `web/`, and the SQLite database.
+The repository root `Dockerfile` uses `node:24-bookworm-slim` (for built-in `node:sqlite`, zero C++ build toolchain required) and sets `ENABLE_PACKAGE_DOWNLOAD=false` and `ENABLE_FILE_INSPECTION=false` by default so public containers never redistribute third-party files.
 
 > Before building a container image with a locally updated `data/corpus/skills-v3.db`, ensure the SQLite database is checkpointed out of WAL mode (`PRAGMA journal_mode = DELETE; VACUUM;`) so it can be opened read-only inside immutable container layers.
 
@@ -53,7 +53,7 @@ docker build -t skillplexity:local .
 docker run --rm -p 8080:8080 skillplexity:local
 ```
 
-Verify readiness:
+Verify readiness and public file denial:
 
 ```bash
 curl -fsS http://localhost:8080/health
@@ -61,7 +61,7 @@ curl -fsS http://localhost:8080/health
 
 ---
 
-## 4. Google Cloud Run Deployment
+## 4. Google Cloud Run & Canonical Domain Setup
 
 ### Deploy Service
 ```bash
@@ -73,10 +73,16 @@ gcloud run deploy skillplexity \
   --min-instances 0
 ```
 
-> Always prefer `--update-env-vars` over `--set-env-vars` when updating runtime environment variables (such as `GEMINI_API_KEY`) so existing secrets are preserved across deploys.
+> Always prefer `--update-env-vars` over `--set-env-vars` when updating runtime environment variables (such as `GEMINI_API_KEY`, `GITHUB_TOKEN`, or `PACKAGE_DOWNLOAD_TOKEN`) so existing secrets are preserved across deploys.
 
-### Optional Self-Hosted Object Storage
-Self-hosting operators who want optional GCS-backed file inspection can configure `SKILL_PACKAGES_BUCKET=<YOUR_BUCKET>` and grant the Cloud Run service account read-only `roles/storage.objectViewer` on that bucket.
+### Canonical Apex Origin (`https://skillplexity.com`)
+* Map the apex domain `skillplexity.com` directly to Cloud Run (using DNS-only `A`/`AAAA` records until Google's managed TLS certificate provisions cleanly).
+* Configure Cloudflare Single Redirect for `www.skillplexity.com` -> `https://skillplexity.com` with status **`308`** and **Preserve query string** enabled so API and MCP `POST /mcp` calls never hit body-dropping `301`/`302` redirects.
+* Because Cloud Run scales stateless container instances horizontally, the in-process rate limiter (`src/server/rate-limit.ts`) enforces per-instance quotas; complement it with Cloudflare edge rate rules on `/api/*` and `/mcp`.
+
+### Optional Private Storage & Evaluation Access
+* Keep `ENABLE_FILE_INSPECTION=false` and `ENABLE_PACKAGE_DOWNLOAD=false` on all public deployments.
+* For private self-hosted deployments or internal `skill-eval` callers, configure `SKILL_PACKAGES_BUCKET=<YOUR_BUCKET>` (with `roles/storage.objectViewer`) and authenticate private requests with `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
 
 ---
 
@@ -106,8 +112,12 @@ A ready-to-edit template lives at `deploy/com.skillplexity.daily-refresh.plist.e
 | Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | For hybrid search & pipeline | *(unset)* | Enables `gemini-decision-1`, `gemini-embedding-2`, and `gemini-3.5-flash-lite`. |
-| `GITHUB_TOKEN` | For GitHub crawl & metadata refresh | *(unset)* | Required by `crawl-investment` and `refresh-metadata` for GitHub API access. |
+| `GITHUB_TOKEN` | For GitHub crawl & live GitHub verification | *(unset)* | Required by crawlers and improves GitHub API rate limits for `/api/objects/:objectId/install`. |
 | `SKILLS_DB_PATH` | No | `data/corpus/skills-v3.db` (fallback: `data/demo/skills-demo.db`) | Path to the SQLite corpus file. |
-| `SKILL_PACKAGES_BUCKET` | No | *(unset)* | Optional GCS bucket name for self-hosted deployments. |
+| `SKILL_PACKAGES_BUCKET` | No | *(unset)* | Optional GCS bucket name for private self-hosted deployments. |
 | `GCS_ACCESS_TOKEN` | No | *(GCE metadata)* | Optional explicit OAuth token for GCS outside Cloud Run. |
+| `ENABLE_FILE_INSPECTION` | No | `false` | Set to `true` only on private deployments to allow public `/skills/:id/file` reads and SPA previews. |
+| `ENABLE_PACKAGE_DOWNLOAD` | No | `false` | Set to `true` only on private deployments to allow public `package.zip` downloads. |
+| `PACKAGE_DOWNLOAD_TOKEN` | No | *(unset)* | Shared Bearer token permitting authenticated internal callers (e.g., `skill-eval`) to access `/skills/:id/file` and `package.zip` on public deployments. |
+| `MCP_ALLOWED_ORIGINS` | No | *(unset)* | Comma-separated extra allowed `Origin` values for `/mcp` Streamable HTTP requests (defaults include `https://skillplexity.com` and `localhost`). |
 | `PORT` | No | `3000` (`8080` in Docker) | HTTP listen port. |

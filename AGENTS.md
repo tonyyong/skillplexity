@@ -19,7 +19,7 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 ## Tech Stack & Versions
 
 - **Runtime**: Node.js 24+ (built-in `node:sqlite` + native `fetch`; never install `better-sqlite3`).
-- **Production Dependencies**: Strictly minimal (`hono`, `fflate`, `tsx`).
+- **Production Dependencies**: Strictly minimal (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`).
 - **Gemini APIs**: `gemini-decision-1` (`v1beta/decisions`), `gemini-embedding-2` (`v1beta`), `gemini-3.5-flash-lite` (`v1/interactions`, `store: false`). Never introduce deprecated `gemini-2.5-*` / `2.0-*` / `1.5-*` or legacy AI SDKs (`ai`, `@ai-sdk/*`).
 - **Frontend**: Dependency-free vanilla SPA in `web/` (`index.html`, `app.js`, `style.css`).
 

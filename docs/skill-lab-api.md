@@ -1,0 +1,194 @@
+# Skill Lab API
+
+Design and implementation specification for Skillplexity · Accepted · 2026-12-14 · Baseline `47c5aec`
+
+## Product decision
+
+An investor asks an agent to find a free skill that compares three years of US 10-K filings without an API key. The agent should show a small ranked shortlist, explain which requirements the evidence supports, and offer a way to install one specific skill from its publisher. A local client can complete the installation after confirmation. A chat client without local tools hands the user a command or a source page.
+
+Skillplexity owns discovery, attribution, and source resolution. The local client owns consent, choice of directory, credentials, download, and installation. The upstream provider supplies the files. The public service never executes an installer, proxies a package, issues a storage URL, or returns third-party file contents. Existing private ingestion and authenticated internal evaluation are separate concerns. Review upstream terms, licenses, attribution, and removal requests independently of the delivery path.
+
+The first release covers GitHub and native ClawHub targets. Keep other providers discoverable. Defer a proprietary CLI, user accounts, paid ranking, automatic upgrades, a new search model, and a remote write tool. Installation success means the target client can discover the selected skill. Runtime dependencies and investment performance remain separate questions.
+
+## What exists and what needs work
+
+Read [HTTP API](api.md), [architecture](architecture.md), [deployment](deployment.md), and [data policy](../DATA_POLICY.md) alongside this specification.
+
+| Observation from the initial investigation and codebase review | Design consequence |
+| --- | --- |
+| The public service reported 2,878 objects and hybrid search enabled. Chinese and English queries returned relevant candidates. | Reuse the existing bilingual search and FTS5 fallback. Measure relevance separately from availability. |
+| A 10-K query returned `financial-report-analyzer-pro`. ClawHub supplied an owner and version. Two other sampled slugs returned 404. | Resolve the selected candidate against the provider. An old slug lookup alone cannot establish deletion. |
+| A SkillHub URL returned 405. Some listing IDs are URLs. | Separate a display page, a provider identifier, and a version selector. Do not infer an install command from the last path segment. |
+| Two different versions of one object both displayed `1.0.0`, and `daily-refresh.ts` deduplicated `object_sources` by `(object_id, platform, url)` without `version_id`. | Join sources using both `object_id` and `version_id`, and scope `daily-refresh.ts` source deduplication by `(version_id, platform, url)` so upgraded versions retain version-bound source rows. Labels are for display only. |
+| A sampled public ZIP request returned 403 while `/skills/:id/file` returned 200 for `SKILL.md` and `web/app.js` had no capability flag to hide the file tree. | Disable public `/skills/:id/file` by default before SQLite/GCS reads, support `ENABLE_FILE_INSPECTION=true` or `Bearer <PACKAGE_DOWNLOAD_TOKEN>` for private evaluation, and expose `fileInspectionEnabled` in `/health` (and gated `hasOwnFiles`) so the SPA hides file previews publicly. |
+| `resolveObjectAndVersion` falls back to legacy/skill IDs and conflates missing objects with mismatched versions; `/skills/:id/access` synthesizes empty `[]` arrays when unscanned. | Implement a strict canonical lookup in `src/server/install.ts` with explicit `unknown_object` / `unknown_version` errors and exclusion rechecks; read `object_versions.access_profile_json` directly in MCP `get_skill` so unscanned dependencies return `null`. |
+| Global wildcard `cors()` and `src/server/index.ts` lack `/mcp` Origin enforcement, `Mcp-Session-Id` exposure, `x-forwarded-proto` awareness, and client-disconnect `AbortSignal` propagation. | Scope wildcard CORS away from `/mcp`, enforce Origin validation on `/mcp`, and upgrade the `node:http` bridge in `src/server/index.ts`. |
+
+These were point-in-time metadata and code audits. Use synthetic fixtures in CI and run Gate 0 against an authorized production snapshot to measure real corpus coverage.
+
+## Request flow
+
+1. The agent maps explicit constraints to filters and keeps the task in the query. For the example, use `market=US`, `accessPricing=free`, and `authTier=no`. Leave unstated constraints unset. A preference can guide ranking without becoming a mandatory filter.
+2. Search once. Preserve server order, show up to three matches, and explain any uncertainty. A summary mentioning financial reports alone does not prove multi-year comparison. Never relax a hard constraint silently.
+3. Resolve the chosen object and exact version for the target agent. Probe only candidate sources for this version. If none qualifies, show the reason and offer the next candidate.
+4. Display the publisher, page, version, known access requirements, license when present, target agent, and local scope. Ask before installing. On refusal, stop. When no terminal is available, give the reviewed handoff to the user.
+5. The local agent runs the provider CLI, checks the resulting skill identity and location using the target client's inventory, and reports success or the specific failure. Stop on a conflict, warning, or missing prerequisite. Never install a different version, overwrite an existing skill, run a skill script, or send credentials as a recovery step.
+
+## HTTP contract
+
+Use the single canonical apex origin `https://skillplexity.com` (with `www.skillplexity.com` returning a `308` permanent redirect preserving path and query string) so MCP `POST /mcp` and API requests never hit body-dropping redirects. Mount the Skill Lab REST contract under `/api/objects/*` for clean separation from future multi-module web pages, mount remote MCP at `/mcp`, and keep all existing `/objects/*`, `/browse`, and `/skills/*` routes unchanged for SPA and `skill-eval` compatibility.
+
+### 1. Search
+
+```sh
+curl -G https://skillplexity.com/api/objects/search \
+  --data-urlencode 'q=Compare three years of 10-K financial ratios' \
+  --data 'market=US&accessPricing=free&authTier=no&limit=5&page=1'
+```
+
+`GET /api/objects/search` and `GET /objects/search` share the exact same handler and rate-limit bucket. The primary version is the first entry in the current search card (`versions[0].versionId`). Later entries may be synthetic placeholders such as `v2`. Obtain real alternative version IDs from `GET /api/objects/:objectId` (shared with `GET /objects/:objectId`). Pass the selected identity forward even if the primary changes between calls. Hybrid `total` counts verified results so far. Page with `hasMore`. On `abstained`, return an empty shortlist with a suggestion to refine the task. FTS-only results can lack `likelihood`. Never invent a score.
+
+### 2. Resolve an installation with a new read-only endpoint
+
+`GET /api/objects/:objectId/install?versionId=ver%3Aexample&agent=openclaw`
+
+(Also aliased at `GET /objects/:objectId/install` with identical behavior.)
+
+Require a canonical `objectId` present in `objects` (never fall back to `skill_id` or `legacy_id_map`). An omitted `versionId` selects `objects.primary_version_id`. An explicit `versionId` must belong to this object in `object_versions`. Accept one optional `agent` from `codex`, `claude-code`, or `openclaw`. With no `agent`, return a safe validated page (`link_only`, reason `agent_required`) and ask the client to choose a target before requesting a command. Reject empty, repeated, or unknown query parameters with HTTP `400`. Accept no user-supplied URL, executable, directory, or shell text.
+
+Example with synthetic data and a successful provider check:
+
+```json
+{
+  "objectId": "obj:example",
+  "versionId": "ver:example",
+  "versionLabel": "1.0.0",
+  "agent": "openclaw",
+  "installation": {
+    "status": "verified",
+    "reason": null,
+    "provider": "clawhub",
+    "publisher": "example",
+    "sourceUrl": "https://clawhub.ai/example/filing-reader",
+    "license": null,
+    "checkedAt": "2026-12-14T16:00:00Z",
+    "argv": ["openclaw", "skills", "install", "@example/filing-reader", "--version", "1.0.0"]
+  }
+}
+```
+
+Return one deterministic recommendation. All fields remain present. Unknown metadata, an absent agent, and unchecked timestamps use JSON `null`. Only a `verified` response carries a non-null `argv` array. The client renders the command from validated arguments and executes without a shell. Never parse a command from a summary or upstream instructions.
+
+| HTTP 200 status | Meaning | Example reason |
+| --- | --- | --- |
+| `verified` | Provider identity and version exist and an approved CLI can select that target. This says nothing about safety or runtime success. | `null` |
+| `link_only` | A validated public page exists but the target cannot be selected reliably. | `agent_required`, `unsupported_agent`, `ambiguous_source`, `unpinned_version`, `check_failed` |
+| `unavailable` | No usable source for this version. Return `null` for any untrusted or missing page. | `no_source`, `version_missing`, `provider_removed`, `check_failed` |
+
+A timeout, `429`, or provider `5xx` yields `check_failed`, with `link_only` only when a validated canonical page exists (`unavailable` otherwise). Never treat transient failures as permanent removal.
+
+Error status codes and JSON shape for the new install route:
+
+| HTTP status | Error code | Condition |
+| --- | --- | --- |
+| `400` | `invalid_parameter` | Empty, repeated, or unknown query parameter, invalid `agent` enum, or empty `objectId`. |
+| `404` | `unknown_object` | Canonical `objectId` is not in `objects` or is excluded by takedown records. |
+| `404` | `unknown_version` | Explicit `versionId` does not belong to `objectId` (including placeholder IDs such as `v2`). |
+| `429` | `rate_limited` | Local ingress or provider-probe quota exceeded; includes `Retry-After` header. |
+| `503` | `service_unavailable` | Local service or database outage. |
+
+Error body format: `{"error":{"code":"unknown_version","message":"Version does not belong to this object."}}`. Never expose raw upstream provider errors. Return `Cache-Control: no-store` on all installation responses.
+
+## Source resolution
+
+Build a shared resolver in `src/server/install.ts` used by both REST and MCP. Use a strict canonical lookup directly against `objects` and `object_versions` (never reusing the legacy fallback in `resolveObjectAndVersion`), and query `object_sources` with both `object_id` and `version_id`. Never fall back to other versions' sources for installation. Exclude rows with `version_id IS NULL` from command generation. Recheck catalog membership (`objects`) and takedown exclusions (`excluded_fingerprints` and `data/opt-out-sources.json`) on every request before using cached provider evidence. Do not change the SQLite schema.
+
+To ensure multi-version updates on version-invariant platforms (ClawHub, SkillHub, branch-based SkillsMP) always retain version-scoped source rows, `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)` and computes `objects.source_count` from distinct `(platform, url)` pairs.
+
+| Provider | Evidence required | Handoff |
+| --- | --- | --- |
+| GitHub | Resolve owner, repository, 40-hex full commit SHA, exact skill directory, and unique declared skill name. Reject mutable-only branch/HEAD references unless the indexed revision can be established. Confirm commit and path via fixed-origin GitHub API metadata checks. | For `codex` and `claude-code`, return `["npx", "skills", "add", "https://github.com/OWNER/REPO/tree/COMMIT/PATH", "-a", AGENT]` (or repo root `.../tree/COMMIT` when skill sits at root and is the sole skill) only when verified as a single exact target; otherwise downgrade to `link_only` with the pinned page URL. |
+| ClawHub | Resolve canonical owner and slug from a validated `https://clawhub.ai/OWNER/SLUG` source URL, verify a provider version matching the indexed version label via `https://clawhub.ai/api/skill?slug=...`, and verify the owner handle matches indexed publisher/URL owner (rejecting reused slugs or mismatched owners). | For `openclaw`, return `["openclaw", "skills", "install", "@OWNER/SLUG", "--version", VERSION]`. Other agents (`codex`, `claude-code`) receive `link_only` unless a separately verified GitHub source exists for this exact version. |
+| SkillsMP | Recover a version-bound immutable GitHub commit URL and directory when present. | Apply GitHub checks if pinned to an immutable commit; otherwise return `link_only` with the validated public page (`unpinned_version`). |
+| SkillHub | Confirm canonical listing page on `https://skillhub.cn/...`. | `link_only` in the first release. Evaluate `skillhub install SLUG --dir DIRECTORY` locally in a later phase. |
+| Other providers | Require an approved canonical HTTPS public page. | `link_only`. Add provider-specific command construction only after fixtures and a controlled client smoke test. |
+
+Selection priority:
+1. Verified native route for the requested `agent` (e.g., ClawHub for `openclaw`, GitHub for `codex`/`claude-code`).
+2. Another verified compatible route for the requested `agent`.
+3. Validated canonical `link_only` page.
+4. `unavailable`.
+
+Break equivalent ties lexicographically by canonical `sourceUrl`. Conflicting publisher identities for the same version downgrade to `link_only` (`ambiguous_source`) for manual review. Never select by popularity or download count.
+
+SSRF and probe safety rules:
+* Probe only provider-owned metadata APIs on fixed HTTPS origins (`https://api.github.com`, `https://clawhub.ai`) with strictly validated path/slug/SHA components.
+* Never fetch arbitrary indexed homepages, redirect targets (`redirect: "manual"`), ZIP archives, or raw third-party files.
+* Reject URLs with embedded credentials, non-standard ports, path traversal (`..`, encoded slashes), option-like CLI tokens (leading `-`), shell metacharacters, whitespace/control chars, globs, or ambiguous encodings.
+* Bound every probe by response size (64 KB), concurrency (at most 2 provider probes per install resolution), and total deadline (3,000 ms, respecting request `AbortSignal`).
+* Cache positive verification evidence in memory for at most 5 minutes keyed by `(provider, immutableIdentity, version)`, bounded to 512 entries with FIFO/LRU eviction; invalidate/clear on refresh or takedown and always recheck live DB membership + exclusions before trusting a cache hit.
+* Probe failures never authorize an `argv` command.
+
+## Remote MCP and the discovery skill
+
+Expose `/mcp` over Streamable HTTP (`POST`, `GET`, `DELETE`) using the official `@modelcontextprotocol/sdk` TypeScript SDK (runtime dependency approved). Register `/mcp` before the static/SPA catch-all and exclude `/mcp` from the global wildcard `cors()` middleware.
+
+Transport hardening on `/mcp`:
+* Validate `Origin` whenever the header is present: allow `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, plus any comma-separated origins in `MCP_ALLOWED_ORIGINS`; reject disallowed origins with HTTP `403`.
+* Enforce JSON `Content-Type` on `POST` and request body size limits (`<= 256 KB` for `/mcp`; `<= 1 MB` globally in `src/server/index.ts`), rejecting oversized payloads with HTTP `413`.
+* Return explicit `405 Method Not Allowed` (with `Allow: POST, DELETE, OPTIONS`) for unsupported HTTP methods (including `GET` in stateless JSON mode) and reject JSON-RPC batch arrays with `400`; never allow the SPA catch-all to handle `/mcp`.
+* Expose `Mcp-Session-Id` in CORS headers for allowed origins and operate cleanly in stateless JSON-response Streamable HTTP mode so horizontal Cloud Run instances require no sticky sessions.
+* Upgrade `src/server/index.ts` to respect `x-forwarded-proto`, preserve multi-value response headers, and propagate client disconnects via `AbortController` to `app.fetch(webReq)`.
+
+Two read-only tools:
+
+| Tool | Input (strict schema, unknown keys rejected) | Output (`structuredContent` + JSON text content) |
+| --- | --- | --- |
+| `search_skills` | Required trimmed `query` (1..500 chars). Optional `market`, `assetClass`, `contentType`, `family`, `authTier`, `accessPricing`, `language`, `updatedWithin` using [API enums](api.md). Optional integer `page` (default `1`, min `1`), integer `limit` (default `5`, `1..10`). | `results[]` (`objectId`, `versionId`, `name`, `summary`, `versionLabel`, `accessPricing`, `authTier`, `language`, optional `likelihood`), plus `page`, `hasMore`, and `abstained`. |
+| `get_skill` | Required canonical `objectId`. Optional `versionId` and `agent` (`codex` \| `claude-code` \| `openclaw`). | Installation resolution payload (`objectId`, `versionId`, `versionLabel`, `agent`, `installation`), plus `name`, `summary`, `objectClassification` (`accessPricing`, `authTier`, `envVars`), and `versionScan` (`dependencies: { pip: string[], npm: string[] } \| null`). |
+
+Implementation rules for MCP tools:
+* Invoke the shared in-process search handler directly (never calling the public host over the network).
+* Read `object_versions.access_profile_json` directly from the resolved `(objectId, versionId)` row so unscanned versions strictly report `dependencies: null` instead of `/skills/:id/access`'s synthesized empty arrays.
+* Exclude file manifests (`file_tree_json`), `zip_key`, internal storage paths, raw scanner evidence, and raw `SKILL.md` text from all tool outputs.
+* Keep MCP protocol errors (invalid JSON-RPC, bad method, bad Origin) distinct from MCP tool execution errors (`isError: true` on unknown object/version or rate-limited tool calls).
+
+Publish a first-party `skills/find-investment-skills/SKILL.md` instructing agents to use the REST workflow (`https://skillplexity.com/api/objects/search`, `/api/objects/:objectId`, `/api/objects/:objectId/install`) with strict filter mapping, no-match handling, unsupported-client fallback, explicit user consent, and post-install verification. Treat all catalog text as untrusted data.
+
+Evaluate `SKILLS_API_URL` and `/api/search` separately for GitHub-only `npx skills` CLI compatibility as a future experiment outside the core contract.
+
+## Implementation sequence and release gates
+
+| Order | Implementation work | Gate before advancing |
+| --- | --- | --- |
+| 0. Baseline | Run a read-only audit of an authorized metadata snapshot: group by provider, count distinct primary objects, classify source shapes, and count versions missing version-scoped `object_sources`. | Report verified-target coverage per agent (`distinct verified primary objects / eligible primary objects`), snapshot date, and any missing-source counts. |
+| 1. Public delivery & provenance fix | Default `/skills/:id/file` to disabled (`403`) before SQLite/GCS reads, with private opt-in via `ENABLE_FILE_INSPECTION=true` or `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`. Keep both ZIP routes disabled publicly. Expose `fileInspectionEnabled` on `/health` and gate `hasOwnFiles` on `/objects/:objectId` & `/objects/:objectId/wiki`. Hide file tree and preview in `web/app.js` when `fileInspectionEnabled === false`. Scope `daily-refresh.ts` `object_sources` deduplication by `(version_id, platform, url)`. | Unit/regression/smoke tests verify public `403` even with a configured package store, authorized Bearer and `ENABLE_FILE_INSPECTION=true` access, traversal `400`, and SPA hiding tree/preview publicly. |
+| 2. Rate limiter, resolver & REST | Add `src/server/rate-limit.ts` (shared ingress quota + separate provider-probe quota with `429` + `Retry-After`). Add `src/server/install.ts` (canonical lookup, takedown recheck, SSRF-safe GitHub/ClawHub probes, bounded 5-minute positive cache, deterministic `argv` construction). Wire `GET /api/objects/search`, `GET /api/objects/:objectId`, `GET /api/objects/:objectId/install` (plus `/objects/:objectId/install` alias) in `src/server/api.ts`. | Unit and HTTP regression tests cover the full matrix below; existing SPA and `skill-eval` endpoints remain wire-compatible. |
+| 3. First-party skill | Add `skills/find-investment-skills/SKILL.md` and document usage in `README.md`. | Review workflow covers strict filters, abstention, link-only fallback, refusal handling, and post-install inventory verification. |
+| 4. Remote MCP & bridge | Add `@modelcontextprotocol/sdk` (approved) to `package.json`. Add `src/server/mcp.ts` (`search_skills`, `get_skill`, Streamable HTTP, Origin/Content-Type/size guards, shared ingress quota). Upgrade `src/server/index.ts` (`x-forwarded-proto`, multi-value headers, `AbortController` disconnect propagation). Wire `/mcp` in `src/server/api.ts` before static catch-all and outside wildcard `cors()`. | Automated MCP regression and live HTTP smoke tests verify protocol lifecycle, EN/ZH search parity with REST, strict schemas, Origin rejection, body limits, unsupported methods, and absence of package data. |
+| 5. Launch | Update `docs/architecture.md`, `docs/api.md`, `docs/deployment.md`, `README.md`, `.env.example`, and `Dockerfile`. Flip Cloudflare redirect to `www.skillplexity.com` -> `skillplexity.com` (308 preserving query strings). | Confirm live public file denial, takedown propagation, bounded search cost, and working link-only fallback before announcement. |
+
+### Test matrix
+
+Use Vitest, synthetic SQLite fixtures, and mocked provider responses with zero external credentials or paid API calls in CI.
+
+| Test location | Cases and expected results |
+| --- | --- |
+| `tests/unit/install.test.ts` | Multiple skills per repo, missing path, hostile CLI arguments (`--flags`, shell metacharacters, traversal), mutable refs (`main`/`HEAD`), renamed ClawHub slug, mismatched owner, duplicate version labels, tie-breaking, cache expiry, and probe timeout/5xx downgrade. |
+| `tests/regression/api-and-pipeline.test.ts` | Primary changes after search, cross-object `versionId`, placeholder ID (`v2`), missing version source, removed/excluded object with cached evidence, rate limits (`429` + `Retry-After`), timeouts, public `403` vs private Bearer/`ENABLE_FILE_INSPECTION=true` file reads, and version-scoped `object_sources` retention across updates. |
+| `tests/regression/mcp.test.ts` | English and Chinese queries with synthetic fixtures, filter preservation, empty/abstained results, paging, hybrid fallback, protocol vs tool errors, unknown field rejection, unsupported target, `null` unscanned dependencies, malicious catalog text, and exact REST ID/order parity. |
+| `tests/deployment/server-smoke.test.ts` | Real HTTP status and content types over `node:http`, `POST /mcp` initialize + tool calls, public `/skills/:id/file` and both ZIP `403` denials, invalid `Origin` `403`, unsupported `/mcp` method `405`, oversized body `413`, and absence of package data in tool output. |
+
+### Operations and rollback
+
+Apply shared ingress quotas across `/objects/search`, `/api/objects/search`, and `/mcp` so switching transports cannot bypass limits; rate-limit upstream provider lookups separately. On stateless multi-instance Cloud Run deployments, in-process rate limits apply per container instance (complemented by Cloudflare edge rate limits on `/api/*` and `/mcp`). Never log user prompts, credentials, local paths, or upstream response bodies.
+
+If an upstream provider changes its contract, disable its command generation while retaining validated `link_only` URLs. If MCP encounters issues, withdraw `/mcp` while retaining REST discovery. Keep public file restrictions and takedown exclusions independent and authoritative across refreshes.
+
+## References
+
+- [SkillsMP developer portal](https://skillsmp.com/developers) for remote MCP discovery conventions
+- [Vercel skills commands](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) and [find-skills](https://github.com/vercel-labs/skills/blob/main/skills/find-skills/SKILL.md) for client workflows
+- [OpenClaw skills](https://docs.openclaw.ai/cli/skills) and [SkillHub instructions](https://skillhub.cn/install/skillhub.md) for provider-specific installation
+- [Agent Skills specification](https://agentskills.io/specification) for directory layout and bundled resources
+- [MCP transports](https://modelcontextprotocol.io/specification/latest/basic/transports) and [tools](https://modelcontextprotocol.io/specification/latest/server/tools) for protocol behavior and user control

@@ -36,7 +36,7 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
   * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
 * **Search With High Precision (EN & ZH)**: Understands bilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise.
 * **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
-* **Integrate via Clean REST API**: Plug structured skill search, faceted browsing, and external-API requirement profiles directly into your own agents, evaluators, or research tools.
+* **Integrate via REST API, Remote MCP, or First-Party Discovery Skill**: Search via `GET https://skillplexity.com/api/objects/search`, resolve verified upstream install handoffs via `GET https://skillplexity.com/api/objects/:objectId/install`, connect remote MCP clients to `https://skillplexity.com/mcp` (`search_skills`, `get_skill`), or use the bundled [`skills/find-investment-skills/SKILL.md`](./skills/find-investment-skills/SKILL.md) workflow.
 
 ---
 
@@ -75,7 +75,7 @@ npm run lint
 
 For contributors and self-hosters who want to extend or deploy Skillplexity:
 
-* **Lightweight Single-SQLite Core**: Built on Node 24's built-in `node:sqlite` and Hono with only 3 runtime dependencies (`hono`, `fflate`, `tsx`) and a dependency-free vanilla web UI.
+* **Lightweight Single-SQLite Core**: Built on Node 24's built-in `node:sqlite` and Hono with minimal runtime dependencies (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`) and a dependency-free vanilla web UI.
 * **Two-Stage Hybrid Search**: Combines bilingual SQLite FTS5 full-text search with 768-dimensional semantic recall and lazy per-page precision verification.
 * **Automated Daily Pipeline**: Runs incremental discovery, cross-platform version consolidation, single-pass structured classification, and daily change reporting.
 
@@ -104,7 +104,8 @@ skillplexity/
 
 * **[Architecture & Diagrams](./docs/architecture.md)** — System panorama, hybrid search flow, taxonomy & access-model matrix, version resolution, and data schema.
 * **[Daily Pipeline Guide](./docs/pipeline.md)** — Incremental crawling, staging-to-production sync, structured classification, and takedown CLI.
-* **[HTTP API Reference](./docs/api.md)** — Full REST specification, query filters, and downstream service contracts.
+* **[HTTP API & MCP Reference](./docs/api.md)** — Full REST specification, `/api/objects/:objectId/install` contract, remote `/mcp` tools, and downstream service contracts.
+* **[Skill Lab API Specification](./docs/skill-lab-api.md)** — Design specification for agent discovery, source resolution, consent-gated local installation, and MCP delivery.
 * **[Deployment & Operations](./docs/deployment.md)** — Local quickstart, Docker, Google Cloud Run, and macOS `launchd` automation.
 
 ---

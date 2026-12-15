@@ -1,6 +1,6 @@
 # Skillplexity Architecture
 
-Skillplexity v1.0 is a lightweight, high-precision indexing, classification, and hybrid search platform for investment-domain AI agent skills. It runs on **Node.js 24+** built-in `node:sqlite` + native `fetch`, with only three runtime npm dependencies (`hono`, `fflate`, `tsx`).
+Skillplexity is a lightweight, high-precision indexing, classification, hybrid search, and agent-discovery platform for investment-domain AI agent skills. It runs on **Node.js 24+** built-in `node:sqlite` + native `fetch`, with minimal runtime npm dependencies (`hono`, `fflate`, `tsx`, and `@modelcontextprotocol/sdk`).
 
 ---
 
@@ -28,18 +28,23 @@ flowchart LR
 
   subgraph Storage["Unified Storage"]
     DB[("skills-v3.db (Single SQLite + FTS5 + Int8 Vectors)")]
-    OBJ[("Optional Object Storage (Self-Hosted Only)")]
+    OBJ[("Optional Object Storage (Private Self-Hosted Only)")]
   end
 
   subgraph Runtime["Stateless HTTP Server (Cloud Run / Docker)"]
-    API["Hono API Server (< 600ms Cold Start, ~80 MB RAM)"]
+    BRIDGE["Node HTTP Bridge (AbortSignal + x-forwarded-proto + Body Cap)"]
+    LIMIT["Shared Ingress & Provider-Probe Rate Limiter"]
+    API["Hono API (/api/objects/*, /objects/*, /browse, /skills/*)"]
+    INSTALL["Install Resolver (Canonical Lookup + Fixed-Origin Probes + 5m Cache)"]
+    MCP["Streamable HTTP MCP Server (/mcp: search_skills, get_skill)"]
     SEARCH["2-Stage Hybrid Search Engine (FTS5 + Cosine + Lazy Gate)"]
-    SPA["Vanilla Web SPA (Skill Library, Detail, Daily Reports)"]
+    SPA["Vanilla Web SPA (Links-Only Public View)"]
   end
 
   subgraph Consumers["Clients & Downstream Services"]
-    WEB["skillplexity.com (Public Users)"]
-    EVAL["Downstream Consumers (Compatible HTTP Endpoints)"]
+    WEB["skillplexity.com (Browser Users)"]
+    AGENTS["AI Coding Agents (Codex, Claude Code, OpenClaw via MCP / REST)"]
+    EVAL["Downstream skill-eval (Authenticated Compat Endpoints)"]
   end
 
   Sources --> CRAWL --> STAGING --> RESOLVE
@@ -49,21 +54,30 @@ flowchart LR
   DECIDE --> DB
   EMBED --> DB
   SUM --> DB
-  RESOLVE -.->|"Optional self-hosted sync"| OBJ
+  RESOLVE -.->|"Optional private sync"| OBJ
 
   DB --> API
-  OBJ -.->|"Optional self-hosted file read"| API
+  DB --> INSTALL
+  OBJ -.->|"Private opt-in / Bearer token only"| API
+  BRIDGE --> LIMIT --> API
+  LIMIT --> MCP
   API --> SEARCH
+  API --> INSTALL
   API --> SPA
-  WEB --> SPA
-  EVAL --> API
+  MCP --> SEARCH
+  MCP --> INSTALL
+  INSTALL -.->|"Fixed-origin metadata checks (GitHub / ClawHub)"| Sources
+  WEB --> BRIDGE
+  AGENTS --> BRIDGE
+  EVAL --> BRIDGE
 ```
 
 ### Design Principles
 
-* **Single-SQLite Source of Truth**: Replaces fragmented JSON dumps and multi-hundred-megabyte search caches with one normalized SQLite database (`skills-v3.db`) storing objects, multi-dimensional facets, version metadata, sources, FTS5 full-text index, Int8-quantized 768d embeddings, opt-out fingerprints, and daily update reports.
-* **Fast Local Queries**: Homepage browse, facet filtering, and search execute purely in SQLite (`< 5 ms` browse). Self-hosted deployments can optionally connect an object-storage bucket if they require on-demand file inspection.
-* **Three Gemini APIs, Zero Legacy SDKs**: Uses `gemini-decision-1` (`v1beta/decisions`, zero output tokens) for structured classification, version lineage gating, and search precision verification; `gemini-embedding-2` (`v1beta`) for 768d bilingual semantic recall; and `gemini-3.5-flash-lite` (`v1/interactions`) only for newly admitted skills lacking an `aiSummary`.
+* **Single Canonical Apex Origin**: Serves the web UI, Skill Lab REST API (`/api/objects/*`), compatibility endpoints (`/objects/*`, `/browse`, `/skills/*`), and remote MCP (`/mcp`) from `https://skillplexity.com` (with `www.skillplexity.com` returning a `308` permanent redirect preserving query strings).
+* **Single-SQLite Source of Truth**: One normalized SQLite database (`skills-v3.db`) stores objects, multi-dimensional facets, version metadata, version-scoped sources, FTS5 full-text index, Int8-quantized 768d embeddings, opt-out fingerprints, and daily update reports.
+* **Links-Only Public Delivery**: Public deployments never serve third-party `SKILL.md` bodies or package ZIPs. `/skills/:id/file` and both `package.zip` endpoints fail closed (`403`) publicly before reading SQLite content or object storage, and require either explicit private opt-in (`ENABLE_FILE_INSPECTION=true` / `ENABLE_PACKAGE_DOWNLOAD=true`) or `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`.
+* **Three Gemini APIs, Zero Legacy AI SDKs**: Uses `gemini-decision-1` (`v1beta/decisions`, zero output tokens) for structured classification, version lineage gating, and search precision verification; `gemini-embedding-2` (`v1beta`) for 768d bilingual semantic recall; and `gemini-3.5-flash-lite` (`v1/interactions`) only for newly admitted skills lacking an `aiSummary`.
 
 ---
 
@@ -72,13 +86,13 @@ flowchart LR
 ```mermaid
 sequenceDiagram
   autonumber
-  participant U as Browser / API Client
-  participant S as Hono API (/objects/search)
+  participant U as Browser / REST / MCP Client
+  participant S as Hono API (/api/objects/search, /objects/search, /mcp)
   participant SQL as SQLite (FTS5 + Int8 Cosine)
   participant LRU as Session Pool Cache (5 min TTL)
   participant G as Gemini Decisions API
 
-  U->>S: GET /objects/search?q=...&market=...&accessPricing=...&page=1
+  U->>S: GET /api/objects/search?q=...&market=...&accessPricing=...&page=1
   alt Empty query (Browse Mode)
     S->>SQL: Indexed SQL query + Facet EXISTS + Sort
     SQL-->>S: Exact total + Page rows (< 5 ms)
@@ -109,7 +123,7 @@ sequenceDiagram
 * **No Unstructured Code Noise**: Only structured fields (`name`, `summary`, `tags`, `env_vars`) and `SKILL.md` are indexed — raw Python/JS helper files are never dumped into the search index.
 * **Bilingual FTS5 Tokenization**: `tokenizeForFts` keeps technical ASCII identifiers (`TUSHARE_TOKEN`, `akshare`, `TdxExHq_API`) intact while splitting contiguous CJK runs into overlapping bigrams for accurate Chinese phrase recall with zero native SQLite extensions.
 * **Progressive Lazy Verification**: Page 1 verifies only the top window (36 candidates) from the 500-item RRF pool. Pages 2, 3, and beyond verify subsequent windows on demand, preventing common keywords from flooding Page 3+ with irrelevant skills while supporting deep pagination.
-* **Offline Fallback**: If `GEMINI_API_KEY` is unset or temporarily unavailable, `/objects/search` automatically degrades to filtered SQLite FTS5 BM25 ranking.
+* **Offline Fallback**: If `GEMINI_API_KEY` is unset or temporarily unavailable, search automatically degrades to filtered SQLite FTS5 BM25 ranking.
 
 ---
 
@@ -181,6 +195,7 @@ flowchart TD
 ```
 
 * **`cleanPackageSha256`**: Strips platform-injected wrappers (`_meta.json`, `_skillhub_meta.json`, `skill-card.md`, `.DS_Store`, `__MACOSX/`) before hashing, so identical skill packages hosted on GitHub, ClawHub, and SkillHub always collapse to one version hash.
+* **Version-Scoped Source Provenance**: `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)` rather than `(object_id, platform, url)` so upgraded versions on version-invariant URLs (ClawHub, SkillHub, branch-based SkillsMP) always preserve their own version-bound source rows while `objects.source_count` counts distinct `(platform, url)` listings.
 * **No Suspect Merges**: Cross-platform version linking requires deterministic proof (Step 1) or high-confidence Decision API lineage confirmation (`>= 0.92`, Step 2), eliminating false merges across unrelated skills.
 
 ---
@@ -257,3 +272,48 @@ erDiagram
     TEXT report_json
   }
 ```
+
+---
+
+## 6. Skill Lab API, Source Resolution & Remote MCP
+
+Skillplexity separates **discovery & resolution** (server-owned) from **user consent, credentials, and local installation** (client-owned). Both the Skill Lab REST endpoints (`/api/objects/*`) and the Streamable HTTP MCP endpoint (`/mcp`) delegate to the same in-process search handler and `src/server/install.ts` resolver.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant User as Investor
+  participant Agent as Local Agent (Codex / Claude Code / OpenClaw)
+  participant Server as Skillplexity (REST /api/objects/* or MCP /mcp)
+  participant DB as SQLite + Opt-Out Check
+  participant Upstream as Provider Metadata API (GitHub / ClawHub)
+
+  User->>Agent: "Find a free US 10-K skill with no API key"
+  Agent->>Server: search_skills / GET /api/objects/search?q=...&market=US&accessPricing=free&authTier=no
+  Server->>DB: Shared rate-limit check -> Hybrid or FTS5 search
+  Server-->>Agent: Ranked shortlist (objectId, primary versionId, taxonomy)
+  Agent->>Server: get_skill / GET /api/objects/:objectId/install?versionId=...&agent=...
+  Server->>DB: Strict canonical (objectId, versionId) lookup + exclusion check + version-scoped object_sources
+  alt Positive 5m cache miss & eligible GitHub/ClawHub target
+    Server->>Upstream: Fixed-origin HTTPS metadata check (no redirects, <= 2 probes, 3s deadline)
+    Upstream-->>Server: Commit/path or owner/slug/version verification
+  end
+  Server-->>Agent: verified (argv[]), link_only (sourceUrl), or unavailable + Cache-Control: no-store
+  Agent->>User: Show publisher, sourceUrl, version, access requirements, target & ask consent
+  alt User approves & local CLI available
+    Agent->>Upstream: Run validated argv without shell (upstream provider supplies files)
+    Agent-->>User: Confirm installed identity & location
+  else User declines or chat-only client
+    Agent-->>User: Stop or hand off reviewed sourceUrl / command
+  end
+```
+
+### Security, Quota, and Transport Boundaries
+
+| Control | Implementation | Notes |
+| --- | --- | --- |
+| **Public file & ZIP isolation** | `src/server/api.ts` guards `/skills/:id/file`, `/skills/:id/package.zip`, and `/objects/:objectId/versions/:versionId/package.zip` before SQLite content or GCS reads. | Returns `403` publicly unless `ENABLE_FILE_INSPECTION=true` (for files), `ENABLE_PACKAGE_DOWNLOAD=true` (for ZIPs), or valid `Authorization: Bearer <PACKAGE_DOWNLOAD_TOKEN>`. `/health` exposes `fileInspectionEnabled` so `web/app.js` hides file trees/previews publicly. |
+| **Canonical resolution & takedown checks** | `src/server/install.ts` queries `objects` + `object_versions` directly without legacy fallbacks, queries `object_sources` strictly by `(object_id, version_id)`, and rechecks `excluded_fingerprints` + `data/opt-out-sources.json` before serving cached evidence. | Distinguishes `unknown_object` vs `unknown_version` (`404`). Never substitutes another version or falls back across versions. |
+| **SSRF-safe provider verification** | Fixed HTTPS origins (`api.github.com`, `clawhub.ai`), `redirect: "manual"`, 64 KB response cap, max 2 probes per request, 3 s deadline, strict argument validation (no `-` option injection, traversal, globs, or credentials). | Bounded 5-minute positive-only in-memory cache (512 entries); probe timeouts/429/5xx downgrade to `check_failed` without marking permanent removal. |
+| **Shared ingress & probe quotas** | `src/server/rate-limit.ts` applies a shared sliding-window bucket across `/objects/search`, `/api/objects/search`, and `/mcp` plus a separate provider-probe bucket (`429` + `Retry-After`). | In-process per Cloud Run instance; complement with Cloudflare edge rate rules on `/api/*` and `/mcp`. |
+| **MCP transport & HTTP bridge** | `src/server/mcp.ts` uses `@modelcontextprotocol/sdk` Streamable HTTP in stateless JSON mode; `src/server/api.ts` excludes `/mcp` from wildcard `cors()` and enforces Origin allowlists + `Mcp-Session-Id` exposure; `src/server/index.ts` forwards `x-forwarded-proto`, multi-value headers, and client disconnect `AbortSignal`. | `get_skill` reads `object_versions.access_profile_json` directly (returning `null` when unscanned) and strips file manifests, `zip_key`, and raw `SKILL.md`. |

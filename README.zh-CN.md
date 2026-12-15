@@ -141,6 +141,7 @@ npm run typecheck
 npm run lint
 npm run audit-db          # 全库 SQLite 数据一致性门禁
 npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
+npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机，中英双语）
 ```
 
 ---

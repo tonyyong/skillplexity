@@ -93,6 +93,10 @@ npm run canary-links -- --db=data/corpus/skills-v3.db
 
 # Layer 3: Real-corpus REST + MCP + CLI matrix verification (zero API keys)
 npm run test:corpus -- --db=data/corpus/skills-v3.db
+
+# Layer 4: Real headless Chrome browser E2E (requires Chrome/Chromium or CHROME_PATH; per-platform & per-language Top-20 seeded random sampling)
+npm run test:e2e -- --db=data/corpus/skills-v3.db --per-platform=2 --per-lang=2
+npm run test:e2e -- --url=https://skillplexity.com --per-lang=2 --seed=42
 ```
 
 ---
@@ -104,3 +108,4 @@ npm run test:corpus -- --db=data/corpus/skills-v3.db
 1. **Full-Corpus Invariant Gate (`src/pipeline/audit-db.ts`, `npm run audit-db`)**: verifies zero orphan primary versions, zero `is_primary` mismatches, zero duplicate same-repo GitHub rows per version, zero `source_count`/`version_count` drift, zero malformed/unencoded URLs, zero residual 2-segment SkillHub URLs, zero duplicate install tab labels, and valid taxonomy enums across every object in the database.
 2. **Live Upstream Link Canary (`src/pipeline/canary-links.ts`, `npm run canary-links`)**: probes Top-N downloaded skills plus a deterministic stratified sample across all upstream platforms, detecting platform-specific soft-404s (such as SkillHub `<15 KB` empty HTML shells and ClawHub `409` / `404` API responses).
 3. **Real-Corpus API & CLI Matrix (`src/pipeline/verify-corpus.ts`, `npm run test:corpus`)**: boots the real in-process Hono server against the target database and verifies `GET /objects/:id`, `/wiki`, `/skills/:id`, `/file`, `/access`, `POST /mcp`, and `packages/cli` (`info` + explicit `--version`) across top, multi-source, multi-version, and all-platform samples.
+4. **Headless Browser E2E Audit (`src/pipeline/e2e-browser.ts`, `npm run test:e2e`)**: drives real headless Chrome/Chromium over native CDP (zero extra npm dependencies; requires local Chrome/Chromium or `CHROME_PATH`) across desktop (`1280×900`) and mobile (`390×844`) viewports in EN and ZH locales. Samples detail pages with a reproducible random seed (`--seed`) from per-platform Top-20 and per-language Top-20 pools (plus multi-source and multi-version objects), verifies real same-origin API requests for filters, `Try:` sample queries, version switching, and update reports, exercises all 4 Connect MCP tabs, and asserts zero uncaught JS exceptions, zero console errors, zero same-origin HTTP `>= 400` / network load failures, zero duplicate install tabs, and zero horizontal overflow.

@@ -141,6 +141,7 @@ npm run typecheck
 npm run lint
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
+npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH)
 ```
 
 ---

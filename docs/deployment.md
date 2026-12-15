@@ -58,6 +58,7 @@ Verify readiness and run pre-deploy integrity gates:
 ```bash
 npm run audit-db -- --db=data/corpus/skills-v3.db
 npm run test:corpus -- --db=data/corpus/skills-v3.db
+npm run test:e2e -- --db=data/corpus/skills-v3.db
 npm run canary-links -- --db=data/corpus/skills-v3.db
 curl -fsS http://localhost:8080/health
 ```

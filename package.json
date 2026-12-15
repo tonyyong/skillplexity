@@ -21,6 +21,7 @@
     "audit-db": "tsx src/pipeline/audit-db.ts",
     "canary-links": "tsx src/pipeline/canary-links.ts",
     "test:corpus": "tsx src/pipeline/verify-corpus.ts",
+    "test:e2e": "tsx src/pipeline/e2e-browser.ts",
     "takedown": "tsx src/pipeline/takedown.ts",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",

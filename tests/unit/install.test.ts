@@ -775,7 +775,7 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     expect(shRes.ok).toBe(true);
     if (!shRes.ok) return;
     expect(shRes.response.installation.status).toBe("link_only");
-    expect(shRes.response.installation.sourceUrl).toBe("https://skillhub.cn/skills/mysteel-datasearch");
+    expect(shRes.response.installation.sourceUrl).toBe("https://skillhub.cn/skills/mysteel/mysteel-datasearch");
     expect(shRes.response.installation.argv).toBeNull();
 
     const agRes = await resolver.resolve(db, { objectId: "obj:ssh-pinned", agent: "antigravity" });
@@ -798,8 +798,27 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     expect(piRes.response.installation.argv?.[5]).toBe("pi");
 
     expect(canonicalizeSkillHubUrl("https://api.skillhub.cn/mysteel/mysteel-datasearch")).toBe(
-      "https://skillhub.cn/skills/mysteel-datasearch",
+      "https://skillhub.cn/skills/mysteel/mysteel-datasearch",
     );
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/mysteel-datasearch",
+        "https://api.skillhub.cn/mysteel/mysteel-datasearch",
+      ),
+    ).toBe("https://skillhub.cn/skills/mysteel/mysteel-datasearch");
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/mysteel-datasearch",
+        "skillhub:mysteel-datasearch",
+        new Map([["mysteel-datasearch", "mysteel"]]),
+      ),
+    ).toBe("https://skillhub.cn/skills/mysteel/mysteel-datasearch");
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/mysteel-datasearch",
+        "https://api.skillhub.cn/mysteel/other-slug",
+      ),
+    ).toBeNull();
     expect(deriveCanonicalSourceAuthor("clawhub", "https://clawhub.ai/westock-skills/westock-data", "galeqin(\u79e6\u4f73)")).toBe(
       "westock-skills",
     );
@@ -819,7 +838,7 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     const repairedSh = db
       .prepare("SELECT url FROM object_sources WHERE object_id = 'obj:sh-api'")
       .get() as { url: string };
-    expect(repairedSh.url).toBe("https://skillhub.cn/skills/mysteel-datasearch");
+    expect(repairedSh.url).toBe("https://skillhub.cn/skills/mysteel/mysteel-datasearch");
     const repairedCh = db
       .prepare("SELECT url, author FROM object_sources WHERE object_id = 'obj:ch-owner-display'")
       .get() as { url: string; author: string };

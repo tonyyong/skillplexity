@@ -362,7 +362,7 @@ function parseClawHubSource(rawUrl: string): ParsedClawHubSource | null {
   };
 }
 
-function parseValidatedLinkOnlyUrl(platform: string, rawUrl: string): string | null {
+function parseValidatedLinkOnlyUrl(platform: string, rawUrl: string, rawId?: string | null): string | null {
   const parsed = validatePublicHttpsUrl(rawUrl);
   if (!parsed) return null;
   const host = parsed.hostname.toLowerCase();
@@ -376,15 +376,38 @@ function parseValidatedLinkOnlyUrl(platform: string, rawUrl: string): string | n
     return ch?.canonicalPageUrl ?? null;
   }
   if (platform === "skillhub") {
+    const parseApiPair = (candidate: string): { ns: string; slug: string } | null => {
+      const apiParsed = validatePublicHttpsUrl(candidate);
+      if (!apiParsed || apiParsed.hostname.toLowerCase() !== "api.skillhub.cn") return null;
+      const parts = apiParsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (parts.length !== 2) return null;
+      const [ns, slug] = parts;
+      if (
+        !SAFE_SKILL_NAME_RE.test(ns) ||
+        !isSafeCliToken(ns) ||
+        !SAFE_SKILL_NAME_RE.test(slug) ||
+        !isSafeCliToken(slug)
+      ) {
+        return null;
+      }
+      const nsLower = ns.toLowerCase();
+      if (nsLower === "api" || nsLower === "skills") return null;
+      return { ns, slug };
+    };
     if (host === "skillhub.cn" || host === "www.skillhub.cn") {
+      const parts = cleanPath.replace(/^\/+/, "").split("/").filter(Boolean);
+      if (parts.length === 2 && parts[0].toLowerCase() === "skills" && rawId) {
+        const pair = parseApiPair(rawId);
+        if (pair && pair.slug.toLowerCase() === parts[1].toLowerCase()) {
+          return `https://skillhub.cn/skills/${pair.ns}/${parts[1]}`;
+        }
+      }
       return `https://skillhub.cn${cleanPath || "/"}`;
     }
     if (host === "api.skillhub.cn") {
-      const parts = cleanPath.replace(/^\/+/, "").split("/").filter(Boolean);
-      if (parts.length !== 2) return null;
-      const slug = parts[1];
-      if (!SAFE_SKILL_NAME_RE.test(slug) || !isSafeCliToken(slug)) return null;
-      return `https://skillhub.cn/skills/${slug}`;
+      const pair = parseApiPair(rawUrl);
+      if (!pair) return null;
+      return `https://skillhub.cn/skills/${pair.ns}/${pair.slug}`;
     }
     return null;
   }
@@ -1504,7 +1527,7 @@ export class InstallResolver {
     const validLinks: { src: VersionSourceRow; url: string; provider: string; publisher: string | null }[] = [];
     for (const src of sources) {
       const plat = src.platform.trim().toLowerCase();
-      const validated = parseValidatedLinkOnlyUrl(plat, src.url);
+      const validated = parseValidatedLinkOnlyUrl(plat, src.url, src.raw_id);
       if (!validated || isUrlExcluded(validated, excludedUrls)) continue;
       let publisher = cleanPublisher(src.author);
       if (!publisher && (plat === "github" || plat === "skillsmp" || plat === "skillssh" || plat === "agentskill")) {

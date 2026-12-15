@@ -21,15 +21,55 @@ export interface SourceRepairSummary {
   objectsUpdated: number;
 }
 
-export function canonicalizeSkillHubUrl(rawUrl: string): string | null {
+function parseSkillHubApiPair(raw: string): { ns: string; slug: string } | null {
   try {
-    const u = new URL(rawUrl);
+    const u = new URL(raw);
     if (u.protocol !== "https:" || u.hostname.toLowerCase() !== "api.skillhub.cn") return null;
     const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
     if (parts.length !== 2) return null;
+    const [ns, slug] = parts;
+    if (!SAFE_HANDLE_RE.test(ns) || !SAFE_SLUG_RE.test(slug)) return null;
+    const nsLower = ns.toLowerCase();
+    if (nsLower === "api" || nsLower === "skills") return null;
+    return { ns, slug };
+  } catch {
+    return null;
+  }
+}
+
+export function canonicalizeSkillHubUrl(
+  rawUrl: string,
+  rawId?: string | null,
+  skillhubNamespaces?: ReadonlyMap<string, string>,
+): string | null {
+  const fromUrl = parseSkillHubApiPair(rawUrl);
+  if (fromUrl) {
+    return `https://skillhub.cn/skills/${fromUrl.ns}/${fromUrl.slug}`;
+  }
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== "https:" || (host !== "skillhub.cn" && host !== "www.skillhub.cn")) return null;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.length !== 2 || parts[0].toLowerCase() !== "skills") return null;
     const slug = parts[1];
     if (!SAFE_SLUG_RE.test(slug)) return null;
-    return `https://skillhub.cn/skills/${slug}`;
+    if (rawId) {
+      const fromRawId = parseSkillHubApiPair(rawId);
+      if (fromRawId && fromRawId.slug.toLowerCase() === slug.toLowerCase()) {
+        return `https://skillhub.cn/skills/${fromRawId.ns}/${slug}`;
+      }
+    }
+    const resolvedNs = skillhubNamespaces?.get(slug.toLowerCase())?.trim();
+    if (
+      resolvedNs &&
+      SAFE_HANDLE_RE.test(resolvedNs) &&
+      resolvedNs.toLowerCase() !== "api" &&
+      resolvedNs.toLowerCase() !== "skills"
+    ) {
+      return `https://skillhub.cn/skills/${resolvedNs}/${slug}`;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -75,6 +115,7 @@ interface SourceRow {
   platform: string;
   url: string;
   author: string;
+  raw_id: string | null;
 }
 
 function normalizeDedupUrl(platform: string, rawUrl: string): string {
@@ -122,14 +163,28 @@ export function repairV3Sources(
   opts: {
     dryRun?: boolean;
     clawhubHandles?: ReadonlyMap<string, { handle: string; slug: string; displayName?: string | null }>;
+    skillhubNamespaces?: ReadonlyMap<string, string>;
     pinnedGithubUrls?: ReadonlyMap<number, string>;
   } = {},
 ): SourceRepairSummary {
   const dryRun = opts.dryRun ?? false;
   const takedownUrls = loadTakedownUrls(db);
   const rows = db
-    .prepare("SELECT id, object_id, version_id, platform, url, author FROM object_sources ORDER BY id ASC")
+    .prepare("SELECT id, object_id, version_id, platform, url, author, raw_id FROM object_sources ORDER BY id ASC")
     .all() as unknown as SourceRow[];
+
+  const nonClawhubAuthorsByObj = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (row.platform.trim().toLowerCase() === "clawhub") continue;
+    const auth = row.author.trim().toLowerCase();
+    if (!auth) continue;
+    let set = nonClawhubAuthorsByObj.get(row.object_id);
+    if (!set) {
+      set = new Set();
+      nonClawhubAuthorsByObj.set(row.object_id, set);
+    }
+    set.add(auth);
+  }
 
   const summary: SourceRepairSummary = {
     skillhubUrlsFixed: 0,
@@ -154,8 +209,8 @@ export function repairV3Sources(
     const isRowTakenDown = matchesTakedownUrl(row.url, takedownUrls);
 
     if (!isRowTakenDown && plat === "skillhub") {
-      const canonicalSh = canonicalizeSkillHubUrl(row.url);
-      if (canonicalSh && canonicalSh !== row.url) {
+      const canonicalSh = canonicalizeSkillHubUrl(row.url, row.raw_id, opts.skillhubNamespaces);
+      if (canonicalSh && canonicalSh !== row.url && !matchesTakedownUrl(canonicalSh, takedownUrls)) {
         nextUrl = canonicalSh;
         fixedSh = true;
       }
@@ -170,14 +225,24 @@ export function repairV3Sources(
           resolved.slug.toLowerCase() === legacySlug.toLowerCase()
         ) {
           const existingAuthor = row.author.trim().toLowerCase();
+          const handleLower = resolved.handle.toLowerCase();
           const disp = (resolved.displayName ?? "").trim().toLowerCase();
+          const fromOtherPlatform = nonClawhubAuthorsByObj.get(row.object_id)?.has(existingAuthor) ?? false;
+          const prefixMatch =
+            existingAuthor.length >= 4 &&
+            (handleLower.startsWith(existingAuthor) || (disp.length > 0 && disp.startsWith(existingAuthor)));
+          const slugOwnedByHandle = legacySlug.toLowerCase().startsWith(`${handleLower}-`);
           const authorSafe =
             !existingAuthor ||
             existingAuthor === "unknown" ||
-            existingAuthor === resolved.handle.toLowerCase() ||
-            (disp.length > 0 && existingAuthor === disp);
-          if (authorSafe) {
-            nextUrl = `https://clawhub.ai/${resolved.handle}/${resolved.slug}`;
+            existingAuthor === handleLower ||
+            (disp.length > 0 && existingAuthor === disp) ||
+            fromOtherPlatform ||
+            prefixMatch ||
+            slugOwnedByHandle;
+          const candidateUrl = `https://clawhub.ai/${resolved.handle}/${resolved.slug}`;
+          if (authorSafe && !matchesTakedownUrl(candidateUrl, takedownUrls)) {
+            nextUrl = candidateUrl;
             resolvedCh = true;
           }
         }

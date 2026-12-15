@@ -90,8 +90,65 @@ function refreshSkillhubMeta(src: ProvenanceSource, it: SHItem): boolean {
   return changed;
 }
 
-export function canonicalSkillhubPageUrl(slug: string): string {
-  return `https://skillhub.cn/skills/${encodeURIComponent(slug.trim())}`;
+const SAFE_SKILLHUB_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function isSafeSkillhubSegment(seg: string): boolean {
+  const s = seg.trim();
+  if (!s || s === "." || s === ".." || s.includes("..")) return false;
+  return SAFE_SKILLHUB_SEGMENT_RE.test(s);
+}
+
+export function extractSkillhubNamespace(it: SHItem): string | null {
+  const nsObj = it.namespace as { handle?: unknown } | null | undefined;
+  if (nsObj && typeof nsObj.handle === "string") {
+    const handle = nsObj.handle.trim();
+    if (isSafeSkillhubSegment(handle) && handle.toLowerCase() !== "skills" && handle.toLowerCase() !== "api") {
+      return handle;
+    }
+  }
+  if (typeof it.homepage === "string" && it.homepage.trim()) {
+    try {
+      const u = new URL(it.homepage.trim());
+      const host = u.hostname.toLowerCase();
+      const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (host === "api.skillhub.cn" && parts.length === 2) {
+        const ns = decodeURIComponent(parts[0]).trim();
+        if (isSafeSkillhubSegment(ns) && ns.toLowerCase() !== "skills" && ns.toLowerCase() !== "api") return ns;
+      }
+      if ((host === "skillhub.cn" || host === "www.skillhub.cn") && parts.length === 3 && parts[0].toLowerCase() === "skills") {
+        const ns = decodeURIComponent(parts[1]).trim();
+        if (isSafeSkillhubSegment(ns) && ns.toLowerCase() !== "skills" && ns.toLowerCase() !== "api") return ns;
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+
+export function canonicalSkillhubPageUrl(slug: string, namespace?: string | null): string {
+  const cleanSlug = slug.trim();
+  const cleanNs = (namespace ?? "").trim();
+  if (isSafeSkillhubSegment(cleanNs) && cleanNs.toLowerCase() !== "skills" && cleanNs.toLowerCase() !== "api") {
+    return `https://skillhub.cn/skills/${encodeURIComponent(cleanNs)}/${encodeURIComponent(cleanSlug)}`;
+  }
+  return `https://skillhub.cn/skills/${encodeURIComponent(cleanSlug)}`;
+}
+
+function hasSkillhubNamespaceUrl(rawUrl: string, slug: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    if (host !== "skillhub.cn" && host !== "www.skillhub.cn") return false;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    return (
+      parts.length === 3 &&
+      parts[0].toLowerCase() === "skills" &&
+      isSafeSkillhubSegment(decodeURIComponent(parts[1])) &&
+      decodeURIComponent(parts[2]).toLowerCase() === slug.trim().toLowerCase()
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function extractSkillhubSlugFromSource(src: Pick<ProvenanceSource, "url" | "path">): string | null {
@@ -175,11 +232,13 @@ async function main() {
   let refreshed = 0;
   for (const it of candidates) {
     const id = itemId(it);
-    const url = canonicalSkillhubPageUrl(id);
+    const ns = extractSkillhubNamespace(it);
+    const url = canonicalSkillhubPageUrl(id, ns);
     const found = shByUrl.get(url) ?? shBySlug.get(id.toLowerCase());
     if (found) {
       let urlChanged = false;
-      if (found.src.url !== url) {
+      const shouldUpdateUrl = found.src.url !== url && (Boolean(ns) || !hasSkillhubNamespaceUrl(found.src.url, id));
+      if (shouldUpdateUrl) {
         const oldUrl = found.src.url;
         found.src.url = url;
         if (found.skill.package?.source.url === oldUrl) {

@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
-import { loadCorpus, saveCorpus, getExistingUrls, epochMsToIso, recomputeAggregatedStats, syncDeclaredVersion } from "../corpus.js";
+import { loadCorpus, upsertSkills, mergeUpsertSkills, getExistingUrls, epochMsToIso, recomputeAggregatedStats, syncDeclaredVersion } from "../corpus.js";
+import { mapWithConcurrency } from "../../core/gemini-client.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import {
   enrichSkillHub,
@@ -148,14 +149,17 @@ async function main() {
   console.log(`\n\n   ${candidates.length} unique investment candidates from SkillHub`);
 
   const rawSkills: RawSkill[] = [];
+  const refreshedSkills = new Map<string, CanonicalSkill>();
   let refreshed = 0;
   for (const it of candidates) {
     const id = itemId(it);
     const url = (typeof it.homepage === "string" && it.homepage) || `https://skillhub.cn/skills/${id}`;
     const found = shByUrl.get(url);
     if (found) {
-      if (refreshSkillhubMeta(found.src, it)) recomputeAggregatedStats(found.skill);
-      syncDeclaredVersion(found.skill, typeof it.version === "string" ? it.version : null);
+      const metaChanged = refreshSkillhubMeta(found.src, it);
+      if (metaChanged) recomputeAggregatedStats(found.skill);
+      const verChanged = syncDeclaredVersion(found.skill, typeof it.version === "string" ? it.version : null);
+      if (metaChanged || verChanged) refreshedSkills.set(found.skill.id, found.skill);
       refreshed++;
       continue;
     }
@@ -188,7 +192,7 @@ async function main() {
   }
   console.log(`\n   existing SkillHub skills metadata-refreshed from LIST: ${refreshed}`);
   if (rawSkills.length === 0) {
-    if (refreshed > 0) saveCorpus(existing);
+    if (refreshedSkills.size > 0) upsertSkills([...refreshedSkills.values()]);
     console.log("\nNo new SkillHub investment skills to ingest.");
     if (refreshed > 0) console.log(`SkillHub: refreshed ${refreshed} existing skills' metadata (no new skills)`);
     process.exit(0);
@@ -218,7 +222,7 @@ async function main() {
   const metaByContent = new Map(
     rawSkills.map((r) => [computeStructuralFingerprint(r).contentHash, r.metadata]),
   );
-  for (const s of deduped.canonicalSkills) {
+  await mapWithConcurrency(deduped.canonicalSkills, 4, async (s) => {
     const ch = s.versions[0]?.contentHash;
     const md: Record<string, unknown> = (ch && metaByContent.get(ch)) || {};
     const rawContent = s.versions[0]?.content || "";
@@ -279,11 +283,11 @@ async function main() {
       s.versions[0].publishedAt = new Date(resolvedReleaseIso);
     }
     recomputeAggregatedStats(s);
-  }
+  });
 
   const before = existing.length;
-  const merged = [...existing, ...deduped.canonicalSkills];
-  saveCorpus(merged);
+  if (refreshedSkills.size > 0) upsertSkills([...refreshedSkills.values()]);
+  mergeUpsertSkills(deduped.canonicalSkills);
 
   console.log(`\n${"=".repeat(60)}`);
   console.log(`SkillHub: ingested ${deduped.canonicalSkills.length} new (pre-reconcile) | refreshed ${refreshed} existing (metadata)`);
@@ -296,7 +300,7 @@ async function main() {
   const withAuthor = deduped.canonicalSkills.filter((s) => s.author).length;
   const withGhSrc = deduped.canonicalSkills.filter((s) =>
     s.provenance.sources.some((x) => x.platform === "github")).length;
-  console.log(`   corpus: ${before} -> ${merged.length} | with downloads: ${withDl}`);
+  console.log(`   corpus: ${before} -> ${before + deduped.canonicalSkills.length} | with downloads: ${withDl}`);
   console.log(`   enriched -- author: ${withAuthor} | tags: ${withTags} | safety: ${withSafety} | eval: ${withEval} | upstream-gh: ${withGhSrc}`);
   console.log(`${"=".repeat(60)}`);
 }

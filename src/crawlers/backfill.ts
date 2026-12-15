@@ -105,11 +105,12 @@ export interface BackfillOptions {
   only?: Platform | null;
 
   limit?: number;
+  concurrency?: number;
   maxAttempts?: number;
   delayMs?: number;
   checkpointEvery?: number;
 
-  onCheckpoint?: (processed: number) => void;
+  onCheckpoint?: (processed: number, dirty: CanonicalSkill[]) => void;
   downloader?: Downloader;
 
   purgeGone?: boolean;
@@ -214,11 +215,18 @@ function packageIsStale(skill: CanonicalSkill): boolean {
 export async function backfillPackages(
   skills: CanonicalSkill[],
   opts: BackfillOptions = {},
-): Promise<{ counts: BackfillCounts; processed: number; purgedIds: string[] }> {
+): Promise<{
+  counts: BackfillCounts;
+  processed: number;
+  purgedIds: string[];
+  dirtySkills: CanonicalSkill[];
+  unflushedDirtySkills: CanonicalSkill[];
+}> {
   const {
     force = false,
     only = null,
     limit = 0,
+    concurrency = Math.max(1, parseInt(process.env.BACKFILL_CONCURRENCY ?? "4", 10) || 4),
     maxAttempts = DEFAULT_MAX_ATTEMPTS,
     delayMs = 120,
     checkpointEvery = 25,
@@ -230,11 +238,48 @@ export async function backfillPackages(
   const counts: BackfillCounts = {};
   let processed = 0;
   const purgedIds: string[] = [];
+  const dirtyAll: CanonicalSkill[] = [];
+  const dirtySinceCheckpoint: CanonicalSkill[] = [];
+  const reservedByPlat: Record<string, number> = {};
+  const platWaiters = new Map<string, Array<() => void>>();
 
+  const notifyPlatform = (plat: string): void => {
+    const waiters = platWaiters.get(plat);
+    if (!waiters || waiters.length === 0) return;
+    platWaiters.delete(plat);
+    for (const wake of waiters) wake();
+  };
+
+  const acquirePlatformSlot = async (plat: string): Promise<boolean> => {
+    if (!limit) return true;
+    for (;;) {
+      const doneCount = counts[plat].ok + counts[plat].gone;
+      if (doneCount >= limit) return false;
+      const inFlight = reservedByPlat[plat] ?? 0;
+      if (doneCount + inFlight < limit) {
+        reservedByPlat[plat] = inFlight + 1;
+        return true;
+      }
+      await new Promise<void>((resolve) => {
+        let list = platWaiters.get(plat);
+        if (!list) {
+          list = [];
+          platWaiters.set(plat, list);
+        }
+        list.push(resolve);
+      });
+    }
+  };
+
+  const releasePlatformSlot = (plat: string): void => {
+    if (!limit) return;
+    reservedByPlat[plat] = Math.max(0, (reservedByPlat[plat] ?? 1) - 1);
+    notifyPlatform(plat);
+  };
+
+  const workQueue: { skill: CanonicalSkill; plat: string }[] = [];
   for (const skill of skills) {
-
-    const srcs: readonly (ProvenanceSource | undefined)[] = skill.provenance.sources;
-    const primary = srcs[0];
+    const primary = skill.provenance.sources[0];
     if (!primary) continue;
     const plat = primary.platform as string;
     if (only && plat !== only) continue;
@@ -244,9 +289,21 @@ export async function backfillPackages(
       counts[plat].skip++;
       continue;
     }
-    if (limit && counts[plat].ok + counts[plat].gone >= limit) {
+    workQueue.push({ skill, plat });
+  }
+
+  let nextIdx = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), Math.max(1, workQueue.length));
+
+  const processOne = async (skill: CanonicalSkill, plat: string): Promise<void> => {
+    const srcs: readonly (ProvenanceSource | undefined)[] = skill.provenance.sources;
+    const primary = srcs[0];
+    if (!primary) return;
+
+    const acquired = await acquirePlatformSlot(plat);
+    if (!acquired) {
       counts[plat].skip++;
-      continue;
+      return;
     }
 
     let persisted = false;
@@ -255,76 +312,94 @@ export async function backfillPackages(
     let transientFail = false;
     const hadPackageBefore = !!skill.package;
 
-    for (const src of srcs) {
-      if (!src) continue;
-      if (!force && (src.packageAttempts ?? 0) >= maxAttempts) continue;
-      const dl = resolveDownloadUrl(src);
-      if (!dl) {
-
+    try {
+      for (const src of srcs) {
+        if (!src) continue;
+        if (!force && (src.packageAttempts ?? 0) >= maxAttempts) continue;
+        const dl = resolveDownloadUrl(src);
+        if (!dl) {
+          src.packageAttempts = (src.packageAttempts ?? 0) + 1;
+          attempted = true;
+          wentGone = true;
+          if (src === primary) applyContentFallback(primary, skill, null);
+          continue;
+        }
         src.packageAttempts = (src.packageAttempts ?? 0) + 1;
         attempted = true;
-        wentGone = true;
-        if (src === primary) applyContentFallback(primary, skill, null);
-        continue;
-      }
-      src.packageAttempts = (src.packageAttempts ?? 0) + 1;
-      attempted = true;
-      const out = await downloader(dl.url, dl.headers, dl.rootDir, dl.entryFile);
-      await sleep(delayMs);
-      if (out.kind === "ok" && out.pkg.skillMdSha256) {
-        linkCanonicalPackage(skill, src, out, dl.url, dl);
-        persisted = true;
-        break;
-      }
-      if (out.kind === "failed") {
-
-        if (out.permanent) {
-
-          let recovered = false;
-          for (const fbUrl of skillhubCosFallbacks(src, skill)) {
-            const out2 = await downloader(fbUrl, {}, "", null);
-            await sleep(delayMs);
-            if (out2.kind === "ok" && out2.pkg.skillMdSha256) {
-              linkCanonicalPackage(skill, src, out2, fbUrl, { rootDir: "", owner: null, repo: null, sha: null });
-              persisted = true;
-              recovered = true;
-              break;
-            }
-          }
-          if (recovered) break;
-          wentGone = true;
-        } else {
-          transientFail = true;
-          src.packageAttempts = Math.max(0, (src.packageAttempts ?? 1) - 1);
+        const out = await downloader(dl.url, dl.headers, dl.rootDir, dl.entryFile);
+        await sleep(delayMs);
+        if (out.kind === "ok" && out.pkg.skillMdSha256) {
+          linkCanonicalPackage(skill, src, out, dl.url, dl);
+          persisted = true;
+          break;
         }
-      } else if (!out.pkg.skillMdSha256) {
-        wentGone = true;
+        if (out.kind === "failed") {
+          if (out.permanent) {
+            let recovered = false;
+            for (const fbUrl of skillhubCosFallbacks(src, skill)) {
+              const out2 = await downloader(fbUrl, {}, "", null);
+              await sleep(delayMs);
+              if (out2.kind === "ok" && out2.pkg.skillMdSha256) {
+                linkCanonicalPackage(skill, src, out2, fbUrl, { rootDir: "", owner: null, repo: null, sha: null });
+                persisted = true;
+                recovered = true;
+                break;
+              }
+            }
+            if (recovered) break;
+            wentGone = true;
+          } else {
+            transientFail = true;
+            src.packageAttempts = Math.max(0, (src.packageAttempts ?? 1) - 1);
+          }
+        } else if (!out.pkg.skillMdSha256) {
+          wentGone = true;
+        }
+
+        if (src === primary && !persisted) applyContentFallback(primary, skill, dl.url);
       }
 
-      if (src === primary && !persisted) applyContentFallback(primary, skill, dl.url);
+      if (purgeGone && !hadPackageBefore && !persisted
+        && srcs.every((s) => !s || !(s.files && s.files.length > 0))
+        && srcs.every((s) => !s || (s.packageAttempts ?? 0) >= maxAttempts)) {
+        purgedIds.push(skill.id);
+        counts[plat].purged++;
+        return;
+      }
+
+      if (!attempted) {
+        counts[plat].skip++;
+        return;
+      }
+
+      if (persisted) counts[plat].ok++;
+      else if (hadPackageBefore) counts[plat].skip++;
+      else if (wentGone) counts[plat].gone++;
+      else if (transientFail) counts[plat].fail++;
+      else if (primary.skillMdSha256 || srcs.some((s) => s?.skillMdSha256)) counts[plat].contentOnly++;
+      else counts[plat].fail++;
+
+      dirtyAll.push(skill);
+      dirtySinceCheckpoint.push(skill);
+      processed++;
+      if (onCheckpoint && checkpointEvery > 0 && processed % checkpointEvery === 0) {
+        const batch = dirtySinceCheckpoint.slice();
+        onCheckpoint(processed, batch);
+        dirtySinceCheckpoint.length = 0;
+      }
+    } finally {
+      releasePlatformSlot(plat);
     }
+  };
 
-    if (purgeGone && !hadPackageBefore && !persisted
-      && srcs.every((s) => !s || !(s.files && s.files.length > 0))
-      && srcs.every((s) => !s || (s.packageAttempts ?? 0) >= maxAttempts)) {
-      purgedIds.push(skill.id);
-      counts[plat].purged++;
-      continue;
-    }
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < workQueue.length) {
+        const cur = workQueue[nextIdx++];
+        await processOne(cur.skill, cur.plat);
+      }
+    }),
+  );
 
-    if (!attempted) counts[plat].skip++;
-    else if (persisted) counts[plat].ok++;
-    else if (hadPackageBefore) counts[plat].skip++;
-    else if (wentGone) counts[plat].gone++;
-    else if (transientFail) counts[plat].fail++;
-    else if (primary.skillMdSha256 || srcs.some((s) => s?.skillMdSha256)) counts[plat].contentOnly++;
-    else counts[plat].fail++;
-
-    processed++;
-    if (onCheckpoint && checkpointEvery > 0 && processed % checkpointEvery === 0) {
-      onCheckpoint(processed);
-    }
-  }
-
-  return { counts, processed, purgedIds };
+  return { counts, processed, purgedIds, dirtySkills: dirtyAll, unflushedDirtySkills: dirtySinceCheckpoint };
 }

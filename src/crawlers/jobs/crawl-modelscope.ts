@@ -6,7 +6,8 @@ import { zipSync } from "fflate";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
-import { loadCorpus, saveCorpus, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { loadCorpus, mergeUpsertSkills, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { mapWithConcurrency } from "../../core/gemini-client.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import { hashEntries, isKept, MAX_FILE_BYTES } from "../package.js";
 import { persistZip } from "../package-store.js";
@@ -205,22 +206,25 @@ async function main() {
   console.log(`\n\n   ${candidates.length} unique investment candidates from ModelScope`);
   const rawSkills: RawSkill[] = [];
   const packedEntriesByUrl = new Map<string, Record<string, Uint8Array>>();
+  const skillConcurrency = SAMPLE ? Math.min(3, SAMPLE) : 3;
 
-  for (const it of candidates) {
+  await mapWithConcurrency(candidates, skillConcurrency, async (it) => {
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
     const owner = (it.Path || "").trim();
     const name = (it.Name || "").trim();
     const url = modelscopeSkillUrl(owner, name);
     const mdBytes = await fetchModelscopeFileBytes(owner, name, "SKILL.md");
-    if (!mdBytes) continue;
+    if (!mdBytes) return;
     const content = new TextDecoder().decode(mdBytes);
-    if (content.trim().length < 80 || content.trimStart().startsWith("<!DOCTYPE")) continue;
+    if (content.trim().length < 80 || content.trimStart().startsWith("<!DOCTYPE")) return;
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
 
     const entries: Record<string, Uint8Array> = { "SKILL.md": mdBytes };
     let totalBytes = mdBytes.byteLength;
     const paths = (await fetchModelscopeFileList(owner, name))
       .filter((p) => p.toLowerCase() !== "skill.md")
       .slice(0, MAX_PACK_FILES - 1);
-    const BATCH = 5;
+    const BATCH = 3;
     for (let idx = 0; idx < paths.length; idx += BATCH) {
       const slice = paths.slice(idx, idx + BATCH);
       const fetched = await Promise.all(
@@ -234,6 +238,7 @@ async function main() {
       }
     }
 
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
     packedEntriesByUrl.set(url, entries);
     rawSkills.push({
       url,
@@ -256,9 +261,8 @@ async function main() {
       platform: "modelscope" as Platform,
     });
     process.stdout.write(`\r   fetched ModelScope packages: ${rawSkills.length}/${candidates.length}   `);
-    if (SAMPLE && rawSkills.length >= SAMPLE) break;
-    await new Promise((r) => setTimeout(r, 120));
-  }
+    await new Promise((r) => setTimeout(r, 80));
+  });
 
   if (rawSkills.length === 0) {
     console.log("\nNo new ModelScope investment skills ingested.");
@@ -372,12 +376,11 @@ async function main() {
   }
 
   const before = existing.length;
-  const merged = [...existing, ...deduped.canonicalSkills];
-  saveCorpus(merged);
+  mergeUpsertSkills(deduped.canonicalSkills);
 
   console.log(`\n${"=".repeat(60)}`);
   console.log(`ModelScope: ingested ${deduped.canonicalSkills.length} new (pre-reconcile)`);
-  console.log(`   corpus: ${before} -> ${merged.length}`);
+  console.log(`   corpus: ${before} -> ${before + deduped.canonicalSkills.length}`);
   console.log(`${"=".repeat(60)}`);
 }
 

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
-import { resolveDownloadUrl } from "../../src/crawlers/backfill.js";
+import { backfillPackages, resolveDownloadUrl } from "../../src/crawlers/backfill.js";
+import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
+import { partitionStages } from "../../src/pipeline/daily-crawl.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
+import type { CanonicalSkill } from "../../src/identity/types.js";
 import {
   buildSkillhubKeywordUrl,
   buildSkillhubListUrl,
@@ -237,5 +240,113 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     expect(encodedDl?.rootDir).toBe("skills/\u80a1\u7968");
     expect(parseValidIso("not-a-date")).toBeNull();
     expect(parseValidIso("2026-06-24T13:04:01.637Z")).toBe("2026-06-24T13:04:01.637Z");
+  });
+
+  it("partitions discovery crawlers for parallel execution and caps concurrent backfill per platform", async () => {
+    const parts = partitionStages(DAG);
+    expect(parts.parallelDiscovery).toEqual([
+      "crawl-skillhub",
+      "crawl-clawhub",
+      "crawl-investment",
+      "crawl-modelscope",
+      "crawl-skillssh",
+      "crawl-agentskill",
+    ]);
+    expect(parts.sequentialPost).toEqual([
+      "refresh-metadata",
+      "backfill-packages",
+      "scan-access",
+    ]);
+
+    const makeSkill = (idx: number): CanonicalSkill => ({
+      id: `skill_test_${idx}`,
+      name: `Skill ${idx}`,
+      description: "Test skill",
+      author: "tester",
+      domain: "investment",
+      currentVersion: "1.0.0",
+      capabilities: [],
+      dependencies: [],
+      aliases: [],
+      versions: [{ versionId: "1.0.0", contentHash: `h${idx}`, content: "# Test", changes: null, publishedAt: null, source: "github" }],
+      provenance: {
+        sources: [{
+          platform: "github",
+          repo: `acme/repo${idx}`,
+          path: "SKILL.md",
+          url: `https://github.com/acme/repo${idx}/blob/main/SKILL.md`,
+          crawledAt: new Date(),
+        }],
+      },
+      stats: { firstSeen: new Date(), lastUpdated: new Date(), sourceCount: 1, totalDownloads: 0, totalInstalls: 0 },
+      quality: { tokenCount: 10 },
+    } as unknown as CanonicalSkill);
+
+    const skills = [1, 2, 3, 4].map(makeSkill);
+    const res = await backfillPackages(skills, {
+      concurrency: 4,
+      limit: 2,
+      delayMs: 0,
+      downloader: async () => ({ kind: "failed", status: 404, permanent: true }),
+    });
+    expect(res.counts.github.gone).toBe(2);
+    expect(res.counts.github.skip).toBe(2);
+
+    const transientSkills = [1, 2, 3, 4].map(makeSkill);
+    const checkpointed: string[] = [];
+    const resTransient = await backfillPackages(transientSkills, {
+      concurrency: 4,
+      limit: 2,
+      delayMs: 0,
+      checkpointEvery: 2,
+      onCheckpoint: (_n, dirty) => {
+        for (const s of dirty) checkpointed.push(s.id);
+      },
+      downloader: async (url) => {
+        if (url.includes("repo1")) return { kind: "failed", status: 503, permanent: false };
+        return { kind: "failed", status: 404, permanent: true };
+      },
+    });
+    expect(resTransient.counts.github.fail).toBe(1);
+    expect(resTransient.counts.github.gone).toBe(2);
+    expect(resTransient.counts.github.skip).toBe(1);
+    expect(checkpointed.length).toBe(2);
+    expect(resTransient.unflushedDirtySkills.length).toBe(1);
+
+    const existing = makeSkill(10);
+    existing.package = {
+      rootDir: "",
+      source: { owner: "acme", repo: "repo10", sha: "main", platform: "github", url: existing.provenance.sources[0].url },
+      fileCount: 2,
+      totalBytes: 1200,
+      zipSize: 500,
+      zipPath: "skill_test_10.zip",
+      files: [],
+      packagedAt: new Date("2026-01-01T00:00:00Z"),
+    };
+    existing.stats.totalDownloads = 42;
+    const incoming = makeSkill(10);
+    incoming.provenance.sources = [{
+      platform: "skillssh",
+      repo: "acme/repo10",
+      path: "SKILL.md",
+      url: "https://github.com/acme/repo10/blob/main/SKILL.md",
+      crawledAt: new Date(),
+    }];
+    incoming.aliases = [{
+      source: "skillssh",
+      skillId: "skill_test_10",
+      name: "Skill 10",
+      url: "https://www.skills.sh/acme/repo10/skill-10",
+      fingerprint: { contentHash: "fp10", fuzzyHash: "fz10", tokenCount: 10 },
+      crawledAt: new Date(),
+    }] as unknown as CanonicalSkill["aliases"];
+    incoming.stats.totalDownloads = 100;
+    const merged = mergeCanonicalSkill(existing, incoming);
+    expect(merged.package?.zipPath).toBe("skill_test_10.zip");
+    expect(merged.provenance.sources.map((s) => s.platform)).toEqual(["github", "skillssh"]);
+    expect(merged.aliases).toHaveLength(1);
+    expect(merged.stats.sourceCount).toBe(2);
+    expect(merged.stats.totalDownloads).toBe(100);
   });
 });

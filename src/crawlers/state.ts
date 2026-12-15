@@ -102,7 +102,9 @@ export function loadPipelineStatus(): PipelineStatus | null {
 export function savePipelineStatus(status: PipelineStatus): void {
   fs.mkdirSync(path.dirname(STATUS_FILE), { recursive: true });
   status.updatedAt = new Date().toISOString();
-  fs.writeFileSync(STATUS_FILE, JSON.stringify(status, null, 2));
+  const tmp = `${STATUS_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(status, null, 2));
+  fs.renameSync(tmp, STATUS_FILE);
 }
 
 export function newPipelineStatus(stages: StageName[]): PipelineStatus {

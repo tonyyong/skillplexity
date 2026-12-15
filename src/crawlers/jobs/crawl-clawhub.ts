@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
-import { loadCorpus, saveCorpus, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { loadCorpus, mergeUpsertSkills, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { mapWithConcurrency } from "../../core/gemini-client.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
 
@@ -129,18 +130,21 @@ async function main() {
 
   console.log(`\n\n   ${candidates.length} unique investment candidates from ClawHub`);
 
+  const pending = candidates.filter((c) => !knownClawSlugs.has(c.slug));
+  const detailConcurrency = SAMPLE ? Math.min(4, SAMPLE) : 4;
   const rawSkills: RawSkill[] = [];
-  for (const c of candidates) {
-    if (knownClawSlugs.has(c.slug)) continue;
+  await mapWithConcurrency(pending, detailConcurrency, async (c) => {
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
     const detail = (await getJSON(`${BASE}/api/skill?slug=${encodeURIComponent(c.slug)}`)) as SkillDetail | null;
-    if (!detail?.skill) continue;
+    if (!detail?.skill) return;
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
     const sk = detail.skill;
     const owner = detail.owner?.handle || "unknown";
     const skillUrl = `${BASE}/${owner}/${c.slug}`;
-    if (known.has(skillUrl)) continue;
+    if (known.has(skillUrl)) return;
     const summary = sk.summary || c.search.summary || "";
     const name = sk.displayName || c.search.displayName || c.slug;
-    if (!summary && !name) continue;
+    if (!summary && !name) return;
     const changelog = detail.latestVersion?.changelog || "";
     const content = `# ${name}\n\n${summary}\n\n${changelog ? "## Changelog\n" + changelog : ""}`.trim();
     const publishedAt = resolveClawhubPublishedAt(
@@ -148,6 +152,7 @@ async function main() {
       sk.updatedAt,
       c.search.updatedAt,
     );
+    if (SAMPLE && rawSkills.length >= SAMPLE) return;
     rawSkills.push({
       url: skillUrl,
       content,
@@ -167,10 +172,9 @@ async function main() {
       crawledAt: new Date(),
       platform: "clawhub" as Platform,
     });
-    if (SAMPLE && rawSkills.length >= SAMPLE) break;
-    process.stdout.write(`\r   fetched detail: ${rawSkills.length}/${candidates.length}   `);
-    await new Promise((r) => setTimeout(r, 100));
-  }
+    process.stdout.write(`\r   fetched detail: ${rawSkills.length}/${pending.length}   `);
+    await new Promise((r) => setTimeout(r, 80));
+  });
 
   if (rawSkills.length === 0) {
     console.log("\nNo ClawHub investment skills ingested.");
@@ -259,12 +263,11 @@ async function main() {
   }
 
   const before = existing.length;
-  const merged = [...existing, ...deduped.canonicalSkills];
-  saveCorpus(merged);
+  mergeUpsertSkills(deduped.canonicalSkills);
 
   console.log(`\n${"=".repeat(60)}`);
   console.log(`ClawHub: ingested ${deduped.canonicalSkills.length} new (pre-reconcile)`);
-  console.log(`   corpus: ${before} -> ${merged.length}`);
+  console.log(`   corpus: ${before} -> ${before + deduped.canonicalSkills.length}`);
   const withInstalls = deduped.canonicalSkills.filter((s) => (s.provenance.sources[0]?.githubMeta?.installs ?? 0) > 0).length;
   console.log(`   with install signals: ${withInstalls}`);
   console.log(`${"=".repeat(60)}`);

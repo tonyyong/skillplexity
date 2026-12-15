@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
-import { loadCorpus, saveCorpus, getExistingUrls } from "../corpus.js";
+import { loadCorpus, mergeUpsertSkills, getExistingUrls } from "../corpus.js";
 import { isInvestmentRelevant as seedRelevant, loadDiscoveryQueries } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
 
@@ -260,12 +260,11 @@ async function main() {
   }
 
   const before = existing.length;
-  const merged = [...existing, ...deduped.canonicalSkills];
-  saveCorpus(merged);
+  mergeUpsertSkills(deduped.canonicalSkills);
 
   console.log(`\n${"=".repeat(60)}`);
   console.log(`GitHub: ingested ${deduped.canonicalSkills.length} investment skills (pre-reconcile)`);
-  console.log(`   corpus: ${before} -> ${merged.length}`);
+  console.log(`   corpus: ${before} -> ${before + deduped.canonicalSkills.length}`);
   console.log(`${"=".repeat(60)}`);
 }
 

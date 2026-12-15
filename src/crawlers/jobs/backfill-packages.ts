@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import "../../core/env.js";
-import { loadCorpus, saveCorpus } from "../corpus.js";
+import { loadCorpus, saveCorpus, upsertSkills } from "../corpus.js";
 import { backfillPackages } from "../backfill.js";
 import { writeRemovals } from "../removals.js";
 import { loadAuditConfig, parkUndeliverable } from "../audit.js";
@@ -25,33 +25,45 @@ async function main() {
 
   const skills = loadCorpus();
 
-  const { counts, processed, purgedIds } = await backfillPackages(skills, {
+  const { counts, processed, purgedIds, unflushedDirtySkills } = await backfillPackages(skills, {
     force: FORCE,
     only: ONLY,
     limit: LIMIT,
     maxAttempts: config.maxPackageAttempts,
     purgeGone: SOFT_PURGE || PURGE_GONE,
-    onCheckpoint: () => { saveCorpus(skills); },
+    onCheckpoint: (_n, dirty) => { upsertSkills(dirty); },
   });
 
   let working = skills;
   if (purgedIds.length > 0) {
     if (SOFT_PURGE) {
       parkUndeliverable(skills, purgedIds, config);
-      console.log(`   parked ${purgedIds.length} undeliverable skill(s) for review (rows kept — P1 soft purge)`);
+      console.log(`   parked ${purgedIds.length} undeliverable skill(s) for review (rows kept -- P1 soft purge)`);
     } else {
       const kill = new Set(purgedIds);
       working = skills.filter((s) => !kill.has(s.id));
       writeRemovals("purged", skills.filter((s) => kill.has(s.id))
-        .map((s) => ({ id: s.id, name: s.name, reason: "undeliverable: every source struck out ×3, never delivered a package" })));
-      console.log(`🗑️  purged ${purgedIds.length} undeliverable skills (all sources struck out ×3, never downloadable)`);
+        .map((s) => ({ id: s.id, name: s.name, reason: "undeliverable: every source struck out x3, never delivered a package" })));
+      console.log(`   purged ${purgedIds.length} undeliverable skills (all sources struck out x3, never downloadable)`);
     }
   }
 
-  if (processed > 0 || working !== skills || purgedIds.length > 0) saveCorpus(working);
+  if (working !== skills) {
+    saveCorpus(working);
+  } else if (purgedIds.length > 0) {
+    const parkedIds = new Set(purgedIds);
+    const toSave = new Map<string, (typeof skills)[number]>();
+    for (const s of unflushedDirtySkills) toSave.set(s.id, s);
+    for (const s of skills) {
+      if (parkedIds.has(s.id)) toSave.set(s.id, s);
+    }
+    upsertSkills([...toSave.values()]);
+  } else if (unflushedDirtySkills.length > 0) {
+    upsertSkills(unflushedDirtySkills);
+  }
 
   console.log(`\n\n${"=".repeat(60)}`);
-  console.log(`✅ backfill-packages: ${processed} processed${processed > 0 || working !== skills ? " (saved)" : " (no changes)"}`);
+  console.log(`✅ backfill-packages: ${processed} processed${processed > 0 || purgedIds.length > 0 ? " (saved)" : " (no changes)"}`);
   console.log(`   (✓=zip persisted  ✗gone=upstream deleted(404/410)  ≈=transient fail(retried next run)  ≈≈=content-hash only  ∔=skipped/kept/capped  🗑=purged)`);
   for (const [k, v] of Object.entries(counts)) {
     console.log(`   ${k.padEnd(10)} persisted=${v.ok} gone=${v.gone} transientFail=${v.fail} contentOnly=${v.contentOnly} skipped=${v.skip} purged=${v.purged}`);

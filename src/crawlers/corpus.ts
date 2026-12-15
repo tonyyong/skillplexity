@@ -1,5 +1,10 @@
 import type { CanonicalSkill } from "../identity/types.js";
-import { loadCorpus as storeLoad, saveCorpus as storeSave } from "./store.js";
+import {
+  loadCorpus as storeLoad,
+  saveCorpus as storeSave,
+  upsertSkills as storeUpsert,
+  mergeUpsertSkills as storeMergeUpsert,
+} from "./store.js";
 
 export function loadCorpus(): CanonicalSkill[] {
   return storeLoad();
@@ -7,6 +12,14 @@ export function loadCorpus(): CanonicalSkill[] {
 
 export function saveCorpus(skills: CanonicalSkill[]): void {
   storeSave(skills);
+}
+
+export function upsertSkills(skills: CanonicalSkill[]): void {
+  storeUpsert(skills);
+}
+
+export function mergeUpsertSkills(skills: CanonicalSkill[]): void {
+  storeMergeUpsert(skills);
 }
 
 export function getExistingUrls(skills: CanonicalSkill[]): Set<string> {

@@ -1,0 +1,901 @@
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { DatabaseSync } from "node:sqlite";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { logger } from "hono/logger";
+import {
+  browseV3Objects,
+  getV3Facets,
+  hydrateV3CardsByIds,
+  loadV3SearchDocuments,
+  openV3Db,
+  resolveV3DbPath,
+  type V3ObjectCard,
+} from "../core/db.js";
+import { GeminiV3Client } from "../core/gemini-client.js";
+import {
+  HybridSearchEngine,
+  tokenizeForFts,
+  updatedSinceCutoffIso,
+  type SearchFilters,
+} from "../core/search-engine.js";
+import {
+  extractFileFromZipBytes,
+  getGcsBucketName,
+  PackageStorageUpstreamError,
+  readPackageZipBytes,
+} from "./package-storage.js";
+
+const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const WEBAPP_DIR = path.resolve(MODULE_ROOT, "web");
+
+function isPublicPackageDownloadEnabled(): boolean {
+  return process.env.ENABLE_PACKAGE_DOWNLOAD?.trim().toLowerCase() === "true";
+}
+
+function isPackageDownloadAllowed(authHeader: string | undefined): boolean {
+  if (isPublicPackageDownloadEnabled()) {
+    return true;
+  }
+  const token = process.env.PACKAGE_DOWNLOAD_TOKEN?.trim();
+  if (!token || !authHeader) return false;
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (!match) return false;
+  const a = crypto.createHash("sha256").update(match[1]).digest();
+  const b = crypto.createHash("sha256").update(token).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function safeDownloadFilename(zipKey: string): string {
+  return path.basename(zipKey).replace(/["\\\r\n]/g, "_");
+}
+
+function packageZipHeaders(zipKey: string): Record<string, string> {
+  const isPublic = isPublicPackageDownloadEnabled();
+  return {
+    "Content-Type": "application/zip",
+    "Content-Disposition": `attachment; filename="${safeDownloadFilename(zipKey)}"`,
+    "Cache-Control": isPublic ? "public, max-age=3600" : "private, no-store",
+    ...(isPublic ? {} : { Vary: "Authorization" }),
+  };
+}
+
+interface VersionRow {
+  version_id: string;
+  object_id: string;
+  skill_id: string;
+  version_label: string;
+  label_source: string;
+  published_at: string;
+  selection_reason: string;
+  is_primary: number;
+  downloads: number;
+  skill_md: string;
+  entry_path: string | null;
+  root_dir: string;
+  file_tree_json: string;
+  fingerprint_json: string;
+  zip_key: string | null;
+  package_sha256: string | null;
+  skill_md_sha256: string | null;
+  access_profile_json: string | null;
+}
+
+interface ObjectRow {
+  object_id: string;
+  name: string;
+  author: string;
+  summary: string;
+  primary_version_id: string;
+  group_kind: string;
+  content_type: string;
+  auth_tier: string;
+  cost_status: string;
+  access_pricing: string;
+  verification_level: string;
+  language: string;
+  quality_score: number;
+  downloads: number;
+  installs: number;
+  source_count: number;
+  version_count: number;
+  first_seen: string;
+  last_updated: string;
+  links_json: string;
+  decision_meta_json: string;
+}
+
+interface SourceRow {
+  object_id: string;
+  version_id: string | null;
+  platform: string;
+  url: string;
+  raw_id: string;
+  author: string;
+  downloads: number;
+  stars: number | null;
+  forks: number | null;
+  license: string | null;
+  safety_json: string | null;
+  ai_eval_json: string | null;
+  fetched_at: string;
+}
+
+interface PackageFileItem {
+  path: string;
+  size: number;
+  sha256?: string;
+}
+
+function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function authModesFromTier(tier: string): string[] {
+  if (tier === "yes") return ["api-key"];
+  if (tier === "optional") return ["api-key", "none"];
+  return ["none"];
+}
+
+function cardToSearchResult(card: V3ObjectCard, likelihood?: number): Record<string, unknown> {
+  return {
+    objectId: card.objectId,
+    primarySkillId: card.primarySkillId,
+    name: card.name,
+    author: card.author || null,
+    versionLabel: card.primaryVersionLabel || null,
+    lastUpdated: card.lastUpdated || null,
+    summary: card.summary,
+    downloads: card.downloads,
+    installs: card.installs,
+    language: card.language,
+    qualityScore: card.qualityScore,
+    ...(likelihood !== undefined ? { likelihood: Number(likelihood.toFixed(3)) } : {}),
+    versions: Array.from({ length: card.versionCount }, (_, i) => ({
+      versionId: i === 0 ? card.primaryVersionId : `v${i + 1}`,
+    })),
+    taxonomy: {
+      contentType: card.contentType,
+      authTier: card.authTier,
+      authModes: authModesFromTier(card.authTier),
+      costStatus: card.costStatus,
+      accessPricing: card.accessPricing,
+      toolCoverageMarkets: card.markets,
+      methodMarkets: card.markets,
+      assetClasses: card.assetClasses,
+      families: card.families,
+      envVars: card.envVars,
+    },
+  };
+}
+
+function mimeForPath(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+  };
+  return map[ext] ?? "application/octet-stream";
+}
+
+function resolveObjectAndVersion(
+  db: DatabaseSync,
+  idOrObjectId: string,
+  requestedVersionId?: string,
+): { obj: ObjectRow; version: VersionRow; allVersions: VersionRow[] } | null {
+  let objectId = idOrObjectId;
+  let mappedVersionId = requestedVersionId;
+
+  const direct = db
+    .prepare("SELECT * FROM objects WHERE object_id = ?")
+    .get(idOrObjectId) as ObjectRow | undefined;
+
+  let obj = direct;
+  if (!obj) {
+
+    const verDirect = db
+      .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
+      .get(idOrObjectId) as { object_id: string; version_id: string } | undefined;
+    const leg =
+      verDirect ??
+      (db
+        .prepare("SELECT object_id, version_id FROM legacy_id_map WHERE skill_id = ?")
+        .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined);
+    if (!leg) return null;
+    objectId = leg.object_id;
+    if (!mappedVersionId && leg.version_id) mappedVersionId = leg.version_id;
+    obj = db
+      .prepare("SELECT * FROM objects WHERE object_id = ?")
+      .get(objectId) as ObjectRow | undefined;
+    if (!obj) return null;
+  }
+
+  const allVersions = db
+    .prepare("SELECT * FROM object_versions WHERE object_id = ? ORDER BY is_primary DESC, downloads DESC")
+    .all(objectId) as unknown as VersionRow[];
+  if (allVersions.length === 0) return null;
+
+  const explicitVersion = Boolean(requestedVersionId);
+  let chosen: VersionRow | undefined;
+  if (mappedVersionId) {
+    chosen = allVersions.find((v) => v.version_id === mappedVersionId);
+    if (!chosen && explicitVersion) return null;
+  }
+  if (!chosen) {
+    chosen =
+      allVersions.find((v) => v.version_id === obj.primary_version_id) ??
+      allVersions[0];
+  }
+
+  return { obj, version: chosen, allVersions };
+}
+
+function getFacetsForObject(db: DatabaseSync, objectId: string): Map<string, string[]> {
+  const rows = db
+    .prepare("SELECT facet_type, value FROM object_facets WHERE object_id = ?")
+    .all(objectId) as { facet_type: string; value: string }[];
+  const map = new Map<string, string[]>();
+  for (const r of rows) {
+    const arr = map.get(r.facet_type) ?? [];
+    arr.push(r.value);
+    map.set(r.facet_type, arr);
+  }
+  return map;
+}
+
+export interface V3AppOptions {
+  dbPath?: string;
+  geminiClient?: GeminiV3Client | null;
+  enableLogger?: boolean;
+}
+
+export function createV3App(opts: V3AppOptions = {}): { app: Hono; db: DatabaseSync; startupMs: number } {
+  const tBoot = Date.now();
+  const dbPath = opts.dbPath ?? resolveV3DbPath();
+  const db = openV3Db(dbPath, true);
+  const searchDocs = loadV3SearchDocuments(db);
+
+  const client: GeminiV3Client | null =
+    opts.geminiClient !== undefined
+      ? opts.geminiClient
+      : process.env.GEMINI_API_KEY
+        ? new GeminiV3Client()
+        : null;
+  const searchEngine = client ? new HybridSearchEngine(db, client, searchDocs) : null;
+  const startupMs = Date.now() - tBoot;
+
+  const app = new Hono();
+  app.use("*", cors());
+  if (opts.enableLogger !== false) {
+    app.use("*", logger());
+  }
+
+  app.get("/health", (c) => {
+    const count = (db.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
+    return c.json({
+      ok: true,
+      engine: "skill-library-v3",
+      objects: count,
+      hybridSearchReady: searchEngine !== null,
+      gcsBucket: getGcsBucketName(),
+      startupMs,
+    });
+  });
+
+  app.get("/stats", (c) => {
+    const facets = getV3Facets(db);
+    const metaRows = db.prepare("SELECT key, value FROM meta").all() as { key: string; value: string }[];
+    const meta = Object.fromEntries(metaRows.map((r) => [r.key, r.value]));
+    return c.json({
+      engine: "v3",
+      totalSkills: facets.total,
+      totalObjects: facets.total,
+      facets,
+      meta,
+    });
+  });
+
+  app.get("/objects/search", async (c) => {
+    const q = (c.req.query("q") ?? "").trim();
+    const page = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
+    const limit = Math.max(1, Math.min(50, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
+    const sortParam = c.req.query("sort");
+    const sort: "downloads" | "quality" | "recent" =
+      sortParam === "quality" || sortParam === "recent" ? sortParam : "downloads";
+
+    const filters: SearchFilters = {
+      market: c.req.query("market") || undefined,
+      contentType: c.req.query("contentType") || undefined,
+      family: c.req.query("family") || undefined,
+      authTier: c.req.query("authTier") || undefined,
+      accessPricing: c.req.query("accessPricing") || undefined,
+      assetClass: c.req.query("assetClass") || undefined,
+      language: c.req.query("language") || undefined,
+      updatedWithin: c.req.query("updatedWithin") || undefined,
+    };
+
+    if (!q) {
+      const res = browseV3Objects(db, { ...filters, sort }, page, limit);
+      return c.json({
+        mode: "browse",
+        total: res.total,
+        page: res.page,
+        limit: res.pageSize,
+        totalPages: res.totalPages,
+        hasMore: res.page < res.totalPages,
+        abstained: false,
+        data: res.items.map((card) => cardToSearchResult(card)),
+      });
+    }
+
+    if (searchEngine) {
+      try {
+        const sr = await searchEngine.search(q, filters, { page, pageSize: limit });
+        const cards = hydrateV3CardsByIds(
+          db,
+          sr.items.map((h) => h.objectId),
+        );
+        const likelihoodById = new Map(sr.items.map((h) => [h.objectId, h.likelihood]));
+        return c.json({
+          mode: "search",
+          query: q,
+          page: sr.page,
+          limit: sr.pageSize,
+          total: sr.verifiedSoFar,
+          totalPages: sr.hasMore ? sr.page + 1 : sr.page,
+          hasMore: sr.hasMore,
+          abstained: sr.abstained,
+          reason: sr.abstained ? `No highly relevant investment skills found for “${q}”.` : undefined,
+          poolSize: sr.poolSize,
+          stage1Ms: sr.stage1Ms,
+          stage2Ms: sr.stage2Ms,
+          data: cards.map((card) => cardToSearchResult(card, likelihoodById.get(card.objectId))),
+        });
+      } catch (err) {
+        console.error("[v3/search] Gemini hybrid search fallback to FTS5:", err);
+      }
+    }
+
+    const tokens = tokenizeForFts(q)
+      .split(/[^\p{L}\p{N}_]+/u)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 || /[\u4e00-\u9fff]/u.test(t))
+      .slice(0, 12);
+    if (tokens.length === 0) {
+      return c.json({ mode: "search", query: q, page, limit, total: 0, totalPages: 1, hasMore: false, abstained: true, data: [] });
+    }
+    const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
+    const sqlClauses = ["objects_fts MATCH ?"];
+    const sqlParams: (string | number)[] = [expr];
+    if (filters.contentType) {
+      sqlClauses.push("o.content_type = ?");
+      sqlParams.push(filters.contentType);
+    }
+    if (filters.authTier) {
+      sqlClauses.push("o.auth_tier = ?");
+      sqlParams.push(filters.authTier);
+    }
+    if (filters.accessPricing) {
+      sqlClauses.push("o.access_pricing = ?");
+      sqlParams.push(filters.accessPricing);
+    }
+    if (filters.language) {
+      sqlClauses.push("o.language = ?");
+      sqlParams.push(filters.language);
+    }
+    const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
+    if (cutoffIso) {
+      sqlClauses.push("o.last_updated >= ?");
+      sqlParams.push(cutoffIso);
+    }
+    const pushFacet = (facetType: string, value: string | undefined): void => {
+      if (!value) return;
+      sqlClauses.push(
+        "EXISTS (SELECT 1 FROM object_facets f WHERE f.object_id = o.object_id AND f.facet_type = ? AND f.value = ?)",
+      );
+      sqlParams.push(facetType, value);
+    };
+    pushFacet("market", filters.market);
+    pushFacet("family", filters.family);
+    pushFacet("asset_class", filters.assetClass);
+
+    const whereSql = sqlClauses.join(" AND ");
+    const totalRow = db
+      .prepare(
+        `SELECT count(*) AS total
+         FROM objects_fts
+         JOIN objects o ON o.object_id = objects_fts.object_id
+         WHERE ${whereSql}`,
+      )
+      .get(...sqlParams) as { total: number };
+    const rows = db
+      .prepare(
+        `SELECT objects_fts.object_id
+         FROM objects_fts
+         JOIN objects o ON o.object_id = objects_fts.object_id
+         WHERE ${whereSql}
+         ORDER BY bm25(objects_fts, 8.0, 4.0, 3.0, 6.0, 1.0) ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...sqlParams, limit, (page - 1) * limit) as { object_id: string }[];
+    const cards = hydrateV3CardsByIds(
+      db,
+      rows.map((r) => r.object_id),
+    );
+    const totalPages = Math.max(1, Math.ceil(totalRow.total / limit));
+    return c.json({
+      mode: "search",
+      query: q,
+      page,
+      limit,
+      total: totalRow.total,
+      totalPages,
+      hasMore: page < totalPages,
+      abstained: totalRow.total === 0,
+      data: cards.map((card) => cardToSearchResult(card)),
+    });
+  });
+
+  app.get("/objects/resolve", (c) => {
+    const skillId = (c.req.query("skillId") ?? "").trim();
+    if (!skillId) return c.json({ error: "Missing skillId" }, 400);
+    const leg = db
+      .prepare("SELECT object_id, version_id FROM legacy_id_map WHERE skill_id = ?")
+      .get(skillId) as { object_id: string; version_id: string | null } | undefined;
+    if (!leg) return c.json({ error: "Not found" }, 404);
+    return c.json({ skillId, objectId: leg.object_id, versionId: leg.version_id });
+  });
+
+  app.get("/objects/:objectId", (c) => {
+    const objectId = c.req.param("objectId");
+    const resolved = resolveObjectAndVersion(db, objectId);
+    if (!resolved) return c.json({ error: "Object not found" }, 404);
+    const { obj, allVersions } = resolved;
+    const sources = db
+      .prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY downloads DESC")
+      .all(obj.object_id) as unknown as SourceRow[];
+    const platformsByVer = new Map<string, string[]>();
+    for (const s of sources) {
+      if (!s.version_id) continue;
+      const arr = platformsByVer.get(s.version_id) ?? [];
+      if (!arr.includes(s.platform)) arr.push(s.platform);
+      platformsByVer.set(s.version_id, arr);
+    }
+
+    return c.json({
+      objectId: obj.object_id,
+      name: obj.name,
+      author: obj.author || null,
+      groupKind: obj.group_kind,
+      primaryVersionId: obj.primary_version_id,
+      downloads: obj.downloads,
+      installs: obj.installs,
+      links: parseJsonSafe<unknown[]>(obj.links_json, []),
+      decisionMeta: parseJsonSafe<Record<string, unknown>>(obj.decision_meta_json, {}),
+      versions: allVersions.map((v) => ({
+        versionId: v.version_id,
+        skillId: v.skill_id,
+        versionLabel: v.version_label || "",
+        labelSource: v.label_source,
+        publishedAt: v.published_at || null,
+        selectionReason: v.selection_reason || null,
+        isPrimary: v.is_primary === 1,
+        downloads: v.downloads,
+        platforms: platformsByVer.get(v.version_id) ?? [],
+        hasOwnFiles: Boolean(v.skill_md || v.zip_key),
+      })),
+      sources: sources.map((s) => ({
+        versionId: s.version_id,
+        platform: s.platform,
+        url: s.url,
+        publisher: s.author || null,
+        listingId: s.raw_id || null,
+        downloads: s.downloads,
+        stars: s.stars,
+        forks: s.forks,
+        license: s.license,
+        lastSeen: s.fetched_at || null,
+      })),
+    });
+  });
+
+  app.get("/objects/:objectId/wiki", (c) => {
+    const objectId = c.req.param("objectId");
+    const versionId = c.req.query("versionId") || undefined;
+    const resolved = resolveObjectAndVersion(db, objectId, versionId);
+    if (!resolved) return c.json({ error: "Object not found" }, 404);
+    const { obj, version, allVersions } = resolved;
+    const facets = getFacetsForObject(db, obj.object_id);
+    const markets = facets.get("market") ?? [];
+
+    return c.json({
+      objectId: obj.object_id,
+      versionId: version.version_id,
+      primarySkillId: version.skill_id,
+      name: obj.name,
+      author: obj.author || null,
+      description: obj.summary,
+      hasOwnFiles: Boolean(version.skill_md || version.zip_key),
+      versions: allVersions.map((v) => ({
+        versionId: v.version_id,
+        skillId: v.skill_id,
+        versionLabel: v.version_label || "",
+        publishedAt: v.published_at || null,
+        selectionReason: v.selection_reason || null,
+        isPrimary: v.is_primary === 1,
+        hasOwnFiles: Boolean(v.skill_md || v.zip_key),
+      })),
+      taxonomy: {
+        contentType: obj.content_type,
+        authTier: obj.auth_tier,
+        authModes: authModesFromTier(obj.auth_tier),
+        costStatus: obj.cost_status,
+        accessPricing: obj.access_pricing || "free",
+        verificationLevel: obj.verification_level,
+        toolCoverageMarkets: markets,
+        methodMarkets: markets,
+        assetClasses: facets.get("asset_class") ?? [],
+        families: facets.get("family") ?? [],
+        envVars: facets.get("env_var") ?? [],
+      },
+    });
+  });
+
+  app.get("/objects/:objectId/versions/:versionId/package.zip", async (c) => {
+    if (!isPackageDownloadAllowed(c.req.header("authorization"))) {
+      return c.json({ error: "Package zip downloads are disabled on public deployments" }, 403);
+    }
+    const objectId = c.req.param("objectId");
+    const versionId = c.req.param("versionId");
+    const resolved = resolveObjectAndVersion(db, objectId, versionId);
+    if (!resolved?.version.zip_key) return c.json({ error: "Package zip not found" }, 404);
+    try {
+      const bytes = await readPackageZipBytes(resolved.version.zip_key);
+      if (!bytes) return c.json({ error: "Package zip unavailable in storage" }, 404);
+      return new Response(Buffer.from(bytes), {
+        headers: packageZipHeaders(resolved.version.zip_key),
+      });
+    } catch (err) {
+      if (err instanceof PackageStorageUpstreamError) {
+        return c.json({ error: err.message }, err.status === 503 ? 503 : 502);
+      }
+      throw err;
+    }
+  });
+
+  app.get("/browse", (c) => {
+    const q = (c.req.query("q") ?? "").trim();
+    const limit = Math.max(1, Math.min(100, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
+    const page = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
+    const market = c.req.query("market") || undefined;
+    const contentType = c.req.query("contentType") || undefined;
+    const authTier = c.req.query("authTier") || undefined;
+    const accessPricing = c.req.query("accessPricing") || undefined;
+
+    const res = browseV3Objects(
+      db,
+      { market, contentType, authTier, accessPricing, nameQuery: q || undefined },
+      page,
+      limit,
+    );
+
+    return c.json({
+      total: res.total,
+      page: res.page,
+      totalPages: res.totalPages,
+      data: res.items.map((item) => ({
+        id: item.primarySkillId,
+        objectId: item.objectId,
+        name: item.name,
+        author: item.author || undefined,
+        description: item.summary,
+        source: item.primarySource,
+        downloads: item.downloads,
+        isInvestment: true,
+        hasPackage: item.hasPackage,
+        updatedAt: item.lastUpdated || undefined,
+      })),
+    });
+  });
+
+  app.get("/browse/facets", (c) => {
+    const facets = getV3Facets(db);
+    return c.json({
+      total: facets.total,
+      markets: facets.markets,
+      contentTypes: facets.contentTypes,
+      families: facets.families,
+      authTiers: facets.authTiers,
+      accessPricings: facets.accessPricings,
+      assetClasses: facets.assetClasses,
+    });
+  });
+
+  app.get("/skills/:id", (c) => {
+    const id = c.req.param("id");
+    const resolved = resolveObjectAndVersion(db, id);
+    if (!resolved) return c.json({ error: "Skill not found" }, 404);
+    const { obj, version, allVersions } = resolved;
+    const facets = getFacetsForObject(db, obj.object_id);
+    const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
+    const fp = parseJsonSafe<Record<string, unknown>>(version.fingerprint_json, {});
+    const allObjSources = db
+      .prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY downloads DESC")
+      .all(obj.object_id) as unknown as SourceRow[];
+    const verSources = allObjSources.filter((s) => s.version_id === version.version_id);
+    const sources = verSources.length > 0 ? verSources : allObjSources;
+
+    return c.json({
+      id: version.skill_id,
+      objectId: obj.object_id,
+      name: obj.name,
+      author: obj.author || null,
+      description: obj.summary,
+      currentVersion: version.version_label || "1.0.0",
+      classification: {
+        isInvestment: true,
+        language: obj.language,
+        aiSummary: obj.summary,
+        tags: facets.get("tag") ?? [],
+        assetClass: (facets.get("asset_class") ?? [])[0] ?? "n/a",
+      },
+      audit: {
+        verdict: obj.content_type === "tool" ? "tool" : "keep",
+        contentType: obj.content_type,
+        included: true,
+        softHidden: false,
+      },
+      stats: {
+        firstSeen: obj.first_seen || null,
+        lastUpdated: version.published_at || obj.last_updated || null,
+        sourceCount: sources.length,
+        totalDownloads: obj.downloads,
+        totalInstalls: obj.installs,
+      },
+      versions: allVersions.map((v) => ({
+        versionId: v.version_id,
+        versionLabel: v.version_label,
+        publishedAt: v.published_at || null,
+      })),
+      package: version.zip_key || files.length > 0
+        ? {
+            rootDir: version.root_dir,
+            zipPath: version.zip_key,
+            fileCount: files.length,
+            files,
+          }
+        : undefined,
+      provenance: {
+        sources: sources.map((s, idx) => ({
+          platform: s.platform,
+          url: s.url,
+          repo: s.raw_id || null,
+          path: "",
+          crawledAt: s.fetched_at,
+          upstreamOwner: s.author || null,
+          files: idx === 0 ? files : undefined,
+          skillMdSha256: version.skill_md_sha256 ?? (fp.skillMdSha256 as string | null) ?? null,
+          packageSha: version.package_sha256 ?? (fp.packageSha256 as string | null) ?? null,
+          fuzzyHash: (fp.fuzzyHash as string | null) ?? null,
+          tokenCount: (fp.tokenCount as number | null) ?? null,
+          githubMeta: {
+            stars: s.stars ?? 0,
+            forks: s.forks ?? 0,
+            downloads: s.downloads,
+            license: s.license,
+          },
+          safety: parseJsonSafe<unknown>(s.safety_json, undefined),
+          sourceEvaluation: parseJsonSafe<unknown>(s.ai_eval_json, undefined),
+        })),
+        derivatives: [],
+        descendants: [],
+      },
+    });
+  });
+
+  app.get("/skills/:id/access", (c) => {
+    const id = c.req.param("id");
+    const resolved = resolveObjectAndVersion(db, id);
+    if (!resolved) return c.json({ error: "Skill not found" }, 404);
+    const rawAccess = parseJsonSafe<Record<string, unknown> | null>(
+      resolved.version.access_profile_json,
+      null,
+    );
+    const authTier = resolved.obj.auth_tier;
+    const required = authTier === "yes";
+    const envVars = (
+      db
+        .prepare("SELECT value FROM object_facets WHERE object_id = ? AND facet_type = 'env_var' ORDER BY value")
+        .all(resolved.obj.object_id) as { value: string }[]
+    ).map((r) => r.value);
+
+    const rawExt = (rawAccess?.external_api && typeof rawAccess.external_api === "object")
+      ? (rawAccess.external_api as { evidence?: unknown })
+      : null;
+    const scannedEvidence = Array.isArray(rawExt?.evidence)
+      ? rawExt.evidence.filter(
+          (e): e is { kind: string; detail: string } =>
+            typeof e === "object" && e !== null
+            && typeof (e as Record<string, unknown>).kind === "string"
+            && typeof (e as Record<string, unknown>).detail === "string",
+        )
+      : [];
+
+    let evidence: { kind: string; detail: string }[] = [];
+    if (required) {
+      evidence = [...scannedEvidence];
+      if (envVars.length > 0 && !evidence.some((e) => e.kind === "env-key")) {
+        evidence.unshift({ kind: "env-key", detail: envVars.join(", ") });
+      }
+      if (evidence.length === 0) {
+        evidence.push({ kind: "decision-api", detail: "API required: Must (auth_tier=yes)" });
+      }
+    }
+
+    const domains = Array.isArray(rawAccess?.domains)
+      ? rawAccess.domains.filter((d): d is string => typeof d === "string")
+      : [];
+
+    const access: Record<string, unknown> = {
+      ...(rawAccess ?? {}),
+      schema_version: "skill-access@1",
+      auth_tier: authTier,
+      external_api: { required, evidence },
+      domains,
+      ...(rawAccess ? {} : { data_sources: [], pip: [], npm: [], scanned_by: "v3-auth-tier" }),
+    };
+    return c.json({ skillId: resolved.version.skill_id, access });
+  });
+
+  app.get("/skills/:id/package.zip", async (c) => {
+    if (!isPackageDownloadAllowed(c.req.header("authorization"))) {
+      return c.json({ error: "Package zip downloads are disabled on public deployments" }, 403);
+    }
+    const id = c.req.param("id");
+    const resolved = resolveObjectAndVersion(db, id);
+    if (!resolved?.version.zip_key) return c.json({ error: "No package for this skill" }, 404);
+    try {
+      const bytes = await readPackageZipBytes(resolved.version.zip_key);
+      if (!bytes) return c.json({ error: "Package zip unavailable" }, 404);
+      return new Response(Buffer.from(bytes), {
+        headers: packageZipHeaders(resolved.version.zip_key),
+      });
+    } catch (err) {
+      if (err instanceof PackageStorageUpstreamError) {
+        return c.json({ error: err.message }, err.status === 503 ? 503 : 502);
+      }
+      throw err;
+    }
+  });
+
+  app.get("/skills/:id/file", async (c) => {
+    const id = c.req.param("id");
+    const reqPath = (c.req.query("path") ?? "SKILL.md").replace(/^\/+/, "");
+    if (!reqPath || reqPath.includes("..")) {
+      return c.json({ error: "Invalid path" }, 400);
+    }
+    const resolved = resolveObjectAndVersion(db, id);
+    if (!resolved) return c.json({ error: "Skill not found" }, 404);
+    const { version } = resolved;
+
+    const reqLower = reqPath.toLowerCase();
+    const entryLower = (version.entry_path ?? "SKILL.md").toLowerCase();
+    if (
+      (reqLower === "skill.md" || reqLower === entryLower || reqLower.endsWith("/skill.md")) &&
+      version.skill_md.length > 0
+    ) {
+      return c.text(version.skill_md, 200, { "Content-Type": "text/plain; charset=utf-8" });
+    }
+
+    if (!version.zip_key) {
+      return c.json({ error: "File not available (no package zip)" }, 404);
+    }
+    let zipBytes: Uint8Array | null;
+    try {
+      zipBytes = await readPackageZipBytes(version.zip_key);
+    } catch (err) {
+      if (err instanceof PackageStorageUpstreamError) {
+        return c.json({ error: err.message }, err.status === 503 ? 503 : 502);
+      }
+      throw err;
+    }
+    if (!zipBytes) {
+      return c.json({ error: "Package zip unavailable in storage" }, 404);
+    }
+    const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
+    const meta = files.find((f) => f.path.toLowerCase() === reqLower);
+    const extracted = extractFileFromZipBytes(zipBytes, reqPath, version.root_dir, meta?.sha256);
+    if (!extracted) {
+      return c.json({ error: `File "${reqPath}" not found in package` }, 404);
+    }
+    return c.text(Buffer.from(extracted.bytes).toString("utf8"), 200, {
+      "Content-Type": "text/plain; charset=utf-8",
+    });
+  });
+
+  app.get("/update-reports", (c) => {
+    const rows = db
+      .prepare("SELECT run_date, generated_at, report_json FROM update_reports ORDER BY run_date DESC LIMIT 90")
+      .all() as { run_date: string; generated_at: string; report_json: string }[];
+    const data = rows.map((row) => {
+      const r = parseJsonSafe<Record<string, unknown>>(row.report_json, {});
+      return {
+        id: row.run_date,
+        runAt: r.runAt ?? r.generatedAt ?? row.generated_at,
+        corpusBefore: r.corpusBefore ?? null,
+        corpusAfter: r.corpusAfter ?? null,
+        netDelta: r.netDelta ?? null,
+        addedCount: Array.isArray(r.added) ? r.added.length : (r.addedCount ?? null),
+        deletedCount: Array.isArray(r.deleted) ? r.deleted.length : (r.deletedCount ?? null),
+        removedRealCount: typeof r.removedRealCount === "number" ? r.removedRealCount : null,
+        churnedCount: typeof r.churnedCount === "number" ? r.churnedCount : null,
+        deploy: r.deploy ?? null,
+        summaryOnly: r.summaryOnly === true,
+      };
+    });
+    return c.json({ total: data.length, data });
+  });
+
+  app.get("/update-report", (c) => {
+    const row = db
+      .prepare("SELECT report_json FROM update_reports ORDER BY run_date DESC LIMIT 1")
+      .get() as { report_json: string } | undefined;
+    if (!row) return c.json({ error: "No update reports" }, 404);
+    return c.json(parseJsonSafe<Record<string, unknown>>(row.report_json, {}));
+  });
+
+  app.get("/update-reports/:id", (c) => {
+    const id = c.req.param("id");
+    const row = db
+      .prepare("SELECT report_json FROM update_reports WHERE run_date = ?")
+      .get(id) as { report_json: string } | undefined;
+    if (!row) return c.json({ error: "Report not found" }, 404);
+    return c.json(parseJsonSafe<Record<string, unknown>>(row.report_json, {}));
+  });
+
+  const serveStaticFile = (baseDir: string, rel: string): Response | null => {
+    const clean = rel.replace(/^\/+/, "");
+    if (!clean || clean.includes("..")) return null;
+    const resolvedBase = path.resolve(baseDir);
+    const full = path.resolve(resolvedBase, clean);
+    const relCheck = path.relative(resolvedBase, full);
+    if (relCheck === "" || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+      return null;
+    }
+    if (!fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      return null;
+    }
+    return new Response(fs.readFileSync(full), {
+      headers: { "Content-Type": mimeForPath(full) },
+    });
+  };
+
+  app.get("/", (c) => {
+    const html = serveStaticFile(WEBAPP_DIR, "index.html");
+    if (html) return html;
+    return c.json({ name: "Skillplexity API", status: "ok", startupMs });
+  });
+
+  app.get("*", (c) => {
+    const reqPath = new URL(c.req.url).pathname;
+    const webHit = serveStaticFile(WEBAPP_DIR, reqPath);
+    if (webHit) return webHit;
+    return c.json({ error: "Not found" }, 404);
+  });
+
+  return { app, db, startupMs };
+}

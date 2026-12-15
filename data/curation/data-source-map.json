@@ -1,0 +1,58 @@
+{
+  "schema_version": "data-source-map@1",
+  "modules": {
+    "yfinance": {
+      "source_id": "yahoo-finance",
+      "hosts": ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
+    },
+    "pandas_datareader": {
+      "source_id": "yahoo-finance",
+      "hosts": ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
+    },
+    "ddgs": {
+      "source_id": "web-search-ddg",
+      "hosts": ["duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"]
+    },
+    "duckduckgo_search": {
+      "source_id": "web-search-ddg",
+      "hosts": ["duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"]
+    },
+    "sec_edgar": {
+      "source_id": "sec-edgar",
+      "hosts": ["www.sec.gov", "data.sec.gov", "efts.sec.gov"]
+    },
+    "edgar": {
+      "source_id": "sec-edgar",
+      "hosts": ["www.sec.gov", "data.sec.gov", "efts.sec.gov"]
+    },
+    "akshare": {
+      "source_id": "akshare-open",
+      "hosts": ["push2.eastmoney.com", "push2his.eastmoney.com", "datacenter-web.eastmoney.com", "quote.eastmoney.com"]
+    },
+    "tushare": {
+      "source_id": "tushare-token",
+      "hosts": ["api.tushare.pro"]
+    }
+  },
+  "gated_domains": [
+    "unusualwhales.com",
+    "bloomberg.com",
+    "polygon.io",
+    "alphavantage.co",
+    "financialmodelingprep.com",
+    "tiingo.com",
+    "iexcloud.io",
+    "simplywall.st",
+    "capedge.com",
+    "seekingalpha.com",
+    "factset.com",
+    "refinitiv.com",
+    "lseg.com",
+    "spglobal.com",
+    "morningstar.com",
+    "wind.com.cn",
+    "choicesoft.com.cn",
+    "datayes.com",
+    "tushare.pro"
+  ]
+}

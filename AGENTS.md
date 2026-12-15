@@ -1,0 +1,56 @@
+# AGENTS.md — Skillplexity
+
+Concise operating manual for AI coding agents working in `tonyyong/skillplexity`.
+
+## Essential Commands
+
+```bash
+npm install
+npm run dev               # Start API + SPA on http://localhost:3000 (auto-uses data/demo/skills-demo.db)
+npm run typecheck         # TypeScript strict check (must be 0 errors)
+npm run lint              # ESLint --max-warnings 0 (must be 0 warnings)
+npm test                  # Unit + regression + live server smoke tests (zero API keys required)
+npm run audit             # npm audit --audit-level=moderate (must be 0 vulnerabilities)
+npm run refresh           # Incremental crawl -> resolve -> classify -> index -> report
+npm run export-public-db  # Export metadata-only public SQLite snapshot (strips raw SKILL.md)
+npm run takedown -- --id <objectId-or-url> --reason <reason>
+```
+
+## Tech Stack & Versions
+
+- **Runtime**: Node.js 24+ (built-in `node:sqlite` + native `fetch`; never install `better-sqlite3`).
+- **Production Dependencies**: Strictly minimal (`hono`, `fflate`, `tsx`).
+- **Gemini APIs**: `gemini-decision-1` (`v1beta/decisions`), `gemini-embedding-2` (`v1beta`), `gemini-3.5-flash-lite` (`v1/interactions`, `store: false`). Never introduce deprecated `gemini-2.5-*` / `2.0-*` / `1.5-*` or legacy AI SDKs (`ai`, `@ai-sdk/*`).
+- **Frontend**: Dependency-free vanilla SPA in `web/` (`index.html`, `app.js`, `style.css`).
+
+## Repository Map
+
+- `src/server/` — Hono HTTP entrypoint (`index.ts`), REST routes & downstream compatibility contracts (`api.ts`), optional storage adapter (`package-storage.ts`).
+- `src/core/` — SQLite schema & queries (`db.ts`), 2-stage hybrid search (`search-engine.ts`), Gemini client (`gemini-client.ts`), v3.5 taxonomy & masked 4-tier access model (`decision-questions.ts`), cross-platform version resolver (`version-resolver.ts`).
+- `src/pipeline/` — Daily refresh (`daily-refresh.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), takedown CLI (`takedown.ts`).
+- `src/crawlers/`, `src/access/`, `src/identity/`, `src/parser/` — 7 active upstream crawlers, static access scanner (`skill-access@1`), fingerprinting.
+- `web/` — Skill Library, Detail, and Daily Refresh Report SPA.
+- `tests/` — `unit/`, `regression/`, `deployment/`.
+- `docs/` — Single source of truth for architecture, pipeline, API, and deployment documentation.
+
+## Boundaries
+
+### Always
+- Work on a feature branch or worktree and merge via Pull Request (`Squash and Merge`).
+- Write 100% pure English in all code, tests, and config files (`README.zh-CN.md` is the only non-English file).
+- Keep all production source, test, web, and config files strictly free of code comments; put architectural explanations in `docs/`.
+- Run `npm run typecheck`, `npm run lint`, `npm test`, and an independent code review before finishing any task.
+- Update `docs/` whenever routes, env vars, schema, or pipeline behavior change.
+- Keep `data/demo/skills-demo.db` self-contained and synthetic so CI and external PRs run with zero API keys and zero third-party copyright risk.
+
+### Ask First Before
+- Adding or upgrading runtime npm dependencies in `package.json`.
+- Modifying SQLite schema tables/columns or downstream compatibility endpoints (`/browse`, `/browse/facets`, `/skills/:id`, `/skills/:id/access`).
+- Editing `LICENSE`, `NOTICE.md`, `DATA_POLICY.md`, or `data/opt-out-sources.json`.
+- Running production data purges or takedowns against `data/corpus/skills-v3.db`.
+
+### Never
+- Never push directly to `main`.
+- Never commit `.env`, API keys, `data/corpus/`, raw third-party `SKILL.md` archives, personal filesystem paths, GCP project IDs, or personal Cloud Run deployment scripts.
+- Never add code comments or non-English prose in `src/`, `web/`, `tests/`, or `config/`.
+- Never expose third-party package downloads publicly.

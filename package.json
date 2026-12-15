@@ -1,0 +1,45 @@
+{
+  "name": "skillplexity",
+  "version": "1.0.0",
+  "description": "Open-source search index, multi-dimensional classifier, and discovery catalog for investment-domain AI agent skills.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tonyyong/skillplexity.git"
+  },
+  "scripts": {
+    "dev": "tsx src/server/index.ts",
+    "start": "tsx src/server/index.ts",
+    "refresh": "tsx src/pipeline/daily-refresh.ts",
+    "crawl": "tsx src/pipeline/daily-crawl.ts",
+    "download-db": "tsx src/pipeline/download-db.ts",
+    "export-public-db": "tsx src/pipeline/export-public-db.ts",
+    "takedown": "tsx src/pipeline/takedown.ts",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:regression": "vitest run tests/regression",
+    "test:deployment": "vitest run tests/deployment",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests vitest.config.ts --max-warnings 0",
+    "audit": "npm audit --audit-level=moderate"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "hono": "^4.13.2",
+    "tsx": "^4.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.3",
+    "eslint": "^10.8.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.67.0",
+    "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "minimatch": "^11.0.5"
+  }
+}

@@ -1,0 +1,295 @@
+import { epochMsToIso } from "./corpus.js";
+import type {
+  CanonicalSkill,
+  GitHubMeta,
+  ProvenanceSource,
+  SafetyReport,
+  SkillSafety,
+  SourceEvaluation,
+  SourceEvaluationDimension,
+} from "../identity/types.js";
+
+const SH_HEADERS = {
+  Accept: "application/json",
+  "User-Agent": "Skillplexity/1.0",
+  Origin: "https://skillhub.cn",
+  Referer: "https://skillhub.cn/",
+};
+
+const CLAW_HEADERS = {
+  Accept: "application/json",
+  "User-Agent": "Skillplexity/1.0",
+};
+
+type JsonRecord = Record<string, unknown>;
+
+async function getJSON(url: string, headers: Record<string, string>): Promise<unknown> {
+  try {
+    const res = await fetch(url, { headers });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export function fetchSkillHubDetail(slug: string): Promise<unknown> {
+  return getJSON(`https://api.skillhub.cn/api/v1/skills/${encodeURIComponent(slug)}`, SH_HEADERS);
+}
+
+export function fetchSkillHubEvaluation(slug: string): Promise<unknown> {
+  return getJSON(
+    `https://api.skillhub.cn/api/v1/skills/${encodeURIComponent(slug)}/evaluation`,
+    SH_HEADERS,
+  );
+}
+
+export function fetchClawHubDetail(slug: string): Promise<unknown> {
+  return getJSON(
+    `https://clawhub.ai/api/skill?slug=${encodeURIComponent(slug)}`,
+    CLAW_HEADERS,
+  );
+}
+
+function shDetailUsable(
+  d: unknown,
+): d is { skill: JsonRecord; owner?: JsonRecord; latestVersion?: JsonRecord; securityReports?: JsonRecord } {
+  return Boolean(d && typeof d === "object" && "skill" in d && d.skill && typeof d.skill === "object");
+}
+
+function parseGithubUpstream(url: string | null | undefined): { repo: string; url: string } | null {
+  if (!url || typeof url !== "string") return null;
+  const m = url.match(/github\.com\/([^/]+\/[^/]+?)(?:\/|$)(.*)/);
+  if (!m) return null;
+  const repo = m[1].replace(/\.git$/, "");
+
+  return { repo, url: url.replace(/\/$/, "") };
+}
+
+function buildSafety(detail: { securityReports?: JsonRecord }): SkillSafety {
+  const reports: SafetyReport[] = [];
+  const sr = (detail.securityReports ?? {}) as Record<string, { status?: string; statusText?: string; reportUrl?: string } | undefined>;
+  for (const lab of ["keen", "sanbu"] as const) {
+    const r = sr[lab];
+    if (!r) continue;
+    reports.push({
+      lab,
+      status: r.status ?? null,
+      statusText: r.statusText ?? null,
+      url: r.reportUrl ?? null,
+    });
+  }
+
+  const present = reports.filter((r) => r.status || r.statusText);
+  let rating: string | null = "unknown";
+  if (present.length > 0 && present.every((r) => (r.status ?? "").toLowerCase() === "benign")) {
+    rating = "benign";
+  }
+  return { rating, reports, capturedAt: new Date().toISOString() };
+}
+
+function buildSourceEvaluation(evalResp: unknown): SourceEvaluation | null {
+  if (!evalResp || typeof evalResp !== "object" || !("dimensions" in evalResp) || !evalResp.dimensions) return null;
+  const dims: Record<string, SourceEvaluationDimension> = {};
+  for (const [name, rawDim] of Object.entries(evalResp.dimensions as Record<string, JsonRecord>)) {
+    if (!rawDim || typeof rawDim !== "object") continue;
+    const dim: SourceEvaluationDimension = { reason: (rawDim.reason as string | undefined) ?? null };
+    if (typeof rawDim.score === "number") dim.score = rawDim.score;
+    if (rawDim.items && typeof rawDim.items === "object") {
+      const items: SourceEvaluationDimension["items"] = {};
+      for (const [k, rawItem] of Object.entries(rawDim.items as Record<string, JsonRecord>)) {
+        if (!rawItem || typeof rawItem !== "object") continue;
+        items[k] = {
+          reason: (rawItem.reason as string | undefined) ?? null,
+          score: typeof rawItem.score === "number" ? rawItem.score : null,
+        };
+      }
+      dim.items = items;
+    }
+    dims[name] = dim;
+  }
+  return {
+    source: "skillhub",
+    overallScore: null,
+    dimensions: dims,
+    capturedAt: new Date().toISOString(),
+  };
+}
+
+export interface SkillHubEnrichResult {
+  author: string | null;
+  tags: string[];
+  githubMeta: Partial<GitHubMeta>;
+  safety: SkillSafety;
+  sourceEvaluation: SourceEvaluation | null;
+  versionChanges: string | null;
+
+  upstreamUrl: string | null;
+
+  upstreamOwner: string | null;
+
+  githubProvenance: { platform: "github"; repo: string; path: string; url: string; crawledAt: Date; githubMeta: null } | null;
+}
+
+export async function enrichSkillHub(slug: string): Promise<SkillHubEnrichResult | null> {
+  const [detail, evalResp] = await Promise.all([
+    fetchSkillHubDetail(slug),
+    fetchSkillHubEvaluation(slug),
+  ]);
+  if (!shDetailUsable(detail)) return null;
+
+  const sk = detail.skill;
+  const owner = detail.owner ?? {};
+  const latest = detail.latestVersion ?? {};
+  const stats = (sk.stats ?? {}) as JsonRecord;
+
+  const author = (owner.displayName as string | undefined) || (owner.handle as string | undefined) || null;
+
+  const tags: string[] = [];
+  for (const t of [ ...(Array.isArray(sk.tags) ? sk.tags : []) ]) {
+    if (typeof t === "string" && t.trim() && !tags.includes(t)) tags.push(t);
+  }
+  for (const t of [ ...(Array.isArray(sk.subCategories) ? sk.subCategories : []) ]) {
+    if (typeof t === "string" && t.trim() && !tags.includes(t)) tags.push(t);
+  }
+
+  const releaseAt = epochMsToIso(latest.createdAt) ?? epochMsToIso(sk.updatedAt);
+  const githubMeta: Partial<GitHubMeta> = {
+    downloads: typeof stats.downloads === "number" ? stats.downloads : null,
+    installs: typeof stats.installs === "number" ? stats.installs : null,
+    stars: typeof stats.stars === "number" ? stats.stars : undefined,
+    pushedAt: releaseAt,
+    updatedAt: releaseAt,
+    createdAt: epochMsToIso(sk.createdAt),
+    latestReleaseTag: typeof latest.version === "string" ? latest.version : null,
+    latestReleaseAt: releaseAt,
+  };
+
+  const safety = buildSafety(detail);
+  const sourceEvaluation = buildSourceEvaluation(evalResp);
+  const versionChanges = typeof latest.changelog === "string" && latest.changelog.trim() ? latest.changelog : null;
+
+  const upstreamUrl = typeof sk.upstream_url === "string" && sk.upstream_url.trim() ? sk.upstream_url.trim() : null;
+  const upstreamOwner = typeof sk.upstream_owner_login === "string" && sk.upstream_owner_login.trim() ? sk.upstream_owner_login.trim() : null;
+  const gh = parseGithubUpstream(upstreamUrl) ?? parseGithubUpstream(sk.sourceUrl as string | undefined);
+  const githubProvenance = gh
+    ? {
+        platform: "github" as const,
+        repo: gh.repo,
+        path: gh.url.split("github.com/")[1] ?? gh.repo,
+        url: gh.url,
+        crawledAt: new Date(),
+        githubMeta: null as null,
+      }
+    : null;
+
+  return { author, tags, githubMeta, safety, sourceEvaluation, versionChanges, upstreamUrl, upstreamOwner, githubProvenance };
+}
+
+export interface ClawHubEnrichResult {
+  tags: string[];
+  comments: number | null;
+  versionChanges: string | null;
+}
+
+function clawDetailUsable(
+  d: unknown,
+): d is { skill: JsonRecord; owner?: JsonRecord; latestVersion?: JsonRecord } {
+  return Boolean(d && typeof d === "object" && "skill" in d && d.skill && typeof d.skill === "object");
+}
+
+export async function enrichClawHub(slug: string): Promise<ClawHubEnrichResult | null> {
+  const detail = await fetchClawHubDetail(slug);
+  if (!clawDetailUsable(detail)) return null;
+
+  const sk = detail.skill;
+  const latest = detail.latestVersion ?? {};
+  const stats = (sk.stats ?? {}) as JsonRecord;
+
+  const tags: string[] = [];
+  for (const t of Array.isArray(sk.tags) ? sk.tags : []) {
+    if (typeof t === "string" && t.trim() && !tags.includes(t)) tags.push(t);
+  }
+  const comments = typeof stats.comments === "number" ? stats.comments : null;
+  const versionChanges =
+    typeof latest.changelog === "string" && latest.changelog.trim() ? latest.changelog : null;
+
+  return { tags, comments, versionChanges };
+}
+
+export function deriveSkillHubSlug(src: ProvenanceSource | undefined): string | null {
+  if (!src) return null;
+
+  if (src.path && src.path.startsWith("skillhub:")) {
+    const s = src.path.slice("skillhub:".length);
+    if (s) return s;
+  }
+
+  if (src.url) {
+    const u = src.url.split("?")[0].split("#")[0].replace(/\/$/, "");
+    const seg = u.split("/").pop();
+    if (seg) return decodeURIComponent(seg);
+  }
+  return null;
+}
+
+export function deriveClawHubSlug(src: ProvenanceSource | undefined): string | null {
+  if (!src?.url) return null;
+  const u = src.url.split("?")[0].split("#")[0].replace(/\/$/, "");
+  const seg = u.split("/").pop();
+  return seg ? decodeURIComponent(seg) : null;
+}
+
+export function mergeGithubMeta(src: ProvenanceSource | undefined, patch: Partial<GitHubMeta>): void {
+  if (!src) return;
+  const base: GitHubMeta = (src.githubMeta as GitHubMeta) ?? {
+    stars: 0, forks: 0, watchers: 0, openIssues: 0,
+    createdAt: null, pushedAt: null, updatedAt: null,
+    license: null, language: null, sizeKb: 0, defaultBranch: null,
+    releaseCount: 0, latestReleaseTag: null, latestReleaseAt: null,
+    fetchedAt: new Date().toISOString(),
+  };
+  const mutableBase = base as unknown as Record<string, unknown>;
+  for (const [k, v] of Object.entries(patch)) {
+    if (v != null) mutableBase[k] = v;
+  }
+  base.fetchedAt = new Date().toISOString();
+  src.githubMeta = base;
+}
+
+export function appendGithubProvenance(
+  skill: CanonicalSkill,
+  gp: NonNullable<SkillHubEnrichResult["githubProvenance"]>,
+): void {
+  const sources = skill.provenance.sources;
+  if (sources.some((s) => s.platform === "github" && s.repo === gp.repo)) return;
+  sources.push({ ...gp, crawledAt: new Date() });
+}
+
+export function applySkillHubEnrichment(skill: CanonicalSkill, r: SkillHubEnrichResult): void {
+  const src = skill.provenance.sources[0];
+  if (r.author) skill.author = r.author;
+  if (src) {
+    if (r.tags.length) src.tags = r.tags;
+    src.safety = r.safety;
+    if (r.sourceEvaluation) src.sourceEvaluation = r.sourceEvaluation;
+    if (r.upstreamUrl) src.upstreamUrl = r.upstreamUrl;
+    if (r.upstreamOwner) src.upstreamOwner = r.upstreamOwner;
+    mergeGithubMeta(src, r.githubMeta);
+  }
+  if (r.versionChanges && skill.versions[0]) {
+    skill.versions[0].changes = r.versionChanges;
+  }
+  if (r.githubProvenance) appendGithubProvenance(skill, r.githubProvenance);
+}
+
+export function applyClawHubEnrichment(skill: CanonicalSkill, r: ClawHubEnrichResult): void {
+  const src = skill.provenance.sources[0];
+  if (src && r.tags.length) src.tags = r.tags;
+  if (r.comments != null && src) {
+    mergeGithubMeta(src, { comments: r.comments });
+  }
+  if (r.versionChanges && skill.versions[0]) {
+    skill.versions[0].changes = r.versionChanges;
+  }
+}

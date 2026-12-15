@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+data/corpus/
+data/runtime/
+*.log
+.DS_Store

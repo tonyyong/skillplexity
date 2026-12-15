@@ -1,0 +1,97 @@
+# Skillplexity
+
+[English](./README.md) | **简体中文**
+
+**面向投资与金融研究领域的开源 AI Agent Skill 发现目录与搜索引擎。**
+
+**2,870+ 精选投资 Skill** · **覆盖 4 大上游平台** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)**
+
+![Skillplexity — Investment Skill Library](./docs/assets/homepage.png)
+
+---
+
+## 为什么做 Skillplexity？
+
+AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投研方式——从财报解读、多因子选股，到宏观跟踪、期权波动率分析、大宗商品与链上监控，GitHub、ClawHub、SkillHub、SkillsMP 等平台已经涌现出成千上万个可复用的 **AI Agent Skill**。
+
+**但真正想找到好用的投资 Skill，痛点非常明显：**
+* 优质 Skill 分散在各个平台，存在大量重复镜像与混乱的版本号；
+* 通用目录里混杂着大量非投资类编程工具、空泛的营销介绍，以及缺少核心脚本或数据的空壳包；
+* 缺乏投资者真正关心的筛选维度：*覆盖哪个市场？什么资产类别？是数据工具还是投资方法论？开箱即用、需要免费 API Key，还是受限于付费订阅/商业接口？*
+
+**我们的目标**是打造一个完全开放、零门槛的 **Investment Skill Library**，让每位投资者与 Agent 开发者都能在几秒内找到可靠、可用的投资 Skill，清晰对比跨平台版本并直达原作者出处；同时也为未来的自动化评估框架、MCP 服务和投研 Agent 工作流提供干净、结构化的底座。
+
+---
+
+## 核心功能一览
+
+* **2,870+ 精选可信投资 Skill**：每日自动从 GitHub、ClawHub、SkillHub、SkillsMP 增量更新，自动剔除非投资噪声、空壳与不可用占位包。
+* **7 大投资维度精准筛选**：
+  * **能力分类**：`Tools（工具）` · `Methodology（方法论）` · `Hybrid（复合）`
+  * **市场**：`A 股（CN_A）` · `港股（HK）` · `美股（US）` · `加拿大（CA）` · `全球（Global）`
+  * **资产类别**：`股票` · `基金 / ETF` · `债券` · `期权` · `期货` · `大宗商品` · `加密货币` · `外汇`
+  * **投资流派**：`价值` · `成长` · `指数` · `套利` · `择时` · `技术图表` · `信息驱动` · `另类投资` · `Neutral`
+  * **访问门槛（Access Model）**：`Free`（免 Key 开箱即用）· `Free with Key`（需免费 API Key）· `Freemium`（含免费额度 + 付费升级）· `Paid`（需付费 API/订阅）
+  * **语言**：`English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
+  * **更新时间**：`24 小时内` · `7 天内` · `30 天内` · `3 个月内`
+* **中英双语高精度搜索**：同时理解中英文金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声。
+* **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
+* **开放 REST API**：可直接接入自有投研 Agent、评估系统或第三方发现工具。
+
+---
+
+## 快速开始
+
+需要 **Node.js 24+**。
+
+```bash
+git clone https://github.com/tonyyong/skillplexity.git
+cd skillplexity
+npm install
+npm run dev
+```
+
+打开 `http://localhost:3000/` 即可体验——项目自带轻量演示库，零 API 密钥即可体验浏览、7 维筛选与详情查看。
+
+拉取完整 2,870+ 条公开元数据索引库，或启用语义混合搜索：
+
+```bash
+cp .env.example .env
+npm run download-db   # 下载最新公开的 Metadata-only 索引库快照
+npm run dev
+```
+
+运行本地测试与代码检查：
+
+```bash
+npm test
+npm run typecheck
+npm run lint
+```
+
+---
+
+## 技术架构简介
+
+供希望二次开发或自部署的开发者参考：
+
+* **极简轻量内核**：基于 Node 24 原生 `node:sqlite` 与 Hono 构建，生产运行时仅 3 个依赖（`hono`、`fflate`、`tsx`）+ 零构建依赖的原生前端 SPA。
+* **两阶段混合搜索**：结合中英双语 SQLite FTS5 全文检索、768 维语义召回与分页懒校验，兼顾精准度与长尾召回。
+* **自动化增量管道**：每日自动完成增量发现、跨平台版本归并、单次结构化分类与变更日报生成。
+
+---
+
+## 文档导航
+
+* **[系统架构与原理图](./docs/architecture.md)** — 系统全景、混合搜索流程、多维分类与访问门槛矩阵、跨平台版本归并及数据 Schema。
+* **[每日增量管道](./docs/pipeline.md)** — 增量抓取、临时库到生产库同步、结构化分类与下架工具。
+* **[HTTP API 文档](./docs/api.md)** — 全量 REST 接口、筛选参数及下游服务契约。
+* **[部署与运维指南](./docs/deployment.md)** — 本地启动、Docker、Google Cloud Run 及 macOS `launchd` 定时任务。
+
+---
+
+## 开源协议、第三方归属与内容下架
+
+* **代码协议**：本项目源代码、数据库 Schema、分类体系与文档采用 **[MIT License](./LICENSE)** 开源。
+* **第三方 Skill 版权声明**：本项目作为发现索引与元数据目录，每条记录均直接链接回原作者与上游平台；所有第三方 Skill 内容版权归原作者及上游协议所有，本项目不对外分发第三方代码包。详见 **[NOTICE.md](./NOTICE.md)**。
+* **作者下架 / Opt-Out**：如您是 Skill 原作者或权利人，希望将您的 Skill 从 Skillplexity 移除并永久禁止后续抓取，请参阅 **[DATA_POLICY.md](./DATA_POLICY.md)** 或直接提交 **[Content Removal Request](https://github.com/tonyyong/skillplexity/issues/new?template=content-removal.yml)**。

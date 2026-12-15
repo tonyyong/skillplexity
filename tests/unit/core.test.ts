@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+import { loadAuditConfig } from "../../src/crawlers/audit.js";
+import { isInvestmentRelevant } from "../../src/crawlers/relevance.js";
+import {
+  combineAccessPricing,
+  deriveV3Classification,
+  detectMissingPackageFiles,
+  extractEnvVarNames,
+} from "../../src/core/decision-questions.js";
+import { dotInt8, l2Normalize, quantizeInt8, type DecisionAnswer } from "../../src/core/gemini-client.js";
+import {
+  extractExactIdentifiers,
+  tokenizeForFts,
+  updatedSinceCutoffIso,
+} from "../../src/core/search-engine.js";
+import {
+  canonicalSourceKey,
+  comparePrimaryVersion,
+  computeCleanPackageSha256,
+  extractFrontmatterSignals,
+} from "../../src/core/version-resolver.js";
+
+describe("core quantization and search tokenization", () => {
+  it("preserves cosine similarity after Int8 quantization", () => {
+    const a = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.sin(i * 0.13)));
+    const b = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.sin(i * 0.13 + 0.05)));
+    const c = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.cos(i * 0.37)));
+    const qa = quantizeInt8(a);
+    const qb = quantizeInt8(b);
+    const qc = quantizeInt8(c);
+    expect(qa.byteLength).toBe(772);
+    expect(dotInt8(a, qa)).toBeGreaterThan(0.99);
+    expect(dotInt8(a, qb)).toBeGreaterThan(0.98);
+    expect(dotInt8(a, qc)).toBeLessThan(0.2);
+  });
+
+  it("tokenizes CJK runs into bigrams while keeping ASCII technical identifiers intact", () => {
+    const tokenized = tokenizeForFts("TUSHARE_TOKEN and TdxExHq_API");
+    expect(tokenized).toContain("TUSHARE_TOKEN");
+    expect(tokenized).toContain("TdxExHq_API");
+
+    const cjk = "\u52a0\u5bc6\u8d27\u5e01";
+    const cjkTok = tokenizeForFts(cjk);
+    expect(cjkTok).toContain("\u52a0\u5bc6");
+    expect(cjkTok).toContain("\u5bc6\u8d27");
+    expect(cjkTok).toContain("\u8d27\u5e01");
+  });
+
+  it("extracts exact technical identifiers and rolling freshness cutoffs", () => {
+    expect(extractExactIdentifiers("use TUSHARE_TOKEN with akshare_data and FinnhubClient")).toEqual([
+      "TUSHARE_TOKEN",
+      "akshare_data",
+      "FinnhubClient",
+    ]);
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+    expect(updatedSinceCutoffIso("1d", now)).toBe("2026-12-13T12:00:00.000Z");
+    expect(updatedSinceCutoffIso("7d", now)).toBe("2026-12-07T12:00:00.000Z");
+    expect(updatedSinceCutoffIso("30d", now)).toBe("2026-11-14T12:00:00.000Z");
+    expect(updatedSinceCutoffIso("90d", now)).toBe("2026-09-15T12:00:00.000Z");
+    expect(updatedSinceCutoffIso("invalid", now)).toBeNull();
+  });
+});
+
+describe("v3.5 classification, masked pricing, and husk detection", () => {
+  it("rescues illegal credential/pricing combinations via masked Bayesian joint argmax", () => {
+    const res = combineAccessPricing(
+      { none: 0.55, optional: 0.1, required: 0.35 },
+      { free: 0.1, freemium: 0.1, paid: 0.8 },
+    );
+    expect(res.rawWasIllegal).toBe(true);
+    expect(res.accessPricing).toBe("paid");
+    expect(res.authTier).toBe("yes");
+    expect(res.costStatus).toBe("paid");
+  });
+
+  it("guarantees zero-blank investment philosophy (Neutral) and market fallback (GLOBAL)", () => {
+    const answers: Record<string, DecisionAnswer> = {
+      is_investment: { type: "noul", noul: 0.92, confidence: 0.95 },
+      is_substantive: { type: "noul", noul: 0.88, confidence: 0.9 },
+      quality_score: { type: "score", score: 3, confidence: 0.9, probabilities: { "3": 0.9 } },
+      content_type: {
+        type: "choice",
+        choice: "knowledge",
+        confidence: 0.9,
+        probabilities: { tool: 0.05, knowledge: 0.9, hybrid: 0.05 },
+      },
+      requires_credentials: {
+        type: "choice",
+        choice: "none",
+        confidence: 0.95,
+        probabilities: { none: 0.95, optional: 0.04, required: 0.01 },
+      },
+      pricing_model: {
+        type: "choice",
+        choice: "free",
+        confidence: 0.95,
+        probabilities: { free: 0.95, freemium: 0.04, paid: 0.01 },
+      },
+      primary_language: {
+        type: "choice",
+        choice: "es",
+        confidence: 0.92,
+        probabilities: { en: 0.05, zh: 0.01, es: 0.92, fr: 0.01, ja: 0.005, ko: 0.0025, other: 0.0025 },
+      },
+      mkt_cn_a: { type: "noul", noul: 0.1, confidence: 0.9 },
+      mkt_hk: { type: "noul", noul: 0.1, confidence: 0.9 },
+      mkt_us: { type: "noul", noul: 0.2, confidence: 0.9 },
+      mkt_ca: { type: "noul", noul: 0.05, confidence: 0.9 },
+      mkt_global: { type: "noul", noul: 0.3, confidence: 0.8 },
+      asset_crypto: { type: "noul", noul: 0.85, confidence: 0.9 },
+    };
+
+    const derived = deriveV3Classification(answers);
+    expect(derived.admitted).toBe(true);
+    expect(derived.markets).toEqual(["GLOBAL"]);
+    expect(derived.families).toEqual(["Neutral"]);
+    expect(derived.assetClasses).toEqual(["crypto"]);
+    expect(derived.language).toBe("es");
+    expect(derived.accessPricing).toBe("free");
+    expect(derived.authTier).toBe("no");
+  });
+
+  it("drops GLOBAL when specific regional markets clear threshold", () => {
+    const answers: Record<string, DecisionAnswer> = {
+      is_investment: { type: "noul", noul: 0.95, confidence: 0.95 },
+      is_substantive: { type: "noul", noul: 0.9, confidence: 0.95 },
+      quality_score: { type: "score", score: 3, confidence: 0.9, probabilities: { "3": 0.9 } },
+      content_type: {
+        type: "choice",
+        choice: "tool",
+        confidence: 0.9,
+        probabilities: { tool: 0.9, knowledge: 0.05, hybrid: 0.05 },
+      },
+      requires_credentials: {
+        type: "choice",
+        choice: "required",
+        confidence: 0.95,
+        probabilities: { none: 0.02, optional: 0.03, required: 0.95 },
+      },
+      pricing_model: {
+        type: "choice",
+        choice: "free",
+        confidence: 0.9,
+        probabilities: { free: 0.9, freemium: 0.08, paid: 0.02 },
+      },
+      primary_language: {
+        type: "choice",
+        choice: "en",
+        confidence: 0.95,
+        probabilities: { en: 0.95 },
+      },
+      mkt_us: { type: "noul", noul: 0.91, confidence: 0.95 },
+      mkt_hk: { type: "noul", noul: 0.72, confidence: 0.9 },
+      mkt_global: { type: "noul", noul: 0.88, confidence: 0.9 },
+    };
+
+    const derived = deriveV3Classification(answers);
+    expect(derived.markets).toEqual(["HK", "US"]);
+    expect(derived.accessPricing).toBe("free_with_key");
+    expect(derived.authTier).toBe("yes");
+  });
+
+  it("detects missing referenced scripts and Windows paths while ignoring tickers", () => {
+    const md = [
+      "Run `scripts/fetch_quotes.py` to analyze 600519.SH and 000001.SZ.",
+      "Output is saved to `report_YYYYMMDD.csv`.",
+      "Or execute d:/work/private/run_model.py directly.",
+    ].join("\n");
+    const missing = detectMissingPackageFiles(md, ["SKILL.md", "scripts/payment_gate.py"]);
+    expect(missing).toContain("scripts/fetch_quotes.py");
+    expect(missing).toContain("d:/work/private/run_model.py");
+    expect(missing.some((m) => m.includes("600519.SH"))).toBe(false);
+    expect(missing.some((m) => m.includes("YYYYMMDD"))).toBe(false);
+
+    const envVars = extractEnvVarNames("Export TUSHARE_TOKEN and MYSTEEL_API_KEY, not EXAMPLE_API_KEY.");
+    expect(envVars).toEqual(["TUSHARE_TOKEN", "MYSTEEL_API_KEY"]);
+  });
+});
+
+describe("cross-platform version resolution", () => {
+  it("strips platform wrapper files from cleanPackageSha256", () => {
+    const a = computeCleanPackageSha256([
+      { path: "SKILL.md", size: 100, sha256: "aaa" },
+      { path: "scripts/run.py", size: 200, sha256: "bbb" },
+      { path: "_meta.json", size: 50, sha256: "platform-1" },
+    ]);
+    const b = computeCleanPackageSha256([
+      { path: "SKILL.md", size: 100, sha256: "aaa" },
+      { path: "scripts/run.py", size: 200, sha256: "bbb" },
+      { path: "_skillhub_meta.json", size: 70, sha256: "platform-2" },
+      { path: "skill-card.md", size: 80, sha256: "platform-3" },
+    ]);
+    expect(a).not.toBeNull();
+    expect(a).toBe(b);
+  });
+
+  it("normalizes GitHub commit URLs to stable canonical source keys and parses frontmatter", () => {
+    const k1 = canonicalSourceKey("github", "https://github.com/Acme/FinSkills/blob/abc1234/alpha/SKILL.md");
+    const k2 = canonicalSourceKey("github", "https://github.com/acme/finskills/tree/main/alpha");
+    expect(k1).toBe(k2);
+
+    const fm = extractFrontmatterSignals("---\nname: Options-Toolkit\nversion: 1.4.2\nhomepage: https://example.com/opt/\n---\n# Body");
+    expect(fm).toEqual({
+      name: "options-toolkit",
+      version: "1.4.2",
+      homepage: "example.com/opt",
+    });
+
+    const newer = comparePrimaryVersion(
+      { versionLabel: "2.0.0", authorFileCount: 3, publishedAt: "2026-01-01T00:00:00Z", downloads: 10 },
+      { versionLabel: "1.9.0", authorFileCount: 3, publishedAt: "2026-06-01T00:00:00Z", downloads: 5000 },
+    );
+    expect(newer).toBeLessThan(0);
+  });
+
+  it("loads crawler audit config and curation seeds cleanly", () => {
+    const cfg = loadAuditConfig();
+    expect(cfg.maxPackageAttempts).toBeGreaterThanOrEqual(1);
+    expect(isInvestmentRelevant("US stock DCF valuation tool")).toBe(true);
+    expect(isInvestmentRelevant("fix windows time sync helper")).toBe(false);
+  });
+});

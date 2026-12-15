@@ -1,0 +1,12 @@
+{
+  "ruleVersion": 9,
+  "rulebook": "config/rulebook.json",
+  "summaryChars": 2500,
+  "minSummaryChars": 50,
+  "evidenceChars": 9000,
+  "concurrency": 3,
+  "delayMs": 1000,
+  "checkpointEvery": 25,
+  "maxJudgeAttempts": 2,
+  "maxPackageAttempts": 3
+}

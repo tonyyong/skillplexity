@@ -1,0 +1,40 @@
+name: Content Removal / Opt-Out Request
+description: Request removal, crawl opt-out, or attribution correction for an indexed skill.
+title: "[Takedown] Remove or update indexed skill: "
+labels: ["takedown", "opt-out"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form if you are the author, copyright holder, or authorized representative of an indexed skill and want it removed from Skillplexity or have its attribution updated. See `DATA_POLICY.md` for details.
+  - type: dropdown
+    id: request_type
+    attributes:
+      label: Request Type
+      options:
+        - Complete removal & permanent crawl opt-out
+        - Remove cached file content (keep link & metadata only)
+        - Fix author attribution or upstream license
+    validations:
+      required: true
+  - type: input
+    id: skill_url
+    attributes:
+      label: Skillplexity URL or Object ID
+      placeholder: "https://skillplexity.com/#/object/obj:... or obj:..."
+    validations:
+      required: true
+  - type: input
+    id: upstream_url
+    attributes:
+      label: Upstream Repository / Platform URL
+      placeholder: "https://github.com/owner/repo/..."
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Verification & Additional Details
+      description: Briefly confirm ownership or provide any additional context (e.g., all skills under a specific repository or author handle).
+    validations:
+      required: true

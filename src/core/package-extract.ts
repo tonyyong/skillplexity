@@ -1,0 +1,155 @@
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import { unzipSync } from "fflate";
+import { resolveStoredZipPath } from "../crawlers/package-store.js";
+import { entryPathOf } from "../crawlers/package-gate.js";
+import type { CanonicalSkill, PackageFile } from "../identity/types.js";
+import { extractEnvVarNames } from "./decision-questions.js";
+
+const MAX_SKILL_MD_BYTES = 2 * 1024 * 1024;
+
+export interface ExtractedSkillPackage {
+  skillMd: string;
+  skillMdSource: "zip" | "db-version" | "description" | "empty";
+  entryPath: string | null;
+  files: PackageFile[];
+  zipPath: string | null;
+  envVars: string[];
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function normalizeRel(p: string): string {
+  return p.replace(/^\/+|\/+$/g, "").toLowerCase();
+}
+
+function readZipEntryText(
+  zipPath: string,
+  relPath: string,
+  rootDir: string,
+  expectedSha256?: string,
+  expectedSize?: number,
+): string | null {
+  try {
+    const abs = resolveStoredZipPath(zipPath);
+    if (!fs.existsSync(abs)) return null;
+    const buf = new Uint8Array(fs.readFileSync(abs));
+    const relNorm = normalizeRel(relPath);
+    const rootNorm = normalizeRel(rootDir);
+    const scopedTarget = rootNorm ? `${rootNorm}/${relNorm}` : relNorm;
+
+    const scopedEntries = unzipSync(buf, {
+      filter: (f) => {
+        if (f.originalSize > MAX_SKILL_MD_BYTES) return false;
+        const n = normalizeRel(f.name);
+        if (rootNorm) {
+          return n === scopedTarget || n.endsWith(`/${scopedTarget}`);
+        }
+
+        const parts = n.split("/");
+        return n === relNorm || (parts.length === relNorm.split("/").length + 1 && n.endsWith(`/${relNorm}`));
+      },
+    });
+
+    const pickBest = (entries: Record<string, Uint8Array>): string | null => {
+      const pairs = Object.entries(entries);
+      if (pairs.length === 0) return null;
+      if (expectedSha256) {
+        for (const [, bytes] of pairs) {
+          if (sha256Hex(bytes) === expectedSha256) {
+            return Buffer.from(bytes).toString("utf8");
+          }
+        }
+
+        return null;
+      }
+      if (expectedSize !== undefined) {
+        for (const [, bytes] of pairs) {
+          if (bytes.byteLength === expectedSize) {
+            return Buffer.from(bytes).toString("utf8");
+          }
+        }
+      }
+
+      pairs.sort((a, b) => a[0].length - b[0].length);
+      return Buffer.from(pairs[0][1]).toString("utf8");
+    };
+
+    const scopedHit = pickBest(scopedEntries);
+    if (scopedHit !== null) return scopedHit;
+
+    if (expectedSha256) {
+      const fallbackEntries = unzipSync(buf, {
+        filter: (f) => {
+          if (f.originalSize > MAX_SKILL_MD_BYTES) return false;
+          const n = normalizeRel(f.name);
+          return n === relNorm || n.endsWith(`/${relNorm}`);
+        },
+      });
+      for (const [, bytes] of Object.entries(fallbackEntries)) {
+        if (sha256Hex(bytes) === expectedSha256) {
+          return Buffer.from(bytes).toString("utf8");
+        }
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractSkillPackage(skill: CanonicalSkill): ExtractedSkillPackage {
+  const pkg = skill.package;
+  const files = pkg?.files ?? [];
+  const zipPath = pkg?.zipPath ?? null;
+  const rootDir = pkg?.rootDir ?? "";
+  const entryPath = pkg && files.length > 0 ? entryPathOf(pkg) : null;
+
+  const metaEntry = entryPath
+    ? files.find((f) => normalizeRel(f.path) === normalizeRel(entryPath))
+    : undefined;
+
+  let skillMd = "";
+  let skillMdSource: ExtractedSkillPackage["skillMdSource"] = "empty";
+
+  if (zipPath && entryPath) {
+    const fromZip = readZipEntryText(zipPath, entryPath, rootDir, metaEntry?.sha256, metaEntry?.size);
+    if (fromZip && fromZip.trim().length > 0) {
+      skillMd = fromZip;
+      skillMdSource = "zip";
+    }
+  }
+
+  if (!skillMd && zipPath && !entryPath) {
+    const direct = readZipEntryText(zipPath, "SKILL.md", rootDir);
+    if (direct && direct.trim().length > 0) {
+      skillMd = direct;
+      skillMdSource = "zip";
+    }
+  }
+
+  if (!skillMd) {
+    const versionContent = skill.versions[0]?.content ?? "";
+    if (versionContent.trim().length > 0) {
+      skillMd = versionContent;
+      skillMdSource = "db-version";
+    } else if (skill.description.trim().length > 0) {
+      skillMd = skill.description;
+      skillMdSource = "description";
+    }
+  }
+
+  const envVars = extractEnvVarNames(`${skill.description}\n${skillMd}`);
+
+  return {
+    skillMd,
+    skillMdSource,
+    entryPath,
+    files,
+    zipPath,
+    envVars,
+  };
+}

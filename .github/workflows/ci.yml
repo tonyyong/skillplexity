@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run audit
+
+      - name: Repository hygiene gate
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const ts = require("./node_modules/typescript");
+          function walk(d) {
+            const out = [];
+            for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+              if (["node_modules", ".git", "corpus", "demo", "runtime"].includes(e.name)) continue;
+              const p = path.join(d, e.name);
+              if (e.isDirectory()) out.push(...walk(p));
+              else out.push(p);
+            }
+            return out;
+          }
+          let comments = 0;
+          let nonEnglish = 0;
+          let personal = 0;
+          for (const f of walk(".")) {
+            if (f === ".github/workflows/ci.yml" || /\.(png|jpe?g|gif|webp|ico|db|gz)$/i.test(f)) continue;
+            const txt = fs.readFileSync(f, "utf8");
+            if (f !== "README.zh-CN.md" && f !== "README.md" && /[\u4e00-\u9fff]/.test(txt)) {
+              console.error("[NON-ENGLISH]", f);
+              nonEnglish++;
+            }
+            if (/gen-lang-client|440197207842|\/Users\/(?!YOUR_USERNAME)/.test(txt)) {
+              console.error("[PERSONAL]", f);
+              personal++;
+            }
+            if (f.endsWith(".ts") || f.endsWith(".js")) {
+              const sf = ts.createSourceFile(f, txt, ts.ScriptTarget.ES2022, true);
+              const check = (pos) => {
+                for (const r of [...(ts.getLeadingCommentRanges(txt, pos) || []), ...(ts.getTrailingCommentRanges(txt, pos) || [])]) {
+                  const s = txt.slice(r.pos, r.end);
+                  if (!s.startsWith("#!")) {
+                    console.error("[COMMENT]", f, s.slice(0, 60));
+                    comments++;
+                  }
+                }
+              };
+              const visit = (n) => { check(n.pos); check(n.end); n.forEachChild(visit); };
+              visit(sf);
+              if (/^\s*(\/\/|\/\*)/m.test(txt)) {
+                console.error("[LINE-COMMENT]", f);
+                comments++;
+              }
+            }
+            if (f.endsWith(".css") && /\/\*/.test(txt)) { console.error("[CSS-COMMENT]", f); comments++; }
+            if (f.endsWith(".html") && /<!--/.test(txt)) { console.error("[HTML-COMMENT]", f); comments++; }
+          }
+          console.log("Hygiene check:", { comments, nonEnglish, personal });
+          if (comments > 0 || nonEnglish > 0 || personal > 0) process.exit(1);
+          '

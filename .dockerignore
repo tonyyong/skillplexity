@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+coverage
+dist
+tests
+docs
+deploy
+data/corpus/packages
+data/corpus/crawl-staging.db*
+data/corpus/skills-public-index.db*
+data/corpus/*.gz
+data/runtime
+*.log
+.DS_Store

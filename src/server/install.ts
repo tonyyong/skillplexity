@@ -613,6 +613,17 @@ export class InstallResolver {
     return urls;
   }
 
+  public filterActiveSources<T extends { url: string }>(
+    db: DatabaseSync,
+    objectId: string,
+    sources: T[],
+  ): T[] {
+    const fileOptOuts = this.loadOptOutFile();
+    if (fileOptOuts.objectIds.has(objectId)) return [];
+    const excludedUrls = this.loadTakedownExcludedUrls(db);
+    return sources.filter((s) => !isUrlExcluded(s.url, excludedUrls));
+  }
+
   private loadOptOutFile(): ExclusionSet {
     try {
       if (!fs.existsSync(this.optOutPath)) {
@@ -1248,7 +1259,9 @@ export class InstallResolver {
     }
 
     probeState.used += 1;
-    const apiUrl = `https://clawhub.ai/api/skill?slug=${encodeURIComponent(parsed.slug)}`;
+    const apiUrl = parsed.owner
+      ? `https://clawhub.ai/api/skill?slug=${encodeURIComponent(parsed.slug)}&ownerHandle=${encodeURIComponent(parsed.owner)}`
+      : `https://clawhub.ai/api/skill?slug=${encodeURIComponent(parsed.slug)}`;
     const { signal, cleanup } = this.createProbeSignal(probeState.deadlineAt, probeState.parentSignal);
     let res: ProviderProbeHttpResponse;
     try {

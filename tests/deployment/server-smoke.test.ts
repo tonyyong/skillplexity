@@ -91,7 +91,9 @@ describe("deployment smoke tests", () => {
     expect(jsRes.headers.get("content-type")).toContain("javascript");
     const jsText = await jsRes.text();
     expect(jsText).toContain("renderConnect");
+    expect(jsText).toContain("buildSourceInstallOptions");
     expect(jsText).toContain("/api/objects/");
+    expect(jsText).not.toContain("INSTALL_AGENTS");
 
     const i18nRes = await fetch(`${baseUrl}/i18n/zh.json`);
     expect(i18nRes.status).toBe(200);

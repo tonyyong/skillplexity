@@ -23,17 +23,10 @@ Plug Skillplexity into **Codex**, **Claude Code**, **Antigravity**, **Pi**, **Cu
 
 ### 1. Install the Discovery Skill (Recommended)
 
-Gives your agent the [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) workflow to search with strict market/asset/pricing filters, inspect required API keys, verify pinned commits, and ask your consent before installing any skill:
+Gives your agent the [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) workflow to search with strict market/asset/access filters and inspect required API keys. `npx skills` automatically detects your installed agent (Codex, Claude Code, Antigravity, Cursor, Windsurf, Pi, OpenClaw, and 20+ more):
 
 ```bash
-# Universal installer (interactive agent selection)
 npx skills add tonyyong/skillplexity --skill find-investment-skills
-
-# Or target a specific agent directly:
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a codex
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a claude-code
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a antigravity
-npx skills add tonyyong/skillplexity --skill find-investment-skills -a pi
 ```
 
 Then ask your agent naturally:

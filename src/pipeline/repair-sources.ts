@@ -275,14 +275,16 @@ export function repairV3Sources(
     } else if (!isRowTakenDown && plat === "clawhub" && opts.clawhubHandles) {
       const legacySlug = extractLegacyClawHubSlug(row.url);
       if (legacySlug) {
-        const resolved = opts.clawhubHandles.get(legacySlug.toLowerCase());
+        const existingAuthor = row.author.trim().toLowerCase();
+        const resolved =
+          opts.clawhubHandles.get(`${legacySlug.toLowerCase()}|obj:${row.object_id}`) ??
+          opts.clawhubHandles.get(legacySlug.toLowerCase());
         if (
           resolved &&
           SAFE_HANDLE_RE.test(resolved.handle) &&
           SAFE_SLUG_RE.test(resolved.slug) &&
           resolved.slug.toLowerCase() === legacySlug.toLowerCase()
         ) {
-          const existingAuthor = row.author.trim().toLowerCase();
           const handleLower = resolved.handle.toLowerCase();
           const disp = (resolved.displayName ?? "").trim().toLowerCase();
           const fromOtherPlatform = nonClawhubAuthorsByObj.get(row.object_id)?.has(existingAuthor) ?? false;
@@ -302,6 +304,9 @@ export function repairV3Sources(
           if (authorSafe && !matchesTakedownUrl(candidateUrl, takedownUrls)) {
             nextUrl = candidateUrl;
             resolvedCh = true;
+            if (row.raw_id && extractLegacyClawHubSlug(row.raw_id)?.toLowerCase() === legacySlug.toLowerCase()) {
+              nextRawId = candidateUrl;
+            }
           }
         }
       }
@@ -390,31 +395,133 @@ async function resolveLegacyClawHubHandles(
   db: DatabaseSync,
 ): Promise<Map<string, { handle: string; slug: string; displayName: string | null }>> {
   const rows = db
-    .prepare("SELECT DISTINCT url FROM object_sources WHERE platform = 'clawhub'")
-    .all() as { url: string }[];
-  const slugs = new Set<string>();
+    .prepare("SELECT object_id, url, author FROM object_sources WHERE platform = 'clawhub'")
+    .all() as { object_id: string; url: string; author: string }[];
+  const siblingSh = db
+    .prepare("SELECT object_id, url FROM object_sources WHERE platform = 'skillhub' AND url LIKE '%/clawhub_%'")
+    .all() as { object_id: string; url: string }[];
+  const shClawOwnersByObj = new Map<string, Set<string>>();
+  for (const s of siblingSh) {
+    const m = s.url.match(/\/skills\/clawhub_([^/]+)\//i);
+    if (!m?.[1]) continue;
+    let set = shClawOwnersByObj.get(s.object_id);
+    if (!set) {
+      set = new Set();
+      shClawOwnersByObj.set(s.object_id, set);
+    }
+    set.add(m[1].trim());
+  }
+
+  const tasks: { slug: string; author: string; objectId: string; candidates: string[] }[] = [];
+  const seenTask = new Set<string>();
   for (const r of rows) {
     const slug = extractLegacyClawHubSlug(r.url);
-    if (slug) slugs.add(slug);
+    if (!slug) continue;
+    const author = (r.author || "").trim();
+    const candidates: string[] = [];
+    const addCand = (raw: string | null | undefined) => {
+      const val = (raw || "").trim();
+      if (!val || val.toLowerCase() === "unknown" || !SAFE_HANDLE_RE.test(val)) return;
+      if (!candidates.some((c) => c.toLowerCase() === val.toLowerCase())) candidates.push(val);
+    };
+    addCand(author);
+    for (const shOwner of shClawOwnersByObj.get(r.object_id) ?? []) addCand(shOwner);
+    const key = `${slug.toLowerCase()}|${author.toLowerCase()}|${r.object_id}`;
+    if (seenTask.has(key)) continue;
+    seenTask.add(key);
+    tasks.push({ slug, author, objectId: r.object_id, candidates });
   }
-  const out = new Map<string, { handle: string; slug: string; displayName: string | null }>();
-  if (slugs.size === 0) return out;
 
-  await mapWithConcurrency([...slugs], 4, async (slug) => {
+  const out = new Map<string, { handle: string; slug: string; displayName: string | null }>();
+  if (tasks.length === 0) return out;
+
+  const headers = { Accept: "application/json", "User-Agent": "Skillplexity/1.0" };
+  const fetchWithRetry = async (url: string): Promise<Response> => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+        continue;
+      }
+      return res;
+    }
+    return fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+  };
+
+  const probeSkill = async (
+    slug: string,
+    ownerHandle?: string,
+  ): Promise<{ status: number; handle?: string; slug?: string; displayName?: string | null }> => {
+    const qs = ownerHandle
+      ? `slug=${encodeURIComponent(slug)}&ownerHandle=${encodeURIComponent(ownerHandle)}`
+      : `slug=${encodeURIComponent(slug)}`;
+    const res = await fetchWithRetry(`https://clawhub.ai/api/skill?${qs}`);
+    if (!res.ok) return { status: res.status };
+    const d = (await res.json()) as {
+      skill?: { slug?: string };
+      owner?: { handle?: string; displayName?: string };
+    };
+    const handle = d.owner?.handle?.trim();
+    const displayName = d.owner?.displayName?.trim() || null;
+    const canonicalSlug = d.skill?.slug?.trim() || slug;
+    if (handle && SAFE_HANDLE_RE.test(handle) && SAFE_SLUG_RE.test(canonicalSlug)) {
+      return { status: 200, handle, slug: canonicalSlug, displayName };
+    }
+    return { status: 200 };
+  };
+
+  await mapWithConcurrency(tasks, 2, async (task) => {
     try {
-      const res = await fetch(`https://clawhub.ai/api/skill?slug=${encodeURIComponent(slug)}`, {
-        headers: { Accept: "application/json", "User-Agent": "Skillplexity/1.0" },
-      });
-      if (!res.ok) return;
-      const d = (await res.json()) as {
-        skill?: { slug?: string };
-        owner?: { handle?: string; displayName?: string };
-      };
-      const handle = d.owner?.handle?.trim();
-      const displayName = d.owner?.displayName?.trim() || null;
-      const canonicalSlug = d.skill?.slug?.trim() || slug;
-      if (handle && SAFE_HANDLE_RE.test(handle) && SAFE_SLUG_RE.test(canonicalSlug)) {
-        out.set(slug.toLowerCase(), { handle, slug: canonicalSlug, displayName });
+      const bare = await probeSkill(task.slug);
+      if (bare.status === 200 && bare.handle && bare.slug) {
+        out.set(task.slug.toLowerCase(), {
+          handle: bare.handle,
+          slug: bare.slug,
+          displayName: bare.displayName ?? null,
+        });
+        return;
+      }
+      if (bare.status !== 409) return;
+      const verifiedCands: { handle: string; slug: string; displayName: string | null }[] = [];
+      for (const cand of task.candidates) {
+        const hit = await probeSkill(task.slug, cand);
+        if (hit.status === 200 && hit.handle && hit.slug) {
+          verifiedCands.push({ handle: hit.handle, slug: hit.slug, displayName: hit.displayName ?? null });
+        }
+      }
+      if (verifiedCands.length === 1) {
+        out.set(`${task.slug.toLowerCase()}|obj:${task.objectId}`, verifiedCands[0]);
+        return;
+      }
+      if (verifiedCands.length > 1 && task.author) {
+        const exact = verifiedCands.find((c) => c.handle.toLowerCase() === task.author.toLowerCase());
+        if (exact) {
+          out.set(`${task.slug.toLowerCase()}|obj:${task.objectId}`, exact);
+        }
+        return;
+      }
+      const v1 = await fetchWithRetry(`https://clawhub.ai/api/v1/skills/${encodeURIComponent(task.slug)}`);
+      if (v1.status === 409) {
+        const payload = (await v1.json()) as { matches?: { ownerHandle?: string; slug?: string }[] };
+        const matches = Array.isArray(payload.matches) ? payload.matches : [];
+        const slugLower = task.slug.toLowerCase();
+        const authorLower = task.author.toLowerCase();
+        const exactMatches = matches.filter((m) => {
+          const h = (m.ownerHandle || "").trim().toLowerCase();
+          if (!h) return false;
+          if (authorLower && h === authorLower) return true;
+          return !authorLower && slugLower.startsWith(`${h}-`);
+        });
+        if (exactMatches.length === 1 && exactMatches[0].ownerHandle && SAFE_HANDLE_RE.test(exactMatches[0].ownerHandle.trim())) {
+          const hit = await probeSkill(task.slug, exactMatches[0].ownerHandle.trim());
+          if (hit.status === 200 && hit.handle && hit.slug) {
+            out.set(`${task.slug.toLowerCase()}|obj:${task.objectId}`, {
+              handle: hit.handle,
+              slug: hit.slug,
+              displayName: hit.displayName ?? null,
+            });
+          }
+        }
       }
     } catch {
     }

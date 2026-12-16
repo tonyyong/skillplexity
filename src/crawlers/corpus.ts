@@ -82,7 +82,15 @@ export function recomputeAggregatedStats(skill: CanonicalSkill): void {
       const created = toMs(gm.createdAt);
       if (Number.isFinite(created) && (earliest === null || created < earliest)) earliest = created;
 
-      for (const act of [gm.pushedAt, gm.updatedAt, gm.latestReleaseAt]) {
+      const isGithubHosted =
+        s.platform === "github" ||
+        s.platform === "skillssh" ||
+        s.platform === "agentskill" ||
+        s.platform === "skillsmp";
+      const candidates = isGithubHosted
+        ? [gm.pushedAt, gm.latestReleaseAt]
+        : [gm.pushedAt, gm.latestReleaseAt, gm.updatedAt];
+      for (const act of candidates) {
         const ms = toMs(act);
         if (Number.isFinite(ms) && (latest === null || ms > latest)) latest = ms;
       }

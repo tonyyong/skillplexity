@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCorpus } from "../corpus.js";
+import { isCanonicalSkillExcluded, loadExcludedCatalogLookup } from "../exclusions.js";
 import { resolveStoredZipPath } from "../package-store.js";
 import { safeUnzip } from "../package.js";
 import {
@@ -50,11 +51,17 @@ function saveSidecar(sidecar: Sidecar): void {
 function main(): void {
   const map = loadDataSourceMap();
   const skills = loadCorpus();
+  const excludedLookup = loadExcludedCatalogLookup();
   const sidecar = loadSidecar();
   console.log(`🛰  access scanner (${SCANNER_VERSION}) — ${skills.length} corpus skills, map: ${Object.keys(map.modules).length} modules / ${map.gated_domains.length} gated domains`);
 
+  let excludedSkipped = 0;
   const targets = skills.filter((s) => {
     if (!s.package?.zipPath) return false;
+    if (!FORCE && isCanonicalSkillExcluded(s, excludedLookup)) {
+      excludedSkipped += 1;
+      return false;
+    }
     if (ONLY !== null && !s.id.includes(ONLY) && !s.name.includes(ONLY)) return false;
     return true;
   });
@@ -66,7 +73,7 @@ function main(): void {
       return existing === undefined || existing.scanned_by !== SCANNER_VERSION;
     });
 
-  console.log(`   ${targets.length} with packages · ${queue.length} to scan${FORCE ? " (--force)" : ""}${DRY ? " (dry-run)" : ""}`);
+  console.log(`   ${targets.length} with packages (${excludedSkipped} excluded skipped) · ${queue.length} to scan${FORCE ? " (--force)" : ""}${DRY ? " (dry-run)" : ""}`);
   let done = 0;
   let skipped = 0;
   let noZip = 0;

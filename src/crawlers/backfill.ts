@@ -11,6 +11,7 @@ import {
 import { persistZip, hasPersistedPackage } from "./package-store.js";
 import { fingerprintText } from "../identity/fingerprint/structural.js";
 import { deriveSkillHubSlug, deriveClawHubSlug, deriveClawHubOwner } from "./enrich.js";
+import { isCanonicalSkillExcluded, type ExcludedCatalogLookup } from "./exclusions.js";
 import type {
   CanonicalSkill,
   PackageCompleteness,
@@ -461,6 +462,7 @@ export interface BackfillOptions {
   subdirFetcher?: GithubSubdirFetcher;
 
   purgeGone?: boolean;
+  excludedLookup?: ExcludedCatalogLookup;
 }
 
 export interface PlatformCounts {
@@ -616,6 +618,7 @@ export async function backfillPackages(
 ): Promise<{
   counts: BackfillCounts;
   processed: number;
+  excludedSkipped: number;
   purgedIds: string[];
   dirtySkills: CanonicalSkill[];
   unflushedDirtySkills: CanonicalSkill[];
@@ -632,10 +635,12 @@ export async function backfillPackages(
     downloader = createCachedDownloader(),
     subdirFetcher = fetchGithubSubdirPackage,
     purgeGone = false,
+    excludedLookup,
   } = opts;
 
   const counts: BackfillCounts = {};
   let processed = 0;
+  let excludedSkipped = 0;
   const purgedIds: string[] = [];
   const dirtyAll: CanonicalSkill[] = [];
   const dirtySinceCheckpoint: CanonicalSkill[] = [];
@@ -683,6 +688,12 @@ export async function backfillPackages(
     const plat = primary.platform as string;
     if (only && plat !== only) continue;
     counts[plat] ??= { ok: 0, gone: 0, fail: 0, contentOnly: 0, skip: 0, purged: 0 };
+
+    if (!force && excludedLookup && isCanonicalSkillExcluded(skill, excludedLookup)) {
+      counts[plat].skip++;
+      excludedSkipped++;
+      continue;
+    }
 
     if (hasPersistedPackage(skill) && !packageIsStale(skill)) {
       counts[plat].skip++;
@@ -825,5 +836,5 @@ export async function backfillPackages(
     }),
   );
 
-  return { counts, processed, purgedIds, dirtySkills: dirtyAll, unflushedDirtySkills: dirtySinceCheckpoint };
+  return { counts, processed, excludedSkipped, purgedIds, dirtySkills: dirtyAll, unflushedDirtySkills: dirtySinceCheckpoint };
 }

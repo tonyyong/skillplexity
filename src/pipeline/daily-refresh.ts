@@ -26,6 +26,7 @@ import { extractSkillPackage, type ExtractedSkillPackage } from "../core/package
 import { openV3Db, resolveV3DbPath, upsertFtsRow } from "../core/db.js";
 import { auditV3Db } from "./audit-db.js";
 import { canonicalizeGitHubUrlPath, repairV3Sources } from "./repair-sources.js";
+import { isUrlExcluded } from "../crawlers/exclusions.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
 import {
   canonicalSourceKey,
@@ -548,13 +549,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     const sourceUrl = primaryVer.skill.provenance.sources.at(0)?.url ?? "";
     const fingerprint =
       primaryVer.cleanPackageSha256 ?? primaryVer.skillMdSha256 ?? primaryVer.skill.id;
-    const urlBlocked = allSourceUrls.some((u) => {
-      if (excludedUrls.has(u)) return true;
-      for (const ex of excludedUrls) {
-        if (u.startsWith(`${ex}/`)) return true;
-      }
-      return false;
-    });
+    const urlBlocked = allSourceUrls.some((u) => isUrlExcluded(u, excludedUrls));
     if (excludedFps.has(fingerprint) || optOuts.objectIds.has(obj.objectId) || urlBlocked) {
       skippedExcluded += 1;
       continue;

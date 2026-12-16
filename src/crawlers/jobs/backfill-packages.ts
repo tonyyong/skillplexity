@@ -2,6 +2,7 @@
 import "../../core/env.js";
 import { loadCorpus, saveCorpus, upsertSkills } from "../corpus.js";
 import { backfillPackages } from "../backfill.js";
+import { loadExcludedCatalogLookup } from "../exclusions.js";
 import { writeRemovals } from "../removals.js";
 import { loadAuditConfig, parkUndeliverable } from "../audit.js";
 import type { Platform } from "../../identity/types.js";
@@ -24,13 +25,15 @@ async function main() {
   }
 
   const skills = loadCorpus();
+  const excludedLookup = loadExcludedCatalogLookup();
 
-  const { counts, processed, purgedIds, unflushedDirtySkills } = await backfillPackages(skills, {
+  const { counts, processed, excludedSkipped, purgedIds, unflushedDirtySkills } = await backfillPackages(skills, {
     force: FORCE,
     only: ONLY,
     limit: LIMIT,
     maxAttempts: config.maxPackageAttempts,
     purgeGone: SOFT_PURGE || PURGE_GONE,
+    excludedLookup,
     onCheckpoint: (n, dirty) => {
       upsertSkills(dirty);
       if (n % 100 === 0) {
@@ -68,7 +71,7 @@ async function main() {
   }
 
   console.log(`\n\n${"=".repeat(60)}`);
-  console.log(`✅ backfill-packages: ${processed} processed${processed > 0 || purgedIds.length > 0 ? " (saved)" : " (no changes)"}`);
+  console.log(`✅ backfill-packages: ${processed} processed, ${excludedSkipped} skipped (excluded)${processed > 0 || purgedIds.length > 0 ? " (saved)" : " (no changes)"}`);
   console.log(`   (✓=zip persisted  ✗gone=upstream deleted(404/410)  ≈=transient fail(retried next run)  ≈≈=content-hash only  ∔=skipped/kept/capped  🗑=purged)`);
   for (const [k, v] of Object.entries(counts)) {
     console.log(`   ${k.padEnd(10)} persisted=${v.ok} gone=${v.gone} transientFail=${v.fail} contentOnly=${v.contentOnly} skipped=${v.skip} purged=${v.purged}`);

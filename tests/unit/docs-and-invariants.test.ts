@@ -41,6 +41,17 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(dailyRefresh).toContain("canonicalizeGitHubUrlPath(");
     expect(dailyRefresh).toContain("repairV3Sources(");
     expect(dailyRefresh).toContain("auditV3Db(");
+
+    for (const rel of [
+      "src/crawlers/jobs/refresh-metadata.ts",
+      "src/crawlers/jobs/backfill-packages.ts",
+      "src/crawlers/jobs/scan-access.ts",
+    ]) {
+      const content = fs.readFileSync(path.join(PROJECT_ROOT, rel), "utf8");
+      expect(content, `${rel} must skip excluded_fingerprints via loadExcludedCatalogLookup`).toContain(
+        "loadExcludedCatalogLookup(",
+      );
+    }
   });
 
   it("keeps operational npm scripts, public env vars, and docs synchronized", () => {

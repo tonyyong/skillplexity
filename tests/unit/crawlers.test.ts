@@ -1,3 +1,7 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
@@ -14,6 +18,11 @@ import { fetchZipBuffer, MAX_FILES, safeUnzipWithReason } from "../../src/crawle
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
 import { recomputeAggregatedStats } from "../../src/crawlers/corpus.js";
 import { deriveClawHubOwner } from "../../src/crawlers/enrich.js";
+import {
+  isCanonicalSkillExcluded,
+  isUrlExcluded,
+  loadExcludedCatalogLookup,
+} from "../../src/crawlers/exclusions.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
 import { partitionStages } from "../../src/pipeline/daily-crawl.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
@@ -567,6 +576,118 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     ghStatsSkill.provenance.sources[0].githubMeta = makeGhMeta(null, "2026-12-15T18:00:00Z");
     recomputeAggregatedStats(ghStatsSkill);
     expect(new Date(ghStatsSkill.stats.lastUpdated).toISOString()).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  it("skips excluded_fingerprints and opt-out URLs during package backfill and enrichment", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-excl-"));
+    const dbPath = path.join(tmpDir, "skills-v3.db");
+    const optOutPath = path.join(tmpDir, "opt-out.json");
+    try {
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE excluded_fingerprints (
+          fingerprint TEXT PRIMARY KEY,
+          object_id TEXT,
+          skill_id TEXT,
+          source_url TEXT NOT NULL DEFAULT '',
+          reason TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE object_versions (
+          version_id TEXT PRIMARY KEY,
+          object_id TEXT NOT NULL,
+          skill_id TEXT NOT NULL
+        );
+      `);
+      db.prepare("INSERT INTO excluded_fingerprints VALUES (?, ?, ?, ?, ?)").run(
+        "fp_rejected_hash",
+        null,
+        null,
+        "https://github.com/acme/non-invest/",
+        "non-investment",
+      );
+      db.prepare("INSERT INTO excluded_fingerprints VALUES (?, ?, ?, ?, ?)").run(
+        "fp_host_root_guard",
+        null,
+        null,
+        "https://github.com",
+        "non-investment",
+      );
+      db.prepare("INSERT INTO object_versions VALUES (?, ?, ?)").run(
+        "ver:optout",
+        "obj:optedout123",
+        "skill:test:33",
+      );
+      db.close();
+      fs.writeFileSync(
+        optOutPath,
+        JSON.stringify([
+          { sourceUrl: "https://github.com/optout-org/private-repo" },
+          { objectId: "obj:optedout123" },
+        ]),
+        "utf8",
+      );
+
+      const lookup = loadExcludedCatalogLookup({ v3DbPath: dbPath, optOutPath });
+      expect(isUrlExcluded("https://github.com/acme/non-invest/blob/abc/SKILL.md", lookup.urls)).toBe(true);
+      expect(isUrlExcluded("https://github.com/acme/non-invest-2/blob/abc/SKILL.md", lookup.urls)).toBe(false);
+      expect(isUrlExcluded("https://github.com/optout-org/private-repo/blob/main/SKILL.md", lookup.urls)).toBe(true);
+      expect(isUrlExcluded("https://github.com/innocent/other-repo/blob/main/SKILL.md", lookup.urls)).toBe(false);
+
+      const mk = (n: number): CanonicalSkill =>
+        ({
+          id: `skill:test:${n}`,
+          name: `Skill ${n}`,
+          description: "desc",
+          currentVersion: "1.0.0",
+          versions: [{ versionId: "1.0.0", content: "# Test", contentHash: `ch_${n}`, publishedAt: new Date() }],
+          provenance: {
+            sources: [
+              {
+                platform: "github",
+                repo: `acme/repo${n}`,
+                path: "SKILL.md",
+                url: `https://github.com/acme/repo${n}/blob/main/SKILL.md`,
+                crawledAt: new Date(),
+              },
+            ],
+          },
+          stats: { firstSeen: new Date(), lastUpdated: new Date(), sourceCount: 1, totalDownloads: 0, totalInstalls: 0 },
+        }) as unknown as CanonicalSkill;
+
+      const excludedByUrl = mk(30);
+      excludedByUrl.provenance.sources[0].url = "https://github.com/acme/non-invest/blob/abc/SKILL.md";
+      const excludedByFp = mk(31);
+      excludedByFp.provenance.sources[0].skillMdSha256 = "fp_rejected_hash";
+      const eligible = mk(32);
+      const excludedByObjId = mk(33);
+      const upgradedSkill = mk(34);
+      upgradedSkill.currentVersion = "2.0.0";
+      upgradedSkill.versions = [
+        { versionId: "1.0.0", content: "# Old", contentHash: "fp_rejected_hash", publishedAt: new Date() },
+        { versionId: "2.0.0", content: "# New", contentHash: "ch_new_valid", publishedAt: new Date() },
+      ] as CanonicalSkill["versions"];
+
+      expect(isCanonicalSkillExcluded(excludedByUrl, lookup)).toBe(true);
+      expect(isCanonicalSkillExcluded(excludedByFp, lookup)).toBe(true);
+      expect(isCanonicalSkillExcluded(excludedByObjId, lookup)).toBe(true);
+      expect(isCanonicalSkillExcluded(eligible, lookup)).toBe(false);
+      expect(isCanonicalSkillExcluded(upgradedSkill, lookup)).toBe(false);
+
+      const fetchedUrls: string[] = [];
+      const res = await backfillPackages([excludedByUrl, excludedByFp, excludedByObjId, eligible], {
+        delayMs: 0,
+        excludedLookup: lookup,
+        downloader: async (url) => {
+          fetchedUrls.push(url);
+          return { kind: "failed", status: 404, permanent: true };
+        },
+      });
+      expect(res.excludedSkipped).toBe(3);
+      expect(fetchedUrls).toHaveLength(1);
+      expect(fetchedUrls[0]).toContain("repo32");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("aborts chunked oversized ZIP streams early and deduplicates shared GitHub monorepo ZIP downloads", async () => {

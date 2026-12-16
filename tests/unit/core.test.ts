@@ -4,13 +4,22 @@ import { loadAuditConfig } from "../../src/crawlers/audit.js";
 import { isInvestmentRelevant } from "../../src/crawlers/relevance.js";
 import {
   combineAccessPricing,
+  DEFAULT_V3_THRESHOLDS,
   deriveV3Classification,
   detectMissingPackageFiles,
   extractEnvVarNames,
   reconcileSkillLanguage,
 } from "../../src/core/decision-questions.js";
-import { dotInt8, l2Normalize, quantizeInt8, type DecisionAnswer } from "../../src/core/gemini-client.js";
 import {
+  DEFAULT_DECISION_MODEL,
+  dotInt8,
+  GeminiV3Client,
+  l2Normalize,
+  quantizeInt8,
+  type DecisionAnswer,
+} from "../../src/core/gemini-client.js";
+import {
+  DEFAULT_SEARCH_CONFIG,
   extractExactIdentifiers,
   tokenizeForFts,
   updatedSinceCutoffIso,
@@ -20,6 +29,7 @@ import {
   comparePrimaryVersion,
   computeCleanPackageSha256,
   extractFrontmatterSignals,
+  LINEAGE_THRESHOLD,
 } from "../../src/core/version-resolver.js";
 import { isGeminiSafetyBlock, uploadBatchZipsToGcs } from "../../src/pipeline/daily-refresh.js";
 
@@ -163,6 +173,69 @@ describe("v3.5 classification, masked pricing, and husk detection", () => {
     expect(derived.authTier).toBe("yes");
   });
 
+  it("enforces gemini-decision-2 defaults and calibrated admission, facet, lineage, and search thresholds", () => {
+    expect(DEFAULT_DECISION_MODEL).toBe("gemini-decision-2");
+    const client = new GeminiV3Client({ apiKey: "test-key" });
+    expect(client.decisionModel).toBe("gemini-decision-2");
+    const customClient = new GeminiV3Client({ apiKey: "test-key", decisionModel: "gemini-decision-2-custom" });
+    expect(customClient.decisionModel).toBe("gemini-decision-2-custom");
+    const blankOverrideClient = new GeminiV3Client({ apiKey: "test-key", decisionModel: "   " });
+    expect(blankOverrideClient.decisionModel).toBe("gemini-decision-2");
+
+    expect(DEFAULT_V3_THRESHOLDS).toEqual({
+      isInvestment: 0.50,
+      isSubstantive: 0.40,
+      market: 0.65,
+      assetClass: 0.65,
+      family: 0.55,
+    });
+    expect(LINEAGE_THRESHOLD).toBe(0.92);
+    expect(DEFAULT_SEARCH_CONFIG.relevanceThreshold).toBe(0.68);
+
+    const baseAnswers: Record<string, DecisionAnswer> = {
+      is_investment: { type: "noul", noul: 0.50, confidence: 0.8 },
+      is_substantive: { type: "noul", noul: 0.40, confidence: 0.8 },
+      quality_score: { type: "score", score: 2, confidence: 0.8, probabilities: { "2": 0.8 } },
+      content_type: {
+        type: "choice",
+        choice: "knowledge",
+        confidence: 0.9,
+        probabilities: { tool: 0.05, knowledge: 0.9, hybrid: 0.05 },
+      },
+      requires_credentials: {
+        type: "choice",
+        choice: "none",
+        confidence: 0.95,
+        probabilities: { none: 0.95, optional: 0.04, required: 0.01 },
+      },
+      pricing_model: {
+        type: "choice",
+        choice: "free",
+        confidence: 0.95,
+        probabilities: { free: 0.95, freemium: 0.04, paid: 0.01 },
+      },
+      primary_language: {
+        type: "choice",
+        choice: "en",
+        confidence: 0.95,
+        probabilities: { en: 0.95 },
+      },
+      fam_value: { type: "noul", noul: 0.55, confidence: 0.8 },
+    };
+
+    const atBoundary = deriveV3Classification(baseAnswers);
+    expect(atBoundary.admitted).toBe(true);
+    expect(atBoundary.families).toEqual(["value"]);
+
+    const belowSub = deriveV3Classification({
+      ...baseAnswers,
+      is_substantive: { type: "noul", noul: 0.39, confidence: 0.8 },
+      fam_value: { type: "noul", noul: 0.54, confidence: 0.8 },
+    });
+    expect(belowSub.admitted).toBe(false);
+    expect(belowSub.families).toEqual(["Neutral"]);
+  });
+
   it("detects missing referenced scripts and Windows paths while ignoring tickers", () => {
     const md = [
       "Run `scripts/fetch_quotes.py` to analyze 600519.SH and 000001.SZ.",
@@ -278,6 +351,8 @@ describe("cross-platform version resolution", () => {
     expect(partialSet.has("c.zip")).toBe(false);
 
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 400: prohibited_content"))).toBe(true);
+    expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 400: {"error":{"code":"safety","message":"blocked"}}'))).toBe(true);
+    expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 408: {"error":{"code":"safety"}}'))).toBe(false);
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 429: rate limit prohibited_content"))).toBe(false);
   });
 

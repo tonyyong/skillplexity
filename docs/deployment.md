@@ -15,7 +15,7 @@ npm run dev
 
 Open `http://localhost:3000/`. Browse, all 7 facet filters, detail inspection, offline SQLite FTS5 search, `/api/objects/:objectId/install`, and `POST /mcp` work out of the box with zero secrets.
 
-To enable full 2-stage hybrid semantic search (768d embeddings + `gemini-decision-1` precision gate):
+To enable full 2-stage hybrid semantic search (768d embeddings + `gemini-decision-2` precision gate):
 
 ```bash
 cp .env.example .env
@@ -121,7 +121,7 @@ A ready-to-edit template lives at `deploy/com.skillplexity.daily-refresh.plist.e
 
 | Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `GEMINI_API_KEY` | For hybrid search & pipeline | *(unset)* | Enables `gemini-decision-1`, `gemini-embedding-2`, and `gemini-3.5-flash-lite`. |
+| `GEMINI_API_KEY` | For hybrid search & pipeline | *(unset)* | Enables `gemini-decision-2`, `gemini-embedding-2`, and `gemini-3.5-flash-lite`. |
 | `GITHUB_TOKEN` | For GitHub crawl & live GitHub verification | *(unset)* | Required by crawlers and improves GitHub API rate limits for `/api/objects/:objectId/install`. |
 | `SKILLS_DB_PATH` | No | `data/corpus/skills-v3.db` (fallback: `data/demo/skills-demo.db`) | Path to the SQLite corpus file. |
 | `SKILL_PACKAGES_DIR` | No | `data/corpus/packages` | Optional local directory containing stored package artifacts for self-hosted deployments. |

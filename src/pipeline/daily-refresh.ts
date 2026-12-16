@@ -171,8 +171,8 @@ interface VersionPayload {
 
 export function isGeminiSafetyBlock(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  if (/\bHTTP\s+(?:429|5\d\d)\b/i.test(msg)) return false;
-  return /prohibited_content|prohibited use|harm_category|block_?reason|safety_?ratings|blocked by safety|content policy|input blocked/i.test(msg);
+  if (/\bHTTP\s+(?:408|429|5\d\d)\b/i.test(msg)) return false;
+  return /prohibited_content|prohibited use|harm_category|block_?reason|safety_?ratings|blocked by safety|content policy|input blocked|"code"\s*:\s*"safety"/i.test(msg);
 }
 
 function resolveSourceAuthor(
@@ -1102,7 +1102,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             c.primaryVer.publishedAt || String(ps.stats.lastUpdated),
             JSON.stringify(c.obj.links),
             JSON.stringify({
-              model: "gemini-decision-1",
+              model: client.decisionModel,
               promptVersion: V3_DECISION_PROMPT_VERSION,
               decidedAt: nowIso,
               inputTokens,

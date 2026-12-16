@@ -57,10 +57,10 @@ export interface V3Thresholds {
 
 export const DEFAULT_V3_THRESHOLDS: V3Thresholds = {
   isInvestment: 0.50,
-  isSubstantive: 0.45,
+  isSubstantive: 0.40,
   market: 0.65,
   assetClass: 0.65,
-  family: 0.65,
+  family: 0.55,
 };
 
 const MAX_SKILL_MD_CHARS = 12_000;

@@ -545,23 +545,69 @@ function applyContentFallback(src: ProvenanceSource, skill: CanonicalSkill, atte
   if (skill.versions[0]) skill.versions[0].contentHash = src.skillMdSha256;
 }
 
-function packagedSourceActivityMs(skill: CanonicalSkill): number | null {
-  const pUrl = skill.package?.source.url;
-  const gm = skill.provenance.sources.find((s) => s.url === pUrl)?.githubMeta;
-  if (!gm) return null;
+const IMMUTABLE_COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const GITHUB_HOSTED_PLATFORMS = new Set(["github", "skillssh", "agentskill", "skillsmp"]);
+
+function extractGitHubRefSha(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.match(/github\.com\/[^/]+\/[^/]+\/(?:blob|tree)\/([0-9a-f]{40})(?:\/|$)/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function extractGitHubOwnerRepo(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.match(/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?(?:\/|$)/i);
+  return m ? `${m[1].toLowerCase()}/${m[2].toLowerCase()}` : null;
+}
+
+function matchPackagedSource(skill: CanonicalSkill): ProvenanceSource | undefined {
+  const pkg = skill.package;
+  if (!pkg) return undefined;
+  const exact = skill.provenance.sources.find((s) => s.url === pkg.source.url);
+  if (exact) return exact;
+  const pkgRepo =
+    pkg.source.owner && pkg.source.repo
+      ? `${pkg.source.owner.toLowerCase()}/${pkg.source.repo.toLowerCase()}`
+      : extractGitHubOwnerRepo(pkg.source.url);
+  if (pkgRepo) {
+    const repoMatch = skill.provenance.sources.find(
+      (s) => s.platform === pkg.source.platform && extractGitHubOwnerRepo(s.url) === pkgRepo,
+    );
+    if (repoMatch) return repoMatch;
+  }
+  const samePlatform = skill.provenance.sources.filter((s) => s.platform === pkg.source.platform);
+  return samePlatform.length === 1 ? samePlatform[0] : undefined;
+}
+
+export function packageIsStale(skill: CanonicalSkill): boolean {
+  const pkg = skill.package;
+  if (!pkg) return false;
+  const matchedSrc = matchPackagedSource(skill);
+  if (!matchedSrc) return false;
+
+  const pkgSha =
+    pkg.source.sha && IMMUTABLE_COMMIT_SHA_RE.test(pkg.source.sha)
+      ? pkg.source.sha.toLowerCase()
+      : extractGitHubRefSha(pkg.source.url);
+  const srcSha = extractGitHubRefSha(matchedSrc.url);
+  if (pkgSha && srcSha) {
+    return srcSha !== pkgSha;
+  }
+
+  const packagedAt = Date.parse(String(pkg.packagedAt ?? ""));
+  if (!Number.isFinite(packagedAt)) return false;
+  const gm = matchedSrc.githubMeta;
+  if (!gm) return false;
+  const isGithubHosted = GITHUB_HOSTED_PLATFORMS.has(matchedSrc.platform);
+  const candidates = isGithubHosted
+    ? [gm.pushedAt, gm.latestReleaseAt]
+    : [gm.pushedAt, gm.latestReleaseAt, gm.updatedAt];
   let latest: number | null = null;
-  for (const act of [gm.pushedAt, gm.updatedAt, gm.latestReleaseAt]) {
+  for (const act of candidates) {
     const ms = act == null ? NaN : Date.parse(act);
     if (Number.isFinite(ms) && (latest === null || ms > latest)) latest = ms;
   }
-  return latest;
-}
-
-function packageIsStale(skill: CanonicalSkill): boolean {
-  const packagedAt = Date.parse(String(skill.package?.packagedAt ?? ""));
-  if (!Number.isFinite(packagedAt)) return false;
-  const activity = packagedSourceActivityMs(skill);
-  return activity !== null && activity > packagedAt;
+  return latest !== null && latest > packagedAt;
 }
 
 export async function backfillPackages(

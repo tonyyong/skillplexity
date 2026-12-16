@@ -7,10 +7,12 @@ import {
   backfillPackages,
   createCachedDownloader,
   fetchGithubSubdirPackage,
+  packageIsStale,
   resolveDownloadUrl,
 } from "../../src/crawlers/backfill.js";
 import { fetchZipBuffer, MAX_FILES, safeUnzipWithReason } from "../../src/crawlers/package.js";
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
+import { recomputeAggregatedStats } from "../../src/crawlers/corpus.js";
 import { deriveClawHubOwner } from "../../src/crawlers/enrich.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
 import { partitionStages } from "../../src/pipeline/daily-crawl.js";
@@ -414,6 +416,157 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     expect(merged.aliases).toHaveLength(1);
     expect(merged.stats.sourceCount).toBe(2);
     expect(merged.stats.totalDownloads).toBe(100);
+
+    const makeGhMeta = (pushedAt: string | null, updatedAt: string | null) => ({
+      stars: 50,
+      forks: 2,
+      watchers: 50,
+      openIssues: 0,
+      downloads: 0,
+      installs: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      pushedAt,
+      updatedAt,
+      license: "MIT",
+      language: "TypeScript",
+      sizeKb: 10,
+      defaultBranch: "main",
+      releaseCount: 0,
+      latestReleaseTag: null,
+      latestReleaseAt: null,
+      fetchedAt: "2026-12-15T18:00:00Z",
+    });
+
+    const pinnedSha = "a".repeat(40);
+    const nextSha = "b".repeat(40);
+    const pinnedSkill = makeSkill(20);
+    pinnedSkill.provenance.sources[0].url = `https://github.com/acme/repo20/blob/${pinnedSha}/SKILL.md`;
+    pinnedSkill.provenance.sources[0].githubMeta = makeGhMeta("2026-12-15T12:00:00Z", "2026-12-15T18:00:00Z");
+    pinnedSkill.package = {
+      rootDir: "",
+      source: {
+        owner: "acme",
+        repo: "repo20",
+        sha: pinnedSha,
+        platform: "github",
+        url: pinnedSkill.provenance.sources[0].url,
+      },
+      fileCount: 1,
+      totalBytes: 200,
+      zipSize: 100,
+      zipPath: "skill_test_20.zip",
+      files: [],
+      packagedAt: new Date("2026-06-01T00:00:00Z"),
+    };
+    expect(packageIsStale(pinnedSkill)).toBe(false);
+
+    pinnedSkill.provenance.sources[0].url = `https://github.com/acme/repo20/blob/${nextSha}/SKILL.md`;
+    expect(packageIsStale(pinnedSkill)).toBe(true);
+
+    const skillsmpPinned = makeSkill(22);
+    skillsmpPinned.provenance.sources[0].platform = "skillsmp";
+    skillsmpPinned.provenance.sources[0].url = `https://github.com/acme/repo22/tree/${pinnedSha}/skills/alpha`;
+    skillsmpPinned.provenance.sources[0].githubMeta = makeGhMeta("2026-12-15T12:00:00Z", "2026-12-15T18:00:00Z");
+    skillsmpPinned.package = {
+      rootDir: "skills/alpha",
+      source: {
+        owner: "acme",
+        repo: "repo22",
+        sha: null,
+        platform: "skillsmp",
+        url: skillsmpPinned.provenance.sources[0].url,
+      },
+      fileCount: 1,
+      totalBytes: 200,
+      zipSize: 100,
+      zipPath: "skill_test_22.zip",
+      files: [],
+      packagedAt: new Date("2026-06-01T00:00:00Z"),
+    };
+    expect(packageIsStale(skillsmpPinned)).toBe(false);
+
+    const multiRepoSkill = makeSkill(23);
+    multiRepoSkill.provenance.sources = [
+      {
+        ...multiRepoSkill.provenance.sources[0],
+        url: `https://github.com/other/fork23/blob/${nextSha}/SKILL.md`,
+        githubMeta: makeGhMeta("2026-12-15T12:00:00Z", "2026-12-15T18:00:00Z"),
+      },
+      {
+        ...multiRepoSkill.provenance.sources[0],
+        url: `https://github.com/acme/repo23/blob/${pinnedSha}/SKILL.md`,
+        githubMeta: makeGhMeta("2026-12-15T12:00:00Z", "2026-12-15T18:00:00Z"),
+      },
+    ];
+    multiRepoSkill.package = {
+      rootDir: "",
+      source: {
+        owner: "acme",
+        repo: "repo23",
+        sha: pinnedSha,
+        platform: "github",
+        url: `https://github.com/acme/repo23/blob/${pinnedSha}/skills/SKILL.md`,
+      },
+      fileCount: 1,
+      totalBytes: 200,
+      zipSize: 100,
+      zipPath: "skill_test_23.zip",
+      files: [],
+      packagedAt: new Date("2026-06-01T00:00:00Z"),
+    };
+    expect(packageIsStale(multiRepoSkill)).toBe(false);
+
+    const mutableSkill = makeSkill(21);
+    mutableSkill.provenance.sources[0].url = "https://github.com/acme/repo21/blob/main/SKILL.md";
+    const mutableMeta = makeGhMeta("2026-05-01T00:00:00Z", "2026-12-15T18:00:00Z");
+    mutableSkill.provenance.sources[0].githubMeta = mutableMeta;
+    mutableSkill.package = {
+      rootDir: "",
+      source: {
+        owner: "acme",
+        repo: "repo21",
+        sha: "main",
+        platform: "github",
+        url: mutableSkill.provenance.sources[0].url,
+      },
+      fileCount: 1,
+      totalBytes: 200,
+      zipSize: 100,
+      zipPath: "skill_test_21.zip",
+      files: [],
+      packagedAt: new Date("2026-06-01T00:00:00Z"),
+    };
+    expect(packageIsStale(mutableSkill)).toBe(false);
+
+    mutableMeta.pushedAt = "2026-12-15T12:00:00Z";
+    expect(packageIsStale(mutableSkill)).toBe(true);
+
+    const nonGhUpdatedOnly = makeSkill(24);
+    nonGhUpdatedOnly.provenance.sources[0].platform = "clawhub";
+    nonGhUpdatedOnly.provenance.sources[0].url = "https://clawhub.ai/acme/skill24";
+    nonGhUpdatedOnly.provenance.sources[0].githubMeta = makeGhMeta(null, "2026-12-15T18:00:00Z");
+    nonGhUpdatedOnly.package = {
+      rootDir: "",
+      source: {
+        owner: "acme",
+        repo: null,
+        sha: null,
+        platform: "clawhub",
+        url: nonGhUpdatedOnly.provenance.sources[0].url,
+      },
+      fileCount: 1,
+      totalBytes: 200,
+      zipSize: 100,
+      zipPath: "skill_test_24.zip",
+      files: [],
+      packagedAt: new Date("2026-06-01T00:00:00Z"),
+    };
+    expect(packageIsStale(nonGhUpdatedOnly)).toBe(true);
+
+    const ghStatsSkill = makeSkill(25);
+    ghStatsSkill.provenance.sources[0].githubMeta = makeGhMeta(null, "2026-12-15T18:00:00Z");
+    recomputeAggregatedStats(ghStatsSkill);
+    expect(new Date(ghStatsSkill.stats.lastUpdated).toISOString()).toBe("2026-01-01T00:00:00.000Z");
   });
 
   it("aborts chunked oversized ZIP streams early and deduplicates shared GitHub monorepo ZIP downloads", async () => {

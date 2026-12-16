@@ -31,7 +31,12 @@ async function main() {
     limit: LIMIT,
     maxAttempts: config.maxPackageAttempts,
     purgeGone: SOFT_PURGE || PURGE_GONE,
-    onCheckpoint: (_n, dirty) => { upsertSkills(dirty); },
+    onCheckpoint: (n, dirty) => {
+      upsertSkills(dirty);
+      if (n % 100 === 0) {
+        console.log(`   [backfill] checkpoint ${n} processed`);
+      }
+    },
   });
 
   let working = skills;

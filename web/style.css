@@ -180,7 +180,8 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .rep-section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); margin: 0 0 10px; font-weight: 600; }
 .rep-stages { display: flex; flex-wrap: wrap; gap: 6px; }
 .rep-list { display: flex; flex-direction: column; gap: 6px; }
-.rep-skill { display: flex; align-items: center; gap: 8px; font-size: 13.5px; padding: 6px 10px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.rep-skill { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: 13.5px; padding: 6px 10px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); min-width: 0; max-width: 100%; }
+.rep-skill span { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .rep-skill span:last-child { color: var(--text); }
 .rep-foot { margin-top: 28px; font-size: 12px; }
 

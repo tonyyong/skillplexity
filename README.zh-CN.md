@@ -109,6 +109,7 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
 * **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
 * **主文档预览与目录结构检查**：在网页端直接预览每个 Skill 的主入口文档（`SKILL.md` 或自定义主文件）及完整目录结构，并直达上游原作者出处。
 * **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
+* **详情页一键报错与结构化访问日志**：每个 Skill 详情页内置中英双语**「反馈问题」**面板（覆盖失效链接、安装报错、元数据/使用门槛误差与作者下架申请）并自动预填 GitHub Issue；服务端同时提供零数据库、隐私脱敏的 Cloud Logging 结构化访问日志（全覆盖 Web、CLI、REST 与 MCP）。
 
 ---
 

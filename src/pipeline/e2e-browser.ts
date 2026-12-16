@@ -474,6 +474,7 @@ async function startLocalServer(dbPath: string): Promise<{ baseUrl: string; clos
     enableLogger: false,
     ingressRateLimit: { maxRequests: 10000, windowMs: 60_000 },
     catalogReadRateLimit: { maxRequests: 10000, windowMs: 60_000 },
+    telemetryRateLimit: { maxRequests: 10000, windowMs: 60_000 },
   });
 
   const server = http.createServer((req, res) => {
@@ -780,6 +781,7 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
 
     let detailsWithCliCmd = 0;
     let versionSwitchesChecked = 0;
+    let reportPanelChecked = false;
 
     for (const objectId of detailIds) {
       await cdp.navigate(`${targetUrl}/#/object/${encodeURIComponent(objectId)}`);
@@ -818,6 +820,26 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
         detailReady && Boolean(detailState.name) && hasInstallOrFallback && noDupTabs && tabSwitchOk && detailOverflow.ok,
         `name="${detailState.name.slice(0, 36)}" tabs=${detailState.tabLabels.length} noDupTabs=${noDupTabs} versions=${detailState.versionCount} overflow=${detailOverflow.scrollWidth}/${detailOverflow.innerWidth}`,
       );
+
+      if (!reportPanelChecked) {
+        reportPanelChecked = true;
+        await cdp.eval(`document.querySelector("#report-issue-btn")?.click()`);
+        const panelVisible = await cdp.waitFor(
+          'document.querySelector("#report-panel") !== null && !document.querySelector("#report-panel").hidden',
+        );
+        await cdp.eval(`document.querySelector('.report-cat[data-report-cat="install_error"]')?.click()`);
+        const catActive = await cdp.eval<boolean>(
+          `document.querySelector('.report-cat[data-report-cat="install_error"]')?.getAttribute("aria-checked") === "true"`,
+        );
+        const panelOverflow = await checkViewportAndOverflow(1280);
+        await cdp.eval(`document.querySelector("#report-cancel-btn")?.click()`);
+        const panelClosed = await cdp.waitFor('Boolean(document.querySelector("#report-panel")?.hidden)');
+        record(
+          "desktop_detail_report_issue_panel",
+          panelVisible && catActive && panelOverflow.ok && panelClosed,
+          `visible=${panelVisible} catActive=${catActive} overflow=${panelOverflow.scrollWidth}/${panelOverflow.innerWidth} closed=${panelClosed}`,
+        );
+      }
 
       if (detailState.versionCount >= 2 && versionSwitchesChecked < 3) {
         versionSwitchesChecked += 1;

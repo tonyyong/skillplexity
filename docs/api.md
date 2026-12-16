@@ -147,6 +147,15 @@ Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`content
 ### `GET /objects/resolve?skillId=...`
 Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.
 
+### `POST /api/events`
+Lightweight structured SPA telemetry beacon (returns `204 No Content`, `Cache-Control: no-store`). Accepts bounded JSON payloads (`<= 4 KB`, same-origin or allowed `Origin`, rate-limited) for strict enumerated client events:
+* `page_view` — `{ event, page: "library" | "object" | "connect" | "updates", objectId?, versionId?, uiLang? }`
+* `copy_install` — `{ event, target, objectId?, provider?, uiLang? }`
+* `outbound_click` — `{ event, kind: "upstream" | "cli_docs" | "report_issue", objectId?, provider? }`
+* `issue_report_open` — `{ event, objectId, versionId?, category, provider?, uiLang? }`
+
+All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-line structured JSON (`logType: "skillplexity_event"`). Search queries (`q`) are sanitized and truncated to 200 characters for search/demand diagnostics; raw IP addresses (including IP-literal referers), cookies, and authorization tokens are never logged.
+
 ---
 
 ## 3. Remote MCP Endpoint (`/mcp`)

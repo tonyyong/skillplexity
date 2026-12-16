@@ -88,6 +88,12 @@ gcloud run deploy skillplexity \
 * By default (`ENABLE_FILE_INSPECTION=false`), the service previews only each skill's primary entry document and directory structure from SQLite with zero object-storage reads.
 * To enable on-demand companion file inspection in the web UI and `/skills/:id/file`, configure `SKILL_PACKAGES_BUCKET=<YOUR_BUCKET>` (with `roles/storage.objectViewer`) and set `ENABLE_FILE_INSPECTION=true`.
 
+### Structured Access & Usage Telemetry (Cloud Logging)
+* Every search, browse, skill view, install resolution, MCP tool call, CLI request, and SPA beacon (`POST /api/events`) emits a single-line structured JSON record (`logType: "skillplexity_event"`, `severity: "INFO"`) to `stdout` — automatically indexed by Google Cloud Run into Cloud Logging `jsonPayload.*` with zero external database.
+* Filter all access telemetry in Cloud Logging with `jsonPayload.logType="skillplexity_event"` (and optionally by `jsonPayload.channel`, `jsonPayload.event`, `jsonPayload.zeroResults`, or `jsonPayload.objectId`).
+* Search queries (`q`) are sanitized (control characters stripped) and truncated to 200 characters for zero-result and demand diagnostics; raw IP addresses (including IP-literal referers), cookies, and authorization headers are never logged, and `/health` probes and static asset requests are excluded.
+* Set `TELEMETRY_LOG_PATH=/path/to/events.jsonl` on self-hosted non-Cloud-Run deployments to mirror events into a local JSONL file, or set `TELEMETRY_ENABLED=false` to disable structured telemetry.
+
 ---
 
 ## 5. Automated Daily Refresh on macOS (`launchd`)
@@ -124,4 +130,6 @@ A ready-to-edit template lives at `deploy/com.skillplexity.daily-refresh.plist.e
 | `ENABLE_FILE_INSPECTION` | No | `false` | Set to `true` to allow on-demand inspection of non-primary companion files via `/skills/:id/file` (primary skill document and directory inventory are always served from SQLite). |
 | `MCP_ALLOWED_ORIGINS` | No | *(unset)* | Comma-separated extra allowed `Origin` values for `/mcp` Streamable HTTP requests (defaults include `https://skillplexity.com` and `localhost`). |
 | `SKILLPLEXITY_API_BASE` | No | `https://skillplexity.com` | Optional API origin override used by the `skillplexity` CLI (`packages/cli`). |
+| `TELEMETRY_ENABLED` | No | `true` | Emit structured single-line JSON access/usage events (`logType: "skillplexity_event"`) to `stdout` (Cloud Logging native). Set to `false` to disable. |
+| `TELEMETRY_LOG_PATH` | No | *(unset)* | Optional local JSONL file path to mirror structured telemetry events on self-hosted deployments. |
 | `PORT` | No | `3000` (`8080` in Docker) | HTTP listen port. |

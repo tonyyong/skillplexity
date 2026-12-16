@@ -52,11 +52,27 @@ function storageSet(key, value) {
 
 async function getJSON(url) {
   try {
-    const r = await fetch(url);
+    const r = await fetch(url, { headers: { "X-Skillplexity-Channel": "web" } });
     if (!r.ok) return null;
     return await r.json();
   } catch {
     return null;
+  }
+}
+
+function trackEvent(event, fields = {}) {
+  try {
+    const payload = JSON.stringify({ event, ...fields });
+    void fetch(`${API}/api/events`, {
+      method: "POST",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Skillplexity-Channel": "web",
+      },
+      body: payload,
+    }).catch(() => undefined);
+  } catch {
   }
 }
 
@@ -479,6 +495,23 @@ const EN_DICT = {
   fileLoadFailed: "Failed to load “{file}”.",
   safetyLabel: "safety",
   aiEvalLabel: "AI eval",
+  report: {
+    btn: "Report issue",
+    title: "Report an issue with this skill",
+    subtitle: "Pick the issue type below. We log the report category and open a pre-filled GitHub issue form:",
+    categories: {
+      broken_link: "Broken or 404 upstream link",
+      install_error: "Install command does not work",
+      wrong_metadata: "Wrong category, market, or language",
+      access_pricing: "Access, API key, or pricing mismatch",
+      takedown: "Author takedown / opt-out request",
+      other: "Other catalog issue",
+    },
+    openIssue: "Open pre-filled GitHub Issue ↗",
+    cancel: "Cancel",
+    recordedHint: "Issue category recorded. Opening pre-filled GitHub form in a new tab.",
+    policyNote: "Prefer email for takedown requests? See DATA_POLICY.md.",
+  },
   updates: {
     title: "Daily refresh report",
     loadingHistory: "Loading refresh history…",
@@ -812,6 +845,7 @@ function fallbackCopy(text, onDone, onFail) {
 
 async function renderLibrary() {
   syncNav("library");
+  trackEvent("page_view", { page: "library", uiLang });
   const d = L();
   const initialCmd = QUICK_COMMANDS[quickMode] || QUICK_COMMANDS.skill;
   const samples = d.searchSamples || EN_DICT.searchSamples;
@@ -892,6 +926,8 @@ async function renderLibrary() {
     });
   });
   $("#quick-copy")?.addEventListener("click", (e) => {
+    const mode = quickMode === "mcp" ? "quick_mcp" : "quick_skill";
+    trackEvent("copy_install", { target: mode, uiLang });
     copyText(QUICK_COMMANDS[quickMode] || QUICK_COMMANDS.skill, e.currentTarget);
   });
 
@@ -1151,12 +1187,12 @@ function objectSourceCard(os) {
     .filter((row) => row && row[1] != null && row[1] !== "" && row[1] !== "—")
     .map(
       ([k, val, href]) =>
-        `<tr><td class="k">${esc(k)}</td><td class="v ${!href && typeof val === "string" && val.length > 20 ? "mono" : ""}">${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(String(val).slice(0, 80))}</a>` : esc(val)}</td></tr>`,
+        `<tr><td class="k">${esc(k)}</td><td class="v ${!href && typeof val === "string" && val.length > 20 ? "mono" : ""}">${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="upstream" data-outbound-provider="${esc(os.platform || "")}">${esc(String(val).slice(0, 80))}</a>` : esc(val)}</td></tr>`,
     )
     .join("");
   return `<div class="source-card">
     <div class="sh"><span class="badge-src ${srcClass(os.platform)}">${esc(os.platform)}</span>
-      ${safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer" style="font-size:13px">${esc(os.listingId || os.url)}</a>` : ""}</div>
+      ${safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer" style="font-size:13px" data-outbound-kind="upstream" data-outbound-provider="${esc(os.platform || "")}">${esc(os.listingId || os.url)}</a>` : ""}</div>
     <table class="meta">${metaRows}</table>
   </div>`;
 }
@@ -1180,7 +1216,7 @@ function sourceCard(src) {
     .map(([k, v, href]) => {
       const val = String(v).slice(0, 80);
       const safe = safeUrl(href);
-      return `<tr><td class="k">${esc(k)}</td><td class="v ${!safe && typeof v === "string" && v.length > 20 ? "mono" : ""}">${safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(val)}</a>` : esc(val)}</td></tr>`;
+      return `<tr><td class="k">${esc(k)}</td><td class="v ${!safe && typeof v === "string" && v.length > 20 ? "mono" : ""}">${safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="upstream" data-outbound-provider="${esc(src.platform || "")}">${esc(val)}</a>` : esc(val)}</td></tr>`;
     })
     .join("");
 
@@ -1204,10 +1240,74 @@ function sourceCard(src) {
 
   return `<div class="source-card">
     <div class="sh"><span class="badge-src ${srcClass(src.platform)}">${esc(src.platform)}</span>
-      ${safeUrl(src.url) ? `<a href="${esc(safeUrl(src.url))}" target="_blank" rel="noopener noreferrer" style="font-size:13px">${esc(src.repo || src.url)}</a>` : ""}</div>
+      ${safeUrl(src.url) ? `<a href="${esc(safeUrl(src.url))}" target="_blank" rel="noopener noreferrer" style="font-size:13px" data-outbound-kind="upstream" data-outbound-provider="${esc(src.platform || "")}">${esc(src.repo || src.url)}</a>` : ""}</div>
     <table class="meta">${metaHtml}</table>
     ${safety}${evalHtml}
   </div>`;
+}
+
+const REPORT_CATEGORY_KEYS = [
+  "broken_link",
+  "install_error",
+  "wrong_metadata",
+  "access_pricing",
+  "takedown",
+  "other",
+];
+
+const GITHUB_ISSUE_CATEGORY_LABELS = {
+  broken_link: "Broken or 404 upstream link",
+  install_error: "Install command does not work",
+  wrong_metadata: "Wrong category, market, or language",
+  access_pricing: "Access, API key, or pricing mismatch",
+  other: "Other catalog issue",
+};
+
+function sanitizePublicUpstreamUrl(raw) {
+  const s = safeUrl(raw);
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    return `${u.origin}${u.pathname}`.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 500);
+  } catch {
+    return "";
+  }
+}
+
+function buildIssueReportUrl(category, ctx) {
+  const cleanText = (v, maxLen) => String(v || "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, maxLen);
+  const safeUpstream = sanitizePublicUpstreamUrl(ctx.upstreamUrl);
+  const safeName = cleanText(ctx.name || ctx.objectId || "skill", 120);
+  const safeCmd = cleanText(ctx.installCommand, 500);
+  const skillPageUrl = ctx.objectId
+    ? `https://skillplexity.com/#/object/${encodeURIComponent(ctx.objectId)}${ctx.versionId ? `/${encodeURIComponent(ctx.versionId)}` : ""}`
+    : location.href;
+  const skillRef = ctx.objectId ? `${skillPageUrl} (${ctx.objectId})` : skillPageUrl;
+  const params = new URLSearchParams();
+  if (category === "takedown") {
+    params.set("template", "content-removal.yml");
+    params.set("title", `[Takedown] ${safeName}`);
+    params.set("skill_url", skillRef);
+    if (safeUpstream) params.set("upstream_url", safeUpstream);
+    return `https://github.com/tonyyong/skillplexity/issues/new?${params.toString()}`;
+  }
+  const catLabel = GITHUB_ISSUE_CATEGORY_LABELS[category] || GITHUB_ISSUE_CATEGORY_LABELS.other;
+  params.set("template", "skill-issue.yml");
+  params.set("title", `[Skill Issue] ${safeName} — ${catLabel}`);
+  params.set("category", catLabel);
+  params.set("skill_url", skillRef);
+  if (safeUpstream) params.set("upstream_url", safeUpstream);
+  if (safeCmd) params.set("install_command", safeCmd);
+  const metaLines = [
+    ctx.versionId ? `- Version: ${cleanText(ctx.versionId, 160)}` : "",
+    ctx.language ? `- Language: ${cleanText(ctx.language, 32)}` : "",
+    ctx.pricing ? `- Access tier: ${cleanText(ctx.pricing, 32)}` : "",
+  ].filter(Boolean);
+  if (metaLines.length) {
+    params.set("details", `Catalog snapshot:\n${metaLines.join("\n")}\n\nWhat happened:\n`);
+  }
+  return `https://github.com/tonyyong/skillplexity/issues/new?${params.toString()}`;
 }
 
 function renderEnrichedDetail(s, v, o, allowFiles = false) {
@@ -1320,10 +1420,38 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
         <div class="section"><h2>${esc(d.packageFiles)}</h2><div id="tree" class="tree"></div></div>`;
 
   const objId = v?.objectId || o?.objectId;
+  trackEvent("page_view", {
+    page: "object",
+    ...(objId ? { objectId: objId } : {}),
+    ...(activeVersionId ? { versionId: activeVersionId } : {}),
+    uiLang,
+  });
   const installSources = o ? [] : srcs;
   const installObjSources = o ? versionObjSources : [];
   const installOptions = buildSourceInstallOptions(installSources, installObjSources, v?.frontmatterName || null);
   const firstFallbackUrl = safeUrl((o ? versionObjSources[0]?.url : first.url) || extraObjSources[0]?.url);
+  const rep = d.report || EN_DICT.report;
+  const repCats = rep.categories || EN_DICT.report.categories;
+  const reportBtnHtml = objId
+    ? `<button type="button" id="report-issue-btn" class="report-btn" aria-expanded="false" aria-controls="report-panel">⚑ ${esc(rep.btn)}</button>`
+    : "";
+  const reportPanelHtml = objId
+    ? `<div id="report-panel" class="report-panel" hidden>
+      <div class="report-panel-head">
+        <span class="report-panel-title">${esc(rep.title)}</span>
+      </div>
+      <p class="report-panel-sub">${esc(rep.subtitle)}</p>
+      <div class="report-cats" role="radiogroup" aria-label="${esc(rep.title)}">
+        ${REPORT_CATEGORY_KEYS.map((cat, idx) => `<button type="button" role="radio" aria-checked="${idx === 0 ? "true" : "false"}" class="report-cat${idx === 0 ? " active" : ""}" data-report-cat="${esc(cat)}">${esc(repCats[cat] || EN_DICT.report.categories[cat])}</button>`).join("")}
+      </div>
+      <div class="report-actions">
+        <button type="button" id="report-submit-btn" class="report-submit">${esc(rep.openIssue)}</button>
+        <button type="button" id="report-cancel-btn" class="report-cancel">${esc(rep.cancel)}</button>
+        <span id="report-status" class="report-status" aria-live="polite"></span>
+      </div>
+      <div class="report-note"><a href="https://github.com/tonyyong/skillplexity/blob/main/DATA_POLICY.md" target="_blank" rel="noopener noreferrer">${esc(rep.policyNote)}</a></div>
+    </div>`
+    : "";
   const installPanelHtml = objId
     ? `<div class="install-panel" id="install-panel">
       <div class="install-panel-head">
@@ -1344,7 +1472,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
             : firstFallbackUrl
               ? `<div class="install-link-row">
                   <span class="install-hint">${esc(d.installNoCli || EN_DICT.installNoCli)}</span>
-                  <a class="install-link-btn" href="${esc(firstFallbackUrl)}" target="_blank" rel="noopener noreferrer">${esc(d.openUpstream)}</a>
+                  <a class="install-link-btn" href="${esc(firstFallbackUrl)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="upstream" data-outbound-provider="${esc(primaryPlatform || "")}">${esc(d.openUpstream)}</a>
                 </div>`
               : `<div class="install-hint">${esc(d.installNoCli || EN_DICT.installNoCli)}</div>`
         }
@@ -1353,7 +1481,11 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
     : "";
 
   app.innerHTML = `<div class="detail">
-    <a class="back" href="#/">${esc(d.backToLibrary)}</a>
+    <div class="detail-top-bar">
+      <a class="back" href="#/">${esc(d.backToLibrary)}</a>
+      ${reportBtnHtml}
+    </div>
+    ${reportPanelHtml}
     <div class="detail-head">
       <h1 class="detail-name">${esc(s?.name || v?.name || o?.name || "")}</h1>
       <div class="detail-sub">
@@ -1383,9 +1515,80 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   if (verSel && objId) {
     verSel.addEventListener("change", (e) => go(`#/object/${encodeURIComponent(objId)}/${encodeURIComponent(e.target.value)}`));
   }
+  let selectedInstallOpt = installOptions[0] || null;
+  if (objId) {
+    let selectedReportCat = REPORT_CATEGORY_KEYS[0];
+    const reportBtn = $("#report-issue-btn");
+    const reportPanel = $("#report-panel");
+    const toggleReport = (open) => {
+      if (!reportBtn || !reportPanel) return;
+      reportPanel.hidden = !open;
+      reportBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+    reportBtn?.addEventListener("click", () => toggleReport(Boolean(reportPanel?.hidden)));
+    $("#report-cancel-btn")?.addEventListener("click", () => toggleReport(false));
+    document.querySelectorAll(".report-cat[data-report-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.dataset.reportCat;
+        if (!cat) return;
+        selectedReportCat = cat;
+        document.querySelectorAll(".report-cat[data-report-cat]").forEach((b) => {
+          const isActive = b.dataset.reportCat === cat;
+          b.classList.toggle("active", isActive);
+          b.setAttribute("aria-checked", isActive ? "true" : "false");
+        });
+      });
+    });
+    $("#report-submit-btn")?.addEventListener("click", () => {
+      const provider = (selectedInstallOpt?.platform || primaryPlatform || "").toLowerCase() || undefined;
+      trackEvent("issue_report_open", {
+        objectId: objId,
+        ...(activeVersionId ? { versionId: activeVersionId } : {}),
+        category: selectedReportCat,
+        ...(provider ? { provider } : {}),
+        uiLang,
+      });
+      const issueUrl = buildIssueReportUrl(selectedReportCat, {
+        objectId: objId,
+        versionId: activeVersionId,
+        name: s?.name || v?.name || o?.name || "",
+        upstreamUrl: selectedInstallOpt?.sourceUrl || firstFallbackUrl || "",
+        installCommand: selectedInstallOpt?.command || "",
+        language: langRaw || "",
+        pricing: pricing || "",
+      });
+      const statusEl = $("#report-status");
+      if (statusEl) statusEl.textContent = rep.recordedHint || EN_DICT.report.recordedHint;
+      window.open(issueUrl, "_blank", "noopener,noreferrer");
+    });
+  }
+  const bindOutboundClicks = (root) => {
+    root?.querySelectorAll("a[data-outbound-kind]").forEach((a) => {
+      a.addEventListener("click", () => {
+        const kind = a.dataset.outboundKind;
+        const provider = (a.dataset.outboundProvider || "").toLowerCase() || undefined;
+        if (kind) {
+          trackEvent("outbound_click", {
+            kind,
+            ...(objId ? { objectId: objId } : {}),
+            ...(provider ? { provider } : {}),
+          });
+        }
+      });
+    });
+  };
+  bindOutboundClicks($(".detail"));
   if (installOptions.length > 0) {
     const bindCopy = (opt) => {
-      $("#install-copy-btn")?.addEventListener("click", (e) => copyText(opt.command, e.currentTarget));
+      $("#install-copy-btn")?.addEventListener("click", (e) => {
+        trackEvent("copy_install", {
+          target: "skill_cli",
+          ...(objId ? { objectId: objId } : {}),
+          ...(opt.platform ? { provider: String(opt.platform).toLowerCase() } : {}),
+          uiLang,
+        });
+        copyText(opt.command, e.currentTarget);
+      });
     };
     bindCopy(installOptions[0]);
     if (installOptions.length > 1) {
@@ -1395,6 +1598,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
           const idx = Number(btn.dataset.installIdx);
           const opt = installOptions[idx];
           if (!opt) return;
+          selectedInstallOpt = opt;
           document.querySelectorAll(".agent-tab[data-install-idx]").forEach((b) => {
             const isActive = Number(b.dataset.installIdx) === idx;
             b.classList.toggle("active", isActive);
@@ -1404,6 +1608,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
           if (bodyEl) {
             bodyEl.innerHTML = renderInstallOptionBody(opt, d);
             bindCopy(opt);
+            bindOutboundClicks(bodyEl);
           }
         });
       });
@@ -1648,8 +1853,8 @@ function renderInstallOptionBody(opt, d) {
     <div class="install-meta">
       ${pillHtml}
       ${opt.publisher ? `<span>${esc(d.publisherLabel)}: @${esc(opt.publisher)}</span>` : ""}
-      ${safeSrc ? `<a href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer">${esc(d.viewUpstream)}</a>` : ""}
-      ${safeDocs ? `<a href="${esc(safeDocs)}" target="_blank" rel="noopener noreferrer">${esc(d.installCliDocs || "CLI guide ↗")}</a>` : ""}
+      ${safeSrc ? `<a href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="upstream" data-outbound-provider="${esc(opt.platform || "")}">${esc(d.viewUpstream)}</a>` : ""}
+      ${safeDocs ? `<a href="${esc(safeDocs)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="cli_docs" data-outbound-provider="${esc(opt.platform || "")}">${esc(d.installCliDocs || "CLI guide ↗")}</a>` : ""}
     </div>
     ${noteText ? `<div class="connect-note">${esc(noteText)}</div>` : ""}`;
 }
@@ -1659,7 +1864,9 @@ async function renderSkillMd(id, filePath) {
   const expectedHash = location.hash;
   const d = L();
   try {
-    const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`);
+    const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`, {
+      headers: { "X-Skillplexity-Channel": "web" },
+    });
     if (mine !== mdRequest || location.hash !== expectedHash) return;
     const el = $("#md");
     if (!el) return;
@@ -1728,7 +1935,9 @@ async function viewFile(id, filePath, rowEl, entryPath = "SKILL.md") {
   if (!mdEl) return;
   mdEl.innerHTML = "Loading…";
   try {
-    const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`);
+    const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`, {
+      headers: { "X-Skillplexity-Channel": "web" },
+    });
     if (mine !== mdRequest || location.hash !== expectedHash) return;
     const target = $("#md");
     if (!target) return;
@@ -1753,6 +1962,7 @@ async function viewFile(id, filePath, rowEl, entryPath = "SKILL.md") {
 const updState = { id: null };
 
 async function renderUpdates() {
+  trackEvent("page_view", { page: "updates", uiLang });
   const mine = ++updRequest;
   const expectedHash = location.hash;
   const u = L().updates || EN_DICT.updates;
@@ -1868,6 +2078,7 @@ function safeDecode(s) {
 
 function renderConnect() {
   syncNav("connect");
+  trackEvent("page_view", { page: "connect", uiLang });
   const d = L();
   const c = d.connect || EN_DICT.connect;
   let activeMcpTab = CONNECT_MCP_TABS[0][0];
@@ -1981,13 +2192,17 @@ function renderConnect() {
 
   document.querySelectorAll('.tab-row[role="tablist"]').forEach((tl) => bindTablistKeyboard(tl));
   $("#connect-skill-copy")?.addEventListener("click", (e) => {
+    trackEvent("copy_install", { target: "connect_skill", uiLang });
     copyText(DISCOVERY_SKILL_CMD, e.currentTarget);
   });
 
   document.querySelectorAll("[data-prompt-idx]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       const entry = prompts[Number(btn.dataset.promptIdx)];
-      if (entry) copyText(entry[1], e.currentTarget);
+      if (entry) {
+        trackEvent("copy_install", { target: "starter_prompt", uiLang });
+        copyText(entry[1], e.currentTarget);
+      }
     });
   });
 
@@ -2010,11 +2225,18 @@ function renderConnect() {
   });
   $("#connect-mcp-copy")?.addEventListener("click", (e) => {
     const entry = CONNECT_MCP_TABS.find((t) => t[0] === activeMcpTab) || CONNECT_MCP_TABS[0];
+    trackEvent("copy_install", { target: "connect_mcp", provider: activeMcpTab, uiLang });
     copyText(entry[2], e.currentTarget);
   });
 
-  $("#connect-rest-search-copy")?.addEventListener("click", (e) => copyText(restSearchCmd, e.currentTarget));
-  $("#connect-rest-install-copy")?.addEventListener("click", (e) => copyText(restInstallCmd, e.currentTarget));
+  $("#connect-rest-search-copy")?.addEventListener("click", (e) => {
+    trackEvent("copy_install", { target: "connect_rest", uiLang });
+    copyText(restSearchCmd, e.currentTarget);
+  });
+  $("#connect-rest-install-copy")?.addEventListener("click", (e) => {
+    trackEvent("copy_install", { target: "connect_rest", uiLang });
+    copyText(restInstallCmd, e.currentTarget);
+  });
 }
 
 function route() {

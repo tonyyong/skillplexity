@@ -2037,7 +2037,7 @@ async function loadUpdateReport(id) {
   const skillRow = (s) =>
     `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span>${s.assetClass ? `<span class="badge-ac">${esc(s.assetClass)}</span>` : ""}<span>${esc(s.name)}</span>${s.updated ? `<span class="pill" style="font-size:10px">${esc(u.reingestedLabel || "↻ re-ingested")}</span>` : ""}</div>`;
   const removedRow = (s) =>
-    `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span><span>${esc(s.name)}</span><span class="pill ${isChurn(s) ? "" : "warn"}" style="font-size:10px;max-width:460px;white-space:normal;text-align:left">${esc(reasonOf(s))}</span></div>`;
+    `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span><span>${esc(s.name)}</span><span class="pill ${isChurn(s) ? "" : "warn"}" style="font-size:10px;max-width:min(460px,100%);white-space:normal;text-align:left">${esc(reasonOf(s))}</span></div>`;
   const churned = deleted.filter(isChurn);
   const removed = deleted.filter((s) => !isChurn(s));
 

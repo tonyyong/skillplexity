@@ -75,6 +75,8 @@ export interface GeminiV3ClientOptions {
   timeoutMs?: number;
 }
 
+export const DEFAULT_DECISION_MODEL = "gemini-decision-2";
+
 const DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions";
 const INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions";
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
@@ -183,7 +185,7 @@ export async function mapWithConcurrency<T, R>(
 
 export class GeminiV3Client {
   private readonly apiKey: string;
-  private readonly decisionModel: string;
+  readonly decisionModel: string;
   private readonly embeddingModel: string;
   private readonly summaryModel: string;
   private readonly maxRetries: number;
@@ -204,7 +206,7 @@ export class GeminiV3Client {
       throw new Error("GeminiV3Client requires GEMINI_API_KEY in environment or options");
     }
     this.apiKey = key;
-    this.decisionModel = opts.decisionModel ?? "gemini-decision-1";
+    this.decisionModel = opts.decisionModel?.trim() || DEFAULT_DECISION_MODEL;
     this.embeddingModel = opts.embeddingModel ?? "gemini-embedding-2";
     this.summaryModel = opts.summaryModel ?? "gemini-3.5-flash-lite";
     this.maxRetries = opts.maxRetries ?? 4;

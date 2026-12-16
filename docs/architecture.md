@@ -21,7 +21,7 @@ flowchart LR
     CRAWL["6 Crawlers + Metadata Refresh + Package Backfill + Access Scanner (9 Stages)"]
     STAGING[("crawl-staging.db (Local Staging)")]
     RESOLVE["2-Step Cross-Platform Identity & Version Resolver"]
-    DECIDE["Gemini Decisions API (gemini-decision-1, v3.5)"]
+    DECIDE["Gemini Decisions API (gemini-decision-2, v3.5)"]
     EMBED["Gemini Embedding 2 (768d Int8)"]
     SUM["Gemini 3.5 Flash Lite (Summary & Tags)"]
   end
@@ -77,7 +77,7 @@ flowchart LR
 * **Single Canonical Apex Origin**: Serves the web UI, Skill Lab REST API (`/api/objects/*`), compatibility endpoints (`/objects/*`, `/browse`, `/skills/*`), and remote MCP (`/mcp`) from `https://skillplexity.com` (with `www.skillplexity.com` returning a `308` permanent redirect preserving query strings).
 * **Single-SQLite Source of Truth**: One normalized SQLite database (`skills-v3.db`) stores objects, multi-dimensional facets, version metadata, version-scoped sources, FTS5 full-text index, Int8-quantized 768d embeddings, opt-out fingerprints, and daily update reports.
 * **Primary-Doc Preview & Storage Isolation**: Public deployments serve only the primary skill document (`object_versions.skill_md` / `entry_path`) and read-only package directory inventory (`file_tree_json`) directly from SQLite — never streaming or unzipping third-party companion files from storage unless `ENABLE_FILE_INSPECTION=true` is explicitly configured. Non-primary `/skills/:id/file` paths fail closed (`403`) before any object-storage read or ZIP extraction.
-* **Three Gemini APIs, Zero Legacy AI SDKs**: Uses `gemini-decision-1` (`v1beta/decisions`, zero output tokens) for structured classification, version lineage gating, and search precision verification; `gemini-embedding-2` (`v1beta`) for 768d bilingual semantic recall; and `gemini-3.5-flash-lite` (`v1/interactions`) only for newly admitted skills lacking an `aiSummary`.
+* **Three Gemini APIs, Zero Legacy AI SDKs**: Uses `gemini-decision-2` (`v1beta/decisions`, zero output tokens) for structured classification, version lineage gating, and search precision verification; `gemini-embedding-2` (`v1beta`) for 768d bilingual semantic recall; and `gemini-3.5-flash-lite` (`v1/interactions`) only for newly admitted skills lacking an `aiSummary`.
 * **Zero-DB Structured Access Telemetry & Issue Reporting**: `src/server/telemetry.ts` emits single-line Cloud Logging JSON events (`logType: "skillplexity_event"`) across Web SPA (`POST /api/events` + `X-Skillplexity-Channel: web`), CLI (`skillplexity-cli`), REST API, and Remote MCP (`/mcp`) without writing to the read-only SQLite image or storing raw IP/PII. Skill detail pages include a structured bilingual "Report issue" panel that records the report category and opens a pre-filled GitHub Issue form.
 
 ---
@@ -108,7 +108,7 @@ sequenceDiagram
     end
     loop Until enough verified hits for requested page or pool exhausted
       S->>G: Stage 2 Verify next 36-candidate window (single prefill call, 0 output tokens)
-      G-->>S: Calibrated relevance probabilities (threshold >= 0.68, strict asset-class exclusion)
+      G-->>S: Calibrated relevance probabilities (threshold >= 0.72, strict asset-class exclusion)
       S->>LRU: Append survivors to verified list
     end
     alt Window 1 has 0 survivors
@@ -130,13 +130,13 @@ sequenceDiagram
 
 ## 3. Single-Pass Classification & 4-Tier Access Model (v3.5)
 
-Every candidate skill is audited in **one** prefill call to `gemini-decision-1` (zero output tokens) over `<skill_package>` evidence (`name`, `summary`, `tags`, package file list, deterministic missing-file audit, detected env-var names, and `SKILL.md` up to 12,000 chars).
+Every candidate skill is audited in **one** prefill call to `gemini-decision-2` (zero output tokens) over `<skill_package>` evidence (`name`, `summary`, `tags`, package file list, deterministic missing-file audit, detected env-var names, and `SKILL.md` up to 12,000 chars).
 
 ```mermaid
 flowchart TD
   IN["Skill Evidence Input (SKILL.md + File Tree + Missing-File Check + Env Vars)"]
-  DEC["Single-Pass gemini-decision-1 Call (v3.5)"]
-  GATE{"Admission Gate: is_investment >= 0.50 AND is_substantive >= 0.45"}
+  DEC["Single-Pass gemini-decision-2 Call (v3.5)"]
+  GATE{"Admission Gate: is_investment >= 0.50 AND is_substantive >= 0.40"}
   PURGE["Purge & Record in excluded_fingerprints"]
   DIM["Extract Core Dimensions"]
   PRICE["combineAccessPricing: Masked Bayesian Joint Argmax"]
@@ -165,7 +165,7 @@ Instead of independent access-gate fields that can contradict each other, Skillp
 | **Skill Category** (`content_type`) | Single | `tool`, `knowledge` (UI: Methodology), `hybrid` | Always present |
 | **Market** (`market`) | Multi-label | `CN_A`, `HK`, `US`, `CA`, `GLOBAL` | Regional hits (`>= 0.65`) drop `GLOBAL`; if none `>= 0.65`, falls back to strongest regional `>= 0.40` when stronger than `GLOBAL`, else `GLOBAL` |
 | **Asset Class** (`asset_class`) | Multi-label | `stock`, `fund_etf`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx` | Multi-label (`>= 0.65`); Crypto lives strictly here, not in Market |
-| **Investment Philosophy** (`family`) | Multi-label | `value`, `growth`, `indexing`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` | Always populated; defaults to `Neutral` when no specific philosophy `>= 0.65` |
+| **Investment Philosophy** (`family`) | Multi-label | `value`, `growth`, `indexing`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` | Always populated; defaults to `Neutral` when no specific philosophy `>= 0.55` |
 | **Access Model** (`access_pricing`) | Single | `free`, `free_with_key`, `freemium`, `paid` | Derived by masked joint argmax; indicates credential/subscription constraints and syncs `auth_tier` (`no`/`optional`/`yes`) |
 | **Language** (`language`) | Single | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other` | Any non-English human prose selects that language; `reconcileSkillLanguage()` reconciles CJK names/summaries so mixed-language skills are never misclassified as `en` |
 
@@ -180,7 +180,7 @@ flowchart TD
   S1B{"1b. Same cleanPackageSha256 (author files only) or skillMdSha256?"}
   S1C{"1c. Exact normalized upstream/homepage URL match?"}
   S2A["2a. Cross-Platform Recall: shared non-boilerplate file SHA, frontmatter.name, or embedding cosine >= 0.92 + file-tree overlap"]
-  S2B{"2b. gemini-decision-1 Lineage Gate: same_skill_lineage >= 0.92?"}
+  S2B{"2b. gemini-decision-2 Lineage Gate: same_skill_lineage >= 0.90?"}
   MERGE["Attach as Version of Existing Object + Re-elect Primary Version (semver > lineage hint > file count > downloads > published_at)"]
   NEW["Create New Canonical Skill Object"]
 
@@ -197,7 +197,7 @@ flowchart TD
 
 * **`cleanPackageSha256`**: Strips platform-injected wrappers (`_meta.json`, `_skillhub_meta.json`, `skill-card.md`, `.DS_Store`, `__MACOSX/`) before hashing, so identical skill packages hosted on GitHub, ClawHub, and SkillHub always collapse to one version hash.
 * **Version-Scoped Source Provenance & Integrity Gates**: `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)`, normalizes unsafe GitHub path characters, preserves existing `is_primary` flags on non-winning version upserts, and runs `repairV3Sources()` + `auditV3Db()` at the end of every refresh so `objects.source_count` stays synchronized with distinct `(platform, url)` listings, duplicate same-repo GitHub entries per version are collapsed to the best installable/pinned path, and primary versions always remain linked to active sources.
-* **No Suspect Merges**: Cross-platform version linking requires deterministic proof (Step 1) or high-confidence Decision API lineage confirmation (`>= 0.92`, Step 2), eliminating false merges across unrelated skills.
+* **No Suspect Merges**: Cross-platform version linking requires deterministic proof (Step 1) or high-confidence Decision API lineage confirmation (`>= 0.90`, Step 2), eliminating false merges across unrelated skills.
 
 ---
 

@@ -331,7 +331,7 @@ export interface LineageDecision {
   latencyMs: number;
 }
 
-const LINEAGE_THRESHOLD = 0.92;
+export const LINEAGE_THRESHOLD = 0.90;
 
 const LINEAGE_QUESTIONS: Record<string, DecisionQuestion> = {
   same_skill_lineage: {
@@ -362,6 +362,7 @@ export async function judgeCrossPlatformLineage(
   a: VersionRecordView,
   b: VersionRecordView,
   sharedFiles: readonly string[] = [],
+  threshold = LINEAGE_THRESHOLD,
 ): Promise<LineageDecision> {
   const summarize = (label: string, r: VersionRecordView): string => {
     const fileList = r.files
@@ -406,7 +407,7 @@ export async function judgeCrossPlatformLineage(
   const newerConf = newerAns.type === "choice" ? newerAns.confidence : 0;
 
   return {
-    sameSkillLineage: sameProb >= LINEAGE_THRESHOLD,
+    sameSkillLineage: sameProb >= threshold,
     sameSkillProb: sameProb,
     whichIsNewer: newerChoice,
     newerConfidence: newerConf,

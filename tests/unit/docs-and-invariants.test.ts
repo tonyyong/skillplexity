@@ -2,6 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_V3_THRESHOLDS } from "../../src/core/decision-questions.js";
+import { DEFAULT_DECISION_MODEL } from "../../src/core/gemini-client.js";
+import { DEFAULT_SEARCH_CONFIG } from "../../src/core/search-engine.js";
+import { LINEAGE_THRESHOLD } from "../../src/core/version-resolver.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -126,5 +130,37 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(readmeEn).not.toContain("Pick your agent (`codex`");
     expect(readmeZh).not.toContain("Pick your agent");
     expect(readmeEn).toContain("packages/cli/");
+
+    const pipelineMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/pipeline.md"), "utf8");
+    const dailyRefresh = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/daily-refresh.ts"), "utf8");
+    const srcFiles = walkTsFiles(path.join(PROJECT_ROOT, "src"));
+    for (const file of srcFiles) {
+      const rel = path.relative(PROJECT_ROOT, file);
+      const txt = fs.readFileSync(file, "utf8");
+      expect(txt, `${rel} must not reference legacy gemini-decision-1`).not.toContain("gemini-decision-1");
+    }
+    expect(dailyRefresh).toContain("model: client.decisionModel");
+
+    for (const [docName, docText] of [
+      ["docs/architecture.md", archMd],
+      ["docs/pipeline.md", pipelineMd],
+      ["docs/deployment.md", deploymentMd],
+      ["AGENTS.md", agentsMd],
+    ] as const) {
+      expect(docText, `${docName} must reference ${DEFAULT_DECISION_MODEL}`).toContain(DEFAULT_DECISION_MODEL);
+      expect(docText, `${docName} must not reference legacy gemini-decision-1`).not.toContain("gemini-decision-1");
+    }
+
+    const fmt2 = (n: number): string => n.toFixed(2);
+    expect(archMd).toContain(`threshold >= ${fmt2(DEFAULT_SEARCH_CONFIG.relevanceThreshold)}`);
+    expect(archMd).toContain(
+      `is_investment >= ${fmt2(DEFAULT_V3_THRESHOLDS.isInvestment)} AND is_substantive >= ${fmt2(DEFAULT_V3_THRESHOLDS.isSubstantive)}`,
+    );
+    expect(archMd).toContain(`no specific philosophy \`>= ${fmt2(DEFAULT_V3_THRESHOLDS.family)}\``);
+    expect(archMd).toContain(`same_skill_lineage >= ${fmt2(LINEAGE_THRESHOLD)}`);
+    expect(pipelineMd).toContain(`same_skill_lineage >= ${fmt2(LINEAGE_THRESHOLD)}`);
+    expect(pipelineMd).toContain(
+      `\`is_investment >= ${fmt2(DEFAULT_V3_THRESHOLDS.isInvestment)}\`, \`is_substantive >= ${fmt2(DEFAULT_V3_THRESHOLDS.isSubstantive)}\``,
+    );
   });
 });

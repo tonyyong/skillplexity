@@ -41,14 +41,14 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 ### Step 3 — 2-Step Identity & Version Resolution (`src/core/version-resolver.ts`)
 
 * **Deterministic Pass (0 API calls)**: Matches against existing `skills-v3.db` objects by `sourceKey`, `cleanPackageSha256`, `skillMdSha256`, or normalized `upstreamUrl`.
-* **Cross-Platform Lineage Pass**: Recalls candidate siblings via shared non-boilerplate file SHA-256, non-generic `frontmatter.name`, or embedding cosine `>= 0.92` with file-tree overlap, then calls `gemini-decision-2` (`same_skill_lineage >= 0.90`).
+* **Cross-Platform Lineage Pass**: Recalls candidate siblings via shared non-boilerplate file SHA-256, non-generic `frontmatter.name`, or embedding cosine `>= 0.92` with file-tree overlap, then calls `gemini-decision-2` (`same_skill_lineage >= 0.92`).
 * When a new version attaches to an existing object, `comparePrimaryVersion()` re-elects the primary version (`semver > lineage hint > author file count > downloads > published_at`) and keeps all historical versions' `skill_md` intact.
 
 ### Step 4 — Classification, Embedding & Summary Generation
 
 For every new or modified skill version:
 
-1. **Classification (`gemini-decision-2`, prompt `v3.5`)**: Single prefill call scoring admission (`is_investment >= 0.50`, `is_substantive >= 0.40`), `quality_score`, `content_type`, `requires_credentials`, `pricing_model`, `primary_language`, 5 geographic markets, 8 asset classes, and 8 investment philosophies. Because daily refresh is incremental, unchanged existing records and prior `excluded_fingerprints` keep their existing classification until a version changes or is explicitly re-classified.
+1. **Classification (`gemini-decision-2`, prompt `v3.5`)**: Single prefill call scoring admission (`is_investment >= 0.50`, `is_substantive >= 0.40`), `quality_score`, `content_type`, `requires_credentials`, `pricing_model`, `primary_language`, 5 geographic markets, 8 asset classes, and 8 investment philosophies. Because daily refresh is incremental, unchanged existing records retain their previous classification until modified or explicitly re-classified, and previously excluded fingerprints and source URLs remain skipped.
 2. **Hard Purge of Rejected Candidates**: Skills failing admission (non-investment, empty husks missing referenced scripts/CSVs, hardcoded local Windows paths, or paywall-only shells) are never admitted to `objects`; their fingerprints are logged in `excluded_fingerprints` and temporary staging artifacts are deleted.
 3. **Summary & Tags (`gemini-3.5-flash-lite`)**: Called via the Gemini Interactions API (`POST /v1/interactions`, `store: false`, JSON schema output) **only** for newly admitted skills that lack a concise summary.
 4. **Embedding (`gemini-embedding-2`)**: Generates an L2-normalized 768-dimensional vector over structured metadata + `SKILL.md` head and quantizes it to a 768-byte `Int8` blob.

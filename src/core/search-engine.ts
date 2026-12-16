@@ -87,7 +87,7 @@ export const DEFAULT_SEARCH_CONFIG: HybridSearchConfig = {
   maxPoolSize: 500,
   windowSize: 36,
   coarseCosineFloor: 0.42,
-  relevanceThreshold: 0.72,
+  relevanceThreshold: 0.68,
   rrfK: 60,
   cacheTtlMs: 5 * 60_000,
   maxCacheEntries: 128,

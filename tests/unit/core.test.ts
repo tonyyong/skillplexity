@@ -189,8 +189,8 @@ describe("v3.5 classification, masked pricing, and husk detection", () => {
       assetClass: 0.65,
       family: 0.55,
     });
-    expect(LINEAGE_THRESHOLD).toBe(0.90);
-    expect(DEFAULT_SEARCH_CONFIG.relevanceThreshold).toBe(0.72);
+    expect(LINEAGE_THRESHOLD).toBe(0.92);
+    expect(DEFAULT_SEARCH_CONFIG.relevanceThreshold).toBe(0.68);
 
     const baseAnswers: Record<string, DecisionAnswer> = {
       is_investment: { type: "noul", noul: 0.50, confidence: 0.8 },
@@ -352,6 +352,7 @@ describe("cross-platform version resolution", () => {
 
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 400: prohibited_content"))).toBe(true);
     expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 400: {"error":{"code":"safety","message":"blocked"}}'))).toBe(true);
+    expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 408: {"error":{"code":"safety"}}'))).toBe(false);
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 429: rate limit prohibited_content"))).toBe(false);
   });
 

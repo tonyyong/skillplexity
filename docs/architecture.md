@@ -108,7 +108,7 @@ sequenceDiagram
     end
     loop Until enough verified hits for requested page or pool exhausted
       S->>G: Stage 2 Verify next 36-candidate window (single prefill call, 0 output tokens)
-      G-->>S: Calibrated relevance probabilities (threshold >= 0.72, strict asset-class exclusion)
+      G-->>S: Calibrated relevance probabilities (threshold >= 0.68, strict asset-class exclusion)
       S->>LRU: Append survivors to verified list
     end
     alt Window 1 has 0 survivors
@@ -180,7 +180,7 @@ flowchart TD
   S1B{"1b. Same cleanPackageSha256 (author files only) or skillMdSha256?"}
   S1C{"1c. Exact normalized upstream/homepage URL match?"}
   S2A["2a. Cross-Platform Recall: shared non-boilerplate file SHA, frontmatter.name, or embedding cosine >= 0.92 + file-tree overlap"]
-  S2B{"2b. gemini-decision-2 Lineage Gate: same_skill_lineage >= 0.90?"}
+  S2B{"2b. gemini-decision-2 Lineage Gate: same_skill_lineage >= 0.92?"}
   MERGE["Attach as Version of Existing Object + Re-elect Primary Version (semver > lineage hint > file count > downloads > published_at)"]
   NEW["Create New Canonical Skill Object"]
 
@@ -197,7 +197,7 @@ flowchart TD
 
 * **`cleanPackageSha256`**: Strips platform-injected wrappers (`_meta.json`, `_skillhub_meta.json`, `skill-card.md`, `.DS_Store`, `__MACOSX/`) before hashing, so identical skill packages hosted on GitHub, ClawHub, and SkillHub always collapse to one version hash.
 * **Version-Scoped Source Provenance & Integrity Gates**: `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)`, normalizes unsafe GitHub path characters, preserves existing `is_primary` flags on non-winning version upserts, and runs `repairV3Sources()` + `auditV3Db()` at the end of every refresh so `objects.source_count` stays synchronized with distinct `(platform, url)` listings, duplicate same-repo GitHub entries per version are collapsed to the best installable/pinned path, and primary versions always remain linked to active sources.
-* **No Suspect Merges**: Cross-platform version linking requires deterministic proof (Step 1) or high-confidence Decision API lineage confirmation (`>= 0.90`, Step 2), eliminating false merges across unrelated skills.
+* **No Suspect Merges**: Cross-platform version linking requires deterministic proof (Step 1) or high-confidence Decision API lineage confirmation (`>= 0.92`, Step 2), eliminating false merges across unrelated skills.
 
 ---
 

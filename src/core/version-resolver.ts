@@ -331,7 +331,7 @@ export interface LineageDecision {
   latencyMs: number;
 }
 
-export const LINEAGE_THRESHOLD = 0.90;
+export const LINEAGE_THRESHOLD = 0.92;
 
 const LINEAGE_QUESTIONS: Record<string, DecisionQuestion> = {
   same_skill_lineage: {

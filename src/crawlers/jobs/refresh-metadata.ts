@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCorpus, upsertSkills, recomputeAggregatedStats } from "../corpus.js";
 import { deriveClawHubOwner } from "../enrich.js";
+import { isCanonicalSkillExcluded, loadExcludedCatalogLookup } from "../exclusions.js";
 import { mapWithConcurrency } from "../../core/gemini-client.js";
 import type { CanonicalSkill, GitHubMeta, ProvenanceSource } from "../../identity/types.js";
 import { recordRun, loadCrawlState, saveCrawlState } from "../state.js";
@@ -267,7 +268,8 @@ async function main() {
   };
   const force = process.argv.includes("--force");
   const skills = loadCorpus();
-  const counts = { github: 0, clawhub: 0, skillhub: 0, skillssh: 0, agentskill: 0, modelscope: 0, skipped: 0, failed: 0 };
+  const excludedLookup = loadExcludedCatalogLookup();
+  const counts = { github: 0, clawhub: 0, skillhub: 0, skillssh: 0, agentskill: 0, modelscope: 0, skipped: 0, excluded: 0, failed: 0 };
   const now = Date.now();
   const repoCache = new Map<string, Promise<CachedRepoInfo | null>>();
   const dirtyBuffer: CanonicalSkill[] = [];
@@ -280,6 +282,15 @@ async function main() {
   };
 
   await mapWithConcurrency(skills, CONCURRENCY, async (s) => {
+    if (!force && isCanonicalSkillExcluded(s, excludedLookup)) {
+      counts.excluded++;
+      counts.skipped++;
+      done++;
+      if (done % 25 === 0 || done === skills.length) {
+        process.stdout.write(`\r   ${done}/${skills.length}  gh:${counts.github} claw:${counts.clawhub} ssh:${counts.skillssh} as:${counts.agentskill} skip:${counts.skipped} excl:${counts.excluded} fail:${counts.failed}   `);
+      }
+      return;
+    }
     let skillDirty = false;
     for (const src of s.provenance?.sources ?? []) {
       const gm = src.githubMeta as (GitHubMeta & { fetchedAt?: string }) | null;
@@ -322,7 +333,7 @@ async function main() {
     }
     done++;
     if (done % 25 === 0 || done === skills.length) {
-      process.stdout.write(`\r   ${done}/${skills.length}  gh:${counts.github} claw:${counts.clawhub} ssh:${counts.skillssh} as:${counts.agentskill} skip:${counts.skipped} fail:${counts.failed}   `);
+      process.stdout.write(`\r   ${done}/${skills.length}  gh:${counts.github} claw:${counts.clawhub} ssh:${counts.skillssh} as:${counts.agentskill} skip:${counts.skipped} excl:${counts.excluded} fail:${counts.failed}   `);
     }
   });
 
@@ -330,7 +341,7 @@ async function main() {
   let state = loadCrawlState();
   for (const k of ["github", "clawhub", "skillssh", "agentskill"] as const) state = recordRun(state, k, "refresh", counts[k]);
   saveCrawlState(state);
-  console.log(`\nrefresh-metadata: gh ${counts.github} | claw ${counts.clawhub} | ssh ${counts.skillssh} | as ${counts.agentskill} | skip ${counts.skipped} | fail ${counts.failed} (repos cached: ${repoCache.size})`);
+  console.log(`\nrefresh-metadata: gh ${counts.github} | claw ${counts.clawhub} | ssh ${counts.skillssh} | as ${counts.agentskill} | skip ${counts.skipped} (excl ${counts.excluded}) | fail ${counts.failed} (repos cached: ${repoCache.size})`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

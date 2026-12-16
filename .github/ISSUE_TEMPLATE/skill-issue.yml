@@ -1,0 +1,49 @@
+name: Skill Catalog or Install Issue
+description: Report a broken upstream link, failing install command, or inaccurate metadata on an indexed skill.
+title: "[Skill Issue] "
+labels: ["catalog-issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report a broken upstream URL, install command error, inaccurate language/market/category tag, or access/pricing mismatch for an indexed skill. For author takedown or opt-out requests, use the Content Removal template instead.
+  - type: dropdown
+    id: category
+    attributes:
+      label: Issue Category
+      options:
+        - Broken or 404 upstream link
+        - Install command does not work
+        - Wrong category, market, or language
+        - Access, API key, or pricing mismatch
+        - Other catalog issue
+    validations:
+      required: true
+  - type: input
+    id: skill_url
+    attributes:
+      label: Skillplexity URL or Object ID
+      placeholder: "https://skillplexity.com/#/object/obj:... (obj:...)"
+    validations:
+      required: true
+  - type: input
+    id: upstream_url
+    attributes:
+      label: Upstream Source URL
+      placeholder: "https://github.com/owner/repo/..."
+    validations:
+      required: false
+  - type: input
+    id: install_command
+    attributes:
+      label: Displayed Install Command (if applicable)
+      placeholder: "npx skills add ..."
+    validations:
+      required: false
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened?
+      description: Share the error message, expected label, or any extra context that helps us verify and fix the catalog record.
+    validations:
+      required: true

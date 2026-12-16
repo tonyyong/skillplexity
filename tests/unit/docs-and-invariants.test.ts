@@ -83,6 +83,8 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "ENABLE_FILE_INSPECTION",
       "MCP_ALLOWED_ORIGINS",
       "SKILLPLEXITY_API_BASE",
+      "TELEMETRY_ENABLED",
+      "TELEMETRY_LOG_PATH",
       "PORT",
     ];
     for (const envName of documentedEnvVars) {
@@ -95,6 +97,7 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "/api/objects/search",
       "/api/objects/:objectId",
       "/api/objects/:objectId/install",
+      "/api/events",
       "/objects/:objectId/wiki",
       "/mcp",
       "/browse",

@@ -29,7 +29,7 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 
 ## Repository Map
 
-- `src/server/` — Hono HTTP entrypoint (`index.ts`), REST routes & downstream compatibility contracts (`api.ts`), optional storage adapter (`package-storage.ts`).
+- `src/server/` — Hono HTTP entrypoint (`index.ts`), REST routes & downstream compatibility contracts (`api.ts`), Remote MCP server (`mcp.ts`), structured telemetry (`telemetry.ts`), optional storage adapter (`package-storage.ts`).
 - `src/core/` — SQLite schema & queries (`db.ts`), 2-stage hybrid search (`search-engine.ts`), Gemini client (`gemini-client.ts`), v3.5 taxonomy & masked 4-tier access model (`decision-questions.ts`), cross-platform version resolver (`version-resolver.ts`).
 - `src/pipeline/` — Daily refresh (`daily-refresh.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), takedown CLI (`takedown.ts`).
 - `src/crawlers/`, `src/access/`, `src/identity/`, `src/parser/` — 7 active upstream crawlers, static access scanner (`skill-access@1`), fingerprinting.

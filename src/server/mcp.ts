@@ -9,6 +9,7 @@ import {
   type TargetAgent,
 } from "./install.js";
 import { extractClientKey, type SlidingWindowRateLimiter } from "./rate-limit.js";
+import { compactFilters, type TelemetryLogger } from "./telemetry.js";
 
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 const ALLOWED_METHODS = new Set(["POST", "GET", "DELETE", "OPTIONS"]);
@@ -159,6 +160,7 @@ export interface McpDependencies {
     limit: number,
   ) => Promise<SearchExecutionResult>;
   extraAllowedOrigins?: readonly string[];
+  telemetry?: TelemetryLogger;
 }
 
 function parseConfiguredOrigins(extra?: readonly string[]): Set<string> {
@@ -260,6 +262,8 @@ function createPerRequestServer(
   deps: McpDependencies,
   clientKey: string,
   reqSignal: AbortSignal,
+  reqHeaders: Headers,
+  onToolEmitted: () => void,
 ): McpServer {
   const server = new McpServer(
     {
@@ -288,6 +292,7 @@ function createPerRequestServer(
       },
     },
     async (args) => {
+      const t0 = Date.now();
       const filters: SearchFilters = {
         market: args.market,
         assetClass: args.assetClass,
@@ -299,6 +304,30 @@ function createPerRequestServer(
         updatedWithin: args.updatedWithin,
       };
       const out = await deps.executeSearch(args.query, filters, args.page, args.limit);
+      onToolEmitted();
+      deps.telemetry?.emitFromHeaders(
+        "mcp_search",
+        reqHeaders,
+        {
+          query: args.query,
+          filters: compactFilters({
+            market: args.market,
+            assetClass: args.assetClass,
+            contentType: args.contentType,
+            family: args.family,
+            authTier: args.authTier,
+            accessPricing: args.accessPricing,
+            language: args.language,
+            updatedWithin: args.updatedWithin,
+          }),
+          page: out.page,
+          limit: args.limit,
+          resultCount: out.results.length,
+          abstained: out.abstained,
+          zeroResults: out.results.length === 0,
+        },
+        { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
+      );
       const structured: Record<string, unknown> = {
         results: out.results,
         page: out.page,
@@ -328,6 +357,7 @@ function createPerRequestServer(
       },
     },
     async (args, extra) => {
+      const t0 = Date.now();
       const agent: TargetAgent | null = args.agent ?? null;
       const combinedSignal = AbortSignal.any([reqSignal, extra.signal]);
       const outcome = await deps.installResolver.resolve(deps.db, {
@@ -339,6 +369,20 @@ function createPerRequestServer(
       });
 
       if (!outcome.ok) {
+        onToolEmitted();
+        deps.telemetry?.emitFromHeaders(
+          "mcp_get_skill",
+          reqHeaders,
+          {
+            objectId: args.objectId,
+            versionId: args.versionId,
+            agent: agent ?? undefined,
+            found: false,
+            installStatus: "error",
+            errorCode: outcome.code,
+          },
+          { channel: "mcp", status: outcome.status, latencyMs: Date.now() - t0 },
+        );
         return {
           isError: true,
           content: [
@@ -351,6 +395,23 @@ function createPerRequestServer(
           ],
         };
       }
+
+      onToolEmitted();
+      deps.telemetry?.emitFromHeaders(
+        "mcp_get_skill",
+        reqHeaders,
+        {
+          objectId: outcome.response.objectId,
+          versionId: outcome.response.versionId,
+          skillName: outcome.obj.name,
+          agent: agent ?? undefined,
+          found: true,
+          installStatus: outcome.response.installation.status,
+          provider: outcome.response.installation.provider ?? undefined,
+          reason: outcome.response.installation.reason ?? undefined,
+        },
+        { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
+      );
 
       const envVars = (
         deps.db
@@ -435,6 +496,18 @@ async function readBoundedJsonBody(
 
 export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Request) => Promise<Response> {
   return async (req: Request): Promise<Response> => {
+    const t0 = Date.now();
+    const emitRpc = (
+      status: number,
+      fields: Record<string, unknown>,
+    ): void => {
+      deps.telemetry?.emitFromHeaders("mcp_rpc", req.headers, fields, {
+        channel: "mcp",
+        status,
+        latencyMs: Date.now() - t0,
+      });
+    };
+
     const rawOrigin = req.headers.get("origin");
     const validOrigin =
       rawOrigin && isAllowedMcpOrigin(rawOrigin, deps.extraAllowedOrigins)
@@ -442,11 +515,13 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
         : null;
 
     if (rawOrigin && !validOrigin) {
+      emitRpc(403, { errorCode: "forbidden_origin" });
       return jsonErrorResponse(403, "forbidden_origin", "Origin is not allowed for /mcp.", null);
     }
 
     const method = req.method.toUpperCase();
     if (!ALLOWED_METHODS.has(method)) {
+      emitRpc(405, { httpMethod: method, errorCode: "method_not_allowed" });
       return jsonErrorResponse(405, "method_not_allowed", "Method not allowed on /mcp.", validOrigin, {
         Allow: "POST, DELETE, OPTIONS",
       });
@@ -471,6 +546,7 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
     if (method === "POST") {
       const contentType = req.headers.get("content-type")?.toLowerCase() ?? "";
       if (!contentType.includes("application/json")) {
+        emitRpc(415, { errorCode: "unsupported_media_type" });
         return jsonErrorResponse(
           415,
           "unsupported_media_type",
@@ -483,15 +559,18 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
       if (contentLength) {
         const declared = Number.parseInt(contentLength, 10);
         if (Number.isFinite(declared) && declared > MAX_MCP_BODY_BYTES) {
+          emitRpc(413, { errorCode: "payload_too_large" });
           return jsonErrorResponse(413, "payload_too_large", "MCP request body too large.", validOrigin);
         }
       }
 
       const parsed = await readBoundedJsonBody(req, MAX_MCP_BODY_BYTES);
       if (!parsed.ok) {
+        emitRpc(parsed.status, { errorCode: parsed.code });
         return jsonErrorResponse(parsed.status, parsed.code, parsed.message, validOrigin);
       }
       if (Array.isArray(parsed.body)) {
+        emitRpc(400, { errorCode: "batch_not_supported" });
         return jsonErrorResponse(
           400,
           "batch_not_supported",
@@ -500,15 +579,30 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
         );
       }
 
+      const rpcBody =
+        typeof parsed.body === "object" && parsed.body !== null
+          ? (parsed.body as Record<string, unknown>)
+          : null;
+      const rpcMethod = typeof rpcBody?.method === "string" ? rpcBody.method : undefined;
+      const rpcParams =
+        rpcBody && typeof rpcBody.params === "object" && rpcBody.params !== null
+          ? (rpcBody.params as Record<string, unknown>)
+          : null;
+      const rpcToolName = typeof rpcParams?.name === "string" ? rpcParams.name : undefined;
+
       const clientKey = extractClientKey(req.headers);
       const quota = deps.ingressLimiter.check(clientKey);
       if (!quota.allowed) {
+        emitRpc(429, { rpcMethod, rpcToolName, errorCode: "rate_limited" });
         return jsonErrorResponse(429, "rate_limited", "Ingress quota exceeded.", validOrigin, {
           "Retry-After": String(quota.retryAfterSeconds),
         });
       }
 
-      const server = createPerRequestServer(deps, clientKey, req.signal);
+      const toolState = { emitted: false };
+      const server = createPerRequestServer(deps, clientKey, req.signal, req.headers, () => {
+        toolState.emitted = true;
+      });
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
@@ -518,6 +612,37 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
       try {
         await server.connect(transport);
         const res = await transport.handleRequest(req, { parsedBody: parsed.body });
+        if (!toolState.emitted) {
+          let rpcErrorCode: number | undefined;
+          let errorCode: string | undefined;
+          let ok = res.status >= 200 && res.status < 400;
+          const resCt = res.headers.get("content-type")?.toLowerCase() ?? "";
+          if (resCt.includes("application/json")) {
+            try {
+              const payload = (await res.clone().json()) as {
+                error?: { code?: unknown };
+                result?: { isError?: unknown };
+              };
+              if (payload.error && typeof payload.error === "object") {
+                ok = false;
+                if (typeof payload.error.code === "number") {
+                  rpcErrorCode = payload.error.code;
+                }
+              } else if (payload.result && typeof payload.result === "object" && payload.result.isError === true) {
+                ok = false;
+                errorCode = "tool_error";
+              }
+            } catch {
+            }
+          }
+          emitRpc(res.status, {
+            rpcMethod,
+            ...(rpcToolName ? { rpcToolName } : {}),
+            ok,
+            ...(rpcErrorCode !== undefined ? { rpcErrorCode } : {}),
+            ...(errorCode ? { errorCode } : {}),
+          });
+        }
         return applyMcpCorsHeaders(res, validOrigin);
       } finally {
         await server.close().catch(() => undefined);
@@ -525,6 +650,7 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
     }
 
     if (method === "GET") {
+      emitRpc(405, { httpMethod: method, errorCode: "method_not_allowed" });
       return jsonErrorResponse(
         405,
         "method_not_allowed",
@@ -534,6 +660,7 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
       );
     }
 
+    emitRpc(204, { httpMethod: method });
     return new Response(null, {
       status: 204,
       headers: {

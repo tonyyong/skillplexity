@@ -31,6 +31,7 @@ import {
 } from "./install.js";
 import {
   createSkillplexityMcpHandler,
+  isAllowedMcpOrigin,
   type SearchExecutionResult,
 } from "./mcp.js";
 import {
@@ -38,6 +39,12 @@ import {
   SlidingWindowRateLimiter,
   type RateLimitConfig,
 } from "./rate-limit.js";
+import {
+  compactFilters,
+  parseClientEventPayload,
+  TelemetryLogger,
+  type TelemetryRecord,
+} from "./telemetry.js";
 import {
   extractFileFromZipBytes,
   getGcsBucketName,
@@ -347,18 +354,24 @@ export interface V3AppOptions {
   dbPath?: string;
   geminiClient?: GeminiV3Client | null;
   enableLogger?: boolean;
+  enableTelemetry?: boolean;
+  telemetryLogPath?: string;
+  telemetrySink?: (record: TelemetryRecord) => void;
   installResolver?: InstallResolver;
   installResolverOptions?: InstallResolverOptions;
   ingressRateLimit?: RateLimitConfig;
   probeRateLimit?: RateLimitConfig;
   catalogReadRateLimit?: RateLimitConfig;
   geminiSearchBudgetLimit?: RateLimitConfig;
+  telemetryRateLimit?: RateLimitConfig;
+  globalTelemetryRateLimit?: RateLimitConfig;
   extraAllowedMcpOrigins?: readonly string[];
 }
 
 const MAX_SEARCH_QUERY_CHARS = 300;
 const MAX_SEARCH_PAGE = 10;
 const MAX_BROWSE_PAGE = 500;
+const MAX_EVENT_BODY_BYTES = 4096;
 const FACETS_CACHE_TTL_MS = 60_000;
 const SPA_CSP =
   "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
@@ -372,6 +385,7 @@ interface QuerySearchExecution {
   totalPages: number;
   hasMore: boolean;
   abstained: boolean;
+  searchEngine: "hybrid" | "fts5";
   reason?: string;
   poolSize?: number;
   stage1Ms?: number;
@@ -408,6 +422,43 @@ function parseInstallQuery(
   return { ok: true, versionId, agent: null };
 }
 
+async function readBoundedTextBody(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; status: 400 | 413 }> {
+  if (!req.body) {
+    try {
+      const text = await req.text();
+      if (Buffer.byteLength(text, "utf8") > maxBytes) {
+        return { ok: false, status: 413 };
+      }
+      return { ok: true, text };
+    } catch {
+      return { ok: false, status: 400 };
+    }
+  }
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, status: 413 };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, status: 400 };
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+}
+
 export function createV3App(opts: V3AppOptions = {}): {
   app: Hono;
   db: DatabaseSync;
@@ -438,6 +489,25 @@ export function createV3App(opts: V3AppOptions = {}): {
   const geminiBudgetLimiter = new SlidingWindowRateLimiter(
     opts.geminiSearchBudgetLimit ?? { maxRequests: 60, windowMs: 60_000 },
   );
+  const telemetryLimiter = new SlidingWindowRateLimiter(
+    opts.telemetryRateLimit ?? { maxRequests: 120, windowMs: 60_000 },
+  );
+  const globalTelemetryLimiter = new SlidingWindowRateLimiter(
+    opts.globalTelemetryRateLimit ?? { maxRequests: 600, windowMs: 60_000 },
+  );
+  const telemetryEnabled =
+    opts.telemetrySink !== undefined
+      ? true
+      : opts.enableTelemetry !== undefined
+        ? opts.enableTelemetry
+        : opts.enableLogger === false
+          ? false
+          : undefined;
+  const telemetry = new TelemetryLogger({
+    enabled: telemetryEnabled,
+    logPath: opts.telemetryLogPath,
+    sink: opts.telemetrySink,
+  });
   const installResolver =
     opts.installResolver ??
     new InstallResolver({
@@ -480,10 +550,27 @@ export function createV3App(opts: V3AppOptions = {}): {
       c.header("Content-Security-Policy", SPA_CSP);
     }
   });
-  app.use("*", except("/mcp", cors()));
+  app.use("*", except(["/mcp", "/api/events"], cors()));
   if (opts.enableLogger !== false) {
-    app.use("*", logger());
+    app.use(
+      "*",
+      logger((str, ...rest) => {
+        const sanitized = str.replace(/(\s\/[^\s?]*)\?[^\s]*/g, "$1");
+        console.log(sanitized, ...rest);
+      }),
+    );
   }
+  app.onError((err, c) => {
+    const reqPath = new URL(c.req.url).pathname;
+    telemetry.emitFromHeaders(
+      "catalog_meta",
+      c.req.raw.headers,
+      { route: reqPath, errorCode: "internal_error" },
+      { status: 500 },
+    );
+    console.error("[v3/api] unhandled error:", err);
+    return c.json({ error: { code: "internal_error", message: "Internal server error" } }, 500);
+  });
 
   app.get("/health", (c) => {
     const count = (db.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
@@ -499,11 +586,16 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/stats", (c) => {
+    const t0 = Date.now();
     const limited = checkCatalogReadLimit(c);
-    if (limited) return limited;
+    if (limited) {
+      telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "stats", errorCode: "rate_limited" }, { status: 429, latencyMs: Date.now() - t0 });
+      return limited;
+    }
     const facets = getCachedFacets();
     const metaRows = db.prepare("SELECT key, value FROM meta").all() as { key: string; value: string }[];
     const meta = Object.fromEntries(metaRows.map((r) => [r.key, r.value]));
+    telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "stats" }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({
       engine: "v3",
       totalSkills: facets.total,
@@ -511,6 +603,58 @@ export function createV3App(opts: V3AppOptions = {}): {
       facets,
       meta,
     });
+  });
+
+  app.post("/api/events", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const rawOrigin = c.req.header("origin");
+    if (rawOrigin) {
+      const reqOrigin = new URL(c.req.url).origin;
+      const allowed = rawOrigin === reqOrigin || isAllowedMcpOrigin(rawOrigin, opts.extraAllowedMcpOrigins);
+      if (!allowed) {
+        return c.json({ error: { code: "forbidden_origin", message: "Origin is not allowed." } }, 403);
+      }
+    }
+    const quota = telemetryLimiter.check(extractClientKey(c.req.raw.headers));
+    if (!quota.allowed) {
+      c.header("Retry-After", String(quota.retryAfterSeconds));
+      return c.json({ error: { code: "rate_limited", message: "Telemetry quota exceeded." } }, 429);
+    }
+    const globalQuota = globalTelemetryLimiter.check("global");
+    if (!globalQuota.allowed) {
+      c.header("Retry-After", String(globalQuota.retryAfterSeconds));
+      return c.json({ error: { code: "rate_limited", message: "Telemetry quota exceeded." } }, 429);
+    }
+    const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+    if (contentType && !contentType.includes("application/json") && !contentType.includes("text/plain")) {
+      return c.json({ error: { code: "unsupported_media_type", message: "Expected JSON payload." } }, 415);
+    }
+    const declaredLen = Number.parseInt(c.req.header("content-length") ?? "", 10);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_EVENT_BODY_BYTES) {
+      return c.json({ error: { code: "payload_too_large", message: "Event payload too large." } }, 413);
+    }
+    const rawBody = await readBoundedTextBody(c.req.raw, MAX_EVENT_BODY_BYTES);
+    if (!rawBody.ok) {
+      if (rawBody.status === 413) {
+        return c.json({ error: { code: "payload_too_large", message: "Event payload too large." } }, 413);
+      }
+      return c.json({ error: { code: "invalid_json", message: "Invalid event body." } }, 400);
+    }
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawBody.text) as unknown;
+    } catch {
+      return c.json({ error: { code: "invalid_json", message: "Invalid JSON payload." } }, 400);
+    }
+    const parsed = parseClientEventPayload(parsedJson);
+    if (!parsed.ok) {
+      return c.json({ error: { code: "invalid_event", message: parsed.message } }, 400);
+    }
+    telemetry.emitFromHeaders(parsed.value.event, c.req.raw.headers, parsed.value.fields, {
+      channel: "web",
+      status: 204,
+    });
+    return c.body(null, 204);
   });
 
   const executeQuerySearch = async (
@@ -542,6 +686,7 @@ export function createV3App(opts: V3AppOptions = {}): {
           totalPages: sr.hasMore ? sr.page + 1 : sr.page,
           hasMore: sr.hasMore,
           abstained: sr.abstained,
+          searchEngine: "hybrid",
           reason: sr.abstained ? `No highly relevant investment skills found for “${q}”.` : undefined,
           poolSize: sr.poolSize,
           stage1Ms: sr.stage1Ms,
@@ -567,6 +712,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         totalPages: 1,
         hasMore: false,
         abstained: true,
+        searchEngine: "fts5",
       };
     }
     const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
@@ -637,10 +783,12 @@ export function createV3App(opts: V3AppOptions = {}): {
       totalPages,
       hasMore: page < totalPages,
       abstained: totalRow.total === 0,
+      searchEngine: "fts5",
     };
   };
 
   const handleObjectsSearch = async (c: Context): Promise<Response> => {
+    const t0 = Date.now();
     const q = (c.req.query("q") ?? "").trim().slice(0, MAX_SEARCH_QUERY_CHARS);
     const rawPage = Math.max(1, Number.parseInt(c.req.query("page") ?? "1", 10) || 1);
     const page = q ? Math.min(MAX_SEARCH_PAGE, rawPage) : Math.min(MAX_BROWSE_PAGE, rawPage);
@@ -659,12 +807,45 @@ export function createV3App(opts: V3AppOptions = {}): {
       language: c.req.query("language") || undefined,
       updatedWithin: c.req.query("updatedWithin") || undefined,
     };
+    const activeFilters = compactFilters({
+      market: filters.market,
+      contentType: filters.contentType,
+      family: filters.family,
+      authTier: filters.authTier,
+      accessPricing: filters.accessPricing,
+      assetClass: filters.assetClass,
+      language: filters.language,
+      updatedWithin: filters.updatedWithin,
+    });
 
     if (!q) {
       const limited = checkCatalogReadLimit(c);
-      if (limited) return limited;
+      if (limited) {
+        telemetry.emitFromHeaders(
+          "api_browse",
+          c.req.raw.headers,
+          { route: "objects_search", filters: activeFilters, sort, page, limit, errorCode: "rate_limited" },
+          { status: 429, latencyMs: Date.now() - t0 },
+        );
+        return limited;
+      }
       const res = browseV3Objects(db, { ...filters, sort }, page, limit);
       const cappedTotalPages = Math.min(MAX_BROWSE_PAGE, res.totalPages);
+      telemetry.emitFromHeaders(
+        "api_browse",
+        c.req.raw.headers,
+        {
+          route: "objects_search",
+          filters: activeFilters,
+          sort,
+          page: res.page,
+          limit: res.pageSize,
+          resultCount: res.items.length,
+          total: res.total,
+          zeroResults: res.total === 0,
+        },
+        { status: 200, latencyMs: Date.now() - t0 },
+      );
       return c.json({
         mode: "browse",
         total: res.total,
@@ -680,6 +861,12 @@ export function createV3App(opts: V3AppOptions = {}): {
     const quota = ingressLimiter.check(extractClientKey(c.req.raw.headers));
     if (!quota.allowed) {
       c.header("Retry-After", String(quota.retryAfterSeconds));
+      telemetry.emitFromHeaders(
+        "api_search",
+        c.req.raw.headers,
+        { query: q, filters: activeFilters, page, limit, errorCode: "rate_limited" },
+        { status: 429, latencyMs: Date.now() - t0 },
+      );
       return c.json(
         { error: { code: "rate_limited", message: "Ingress quota exceeded." } },
         429,
@@ -687,6 +874,24 @@ export function createV3App(opts: V3AppOptions = {}): {
     }
 
     const out = await executeQuerySearch(q, filters, page, limit);
+    telemetry.emitFromHeaders(
+      "api_search",
+      c.req.raw.headers,
+      {
+        query: q,
+        filters: activeFilters,
+        page: out.page,
+        limit: out.limit,
+        resultCount: out.cards.length,
+        total: out.total,
+        abstained: out.abstained,
+        zeroResults: out.cards.length === 0,
+        searchEngine: out.searchEngine,
+        stage1Ms: out.stage1Ms,
+        stage2Ms: out.stage2Ms,
+      },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
     return c.json({
       mode: "search",
       query: q,
@@ -708,21 +913,36 @@ export function createV3App(opts: V3AppOptions = {}): {
   app.get("/api/objects/search", handleObjectsSearch);
 
   app.get("/objects/resolve", (c) => {
+    const t0 = Date.now();
     const skillId = (c.req.query("skillId") ?? "").trim();
-    if (!skillId) return c.json({ error: "Missing skillId" }, 400);
+    if (!skillId) {
+      telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "objects_resolve", found: false }, { status: 400, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Missing skillId" }, 400);
+    }
     const leg = db
       .prepare("SELECT object_id, version_id FROM legacy_id_map WHERE skill_id = ?")
       .get(skillId) as { object_id: string; version_id: string | null } | undefined;
-    if (!leg) return c.json({ error: "Not found" }, 404);
+    if (!leg) {
+      telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "objects_resolve", skillId, found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Not found" }, 404);
+    }
+    telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "objects_resolve", skillId, objectId: leg.object_id, found: true }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({ skillId, objectId: leg.object_id, versionId: leg.version_id });
   });
 
   const handleGetObject = (c: Context): Response => {
+    const t0 = Date.now();
     const limited = checkCatalogReadLimit(c);
-    if (limited) return limited;
+    if (limited) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "object", objectId: c.req.param("objectId") ?? "", errorCode: "rate_limited" }, { status: 429, latencyMs: Date.now() - t0 });
+      return limited;
+    }
     const objectId = c.req.param("objectId") ?? "";
     const resolved = resolveObjectAndVersion(db, objectId);
-    if (!resolved) return c.json({ error: "Object not found" }, 404);
+    if (!resolved) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "object", objectId, found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Object not found" }, 404);
+    }
     const { obj, allVersions } = resolved;
     const sources = db
       .prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY downloads DESC")
@@ -735,6 +955,13 @@ export function createV3App(opts: V3AppOptions = {}): {
       if (!arr.includes(s.platform)) arr.push(s.platform);
       platformsByVer.set(s.version_id, arr);
     }
+
+    telemetry.emitFromHeaders(
+      "skill_view",
+      c.req.raw.headers,
+      { route: "object", objectId: obj.object_id, skillName: obj.name, found: true },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
 
     return c.json({
       objectId: obj.object_id,
@@ -775,9 +1002,17 @@ export function createV3App(opts: V3AppOptions = {}): {
   };
 
   const handleInstallResolve = async (c: Context): Promise<Response> => {
+    const t0 = Date.now();
     c.header("Cache-Control", "no-store");
+    const objectId = c.req.param("objectId") ?? "";
     const parsedQuery = parseInstallQuery(c.req.url);
     if (!parsedQuery.ok) {
+      telemetry.emitFromHeaders(
+        "install_resolve",
+        c.req.raw.headers,
+        { objectId, installStatus: "error", errorCode: "invalid_parameter" },
+        { status: 400, latencyMs: Date.now() - t0 },
+      );
       return c.json(
         { error: { code: "invalid_parameter", message: parsedQuery.message } },
         400,
@@ -788,13 +1023,24 @@ export function createV3App(opts: V3AppOptions = {}): {
     const quota = ingressLimiter.check(clientKey);
     if (!quota.allowed) {
       c.header("Retry-After", String(quota.retryAfterSeconds));
+      telemetry.emitFromHeaders(
+        "install_resolve",
+        c.req.raw.headers,
+        {
+          objectId,
+          versionId: parsedQuery.versionId,
+          agent: parsedQuery.agent ?? undefined,
+          installStatus: "error",
+          errorCode: "rate_limited",
+        },
+        { status: 429, latencyMs: Date.now() - t0 },
+      );
       return c.json(
         { error: { code: "rate_limited", message: "Ingress quota exceeded." } },
         429,
       );
     }
 
-    const objectId = c.req.param("objectId") ?? "";
     try {
       const outcome = await installResolver.resolve(db, {
         objectId,
@@ -807,13 +1053,51 @@ export function createV3App(opts: V3AppOptions = {}): {
         if (outcome.retryAfterSeconds !== undefined) {
           c.header("Retry-After", String(outcome.retryAfterSeconds));
         }
+        telemetry.emitFromHeaders(
+          "install_resolve",
+          c.req.raw.headers,
+          {
+            objectId,
+            versionId: parsedQuery.versionId,
+            agent: parsedQuery.agent ?? undefined,
+            installStatus: "error",
+            errorCode: outcome.code,
+          },
+          { status: outcome.status, latencyMs: Date.now() - t0 },
+        );
         return c.json(
           { error: { code: outcome.code, message: outcome.message } },
           outcome.status,
         );
       }
+      telemetry.emitFromHeaders(
+        "install_resolve",
+        c.req.raw.headers,
+        {
+          objectId: outcome.response.objectId,
+          versionId: outcome.response.versionId,
+          skillName: outcome.obj.name,
+          agent: parsedQuery.agent ?? undefined,
+          installStatus: outcome.response.installation.status,
+          provider: outcome.response.installation.provider ?? undefined,
+          reason: outcome.response.installation.reason ?? undefined,
+        },
+        { status: 200, latencyMs: Date.now() - t0 },
+      );
       return c.json(outcome.response, 200);
     } catch {
+      telemetry.emitFromHeaders(
+        "install_resolve",
+        c.req.raw.headers,
+        {
+          objectId,
+          versionId: parsedQuery.versionId,
+          agent: parsedQuery.agent ?? undefined,
+          installStatus: "error",
+          errorCode: "service_unavailable",
+        },
+        { status: 503, latencyMs: Date.now() - t0 },
+      );
       return c.json(
         { error: { code: "service_unavailable", message: "Install resolution temporarily unavailable." } },
         503,
@@ -827,15 +1111,28 @@ export function createV3App(opts: V3AppOptions = {}): {
   app.get("/api/objects/:objectId", handleGetObject);
 
   app.get("/objects/:objectId/wiki", (c) => {
+    const t0 = Date.now();
     const limited = checkCatalogReadLimit(c);
-    if (limited) return limited;
+    if (limited) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "wiki", objectId: c.req.param("objectId"), errorCode: "rate_limited" }, { status: 429, latencyMs: Date.now() - t0 });
+      return limited;
+    }
     const objectId = c.req.param("objectId");
     const versionId = c.req.query("versionId") || undefined;
     const resolved = resolveObjectAndVersion(db, objectId, versionId);
-    if (!resolved) return c.json({ error: "Object not found" }, 404);
+    if (!resolved) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "wiki", objectId, versionId, found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Object not found" }, 404);
+    }
     const { obj, version, allVersions } = resolved;
     const facets = getFacetsForObject(db, obj.object_id);
     const markets = facets.get("market") ?? [];
+    telemetry.emitFromHeaders(
+      "skill_view",
+      c.req.raw.headers,
+      { route: "wiki", objectId: obj.object_id, versionId: version.version_id, skillName: obj.name, found: true },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
 
     return c.json({
       objectId: obj.object_id,
@@ -896,8 +1193,12 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/browse", (c) => {
+    const t0 = Date.now();
     const limited = checkCatalogReadLimit(c);
-    if (limited) return limited;
+    if (limited) {
+      telemetry.emitFromHeaders("api_browse", c.req.raw.headers, { route: "browse", errorCode: "rate_limited" }, { status: 429, latencyMs: Date.now() - t0 });
+      return limited;
+    }
     const q = (c.req.query("q") ?? "").trim().slice(0, MAX_SEARCH_QUERY_CHARS);
     const limit = Math.max(1, Math.min(100, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
     const page = Math.max(1, Math.min(MAX_BROWSE_PAGE, Number.parseInt(c.req.query("page") ?? "1", 10) || 1));
@@ -914,6 +1215,21 @@ export function createV3App(opts: V3AppOptions = {}): {
     );
 
     const cappedTotalPages = Math.min(MAX_BROWSE_PAGE, res.totalPages);
+    telemetry.emitFromHeaders(
+      "api_browse",
+      c.req.raw.headers,
+      {
+        route: "browse",
+        ...(q ? { query: q } : {}),
+        filters: compactFilters({ market, contentType, authTier, accessPricing }),
+        page: res.page,
+        limit,
+        resultCount: res.items.length,
+        total: res.total,
+        zeroResults: res.total === 0,
+      },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
     return c.json({
       total: res.total,
       page: res.page,
@@ -934,9 +1250,14 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/browse/facets", (c) => {
+    const t0 = Date.now();
     const limited = checkCatalogReadLimit(c);
-    if (limited) return limited;
+    if (limited) {
+      telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "browse_facets", errorCode: "rate_limited" }, { status: 429, latencyMs: Date.now() - t0 });
+      return limited;
+    }
     const facets = getCachedFacets();
+    telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "browse_facets" }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({
       total: facets.total,
       markets: facets.markets,
@@ -949,12 +1270,25 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/skills/:id", (c) => {
+    const t0 = Date.now();
     const limited = checkCatalogReadLimit(c);
-    if (limited) return limited;
+    if (limited) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "legacy_skill", skillId: c.req.param("id"), errorCode: "rate_limited" }, { status: 429, latencyMs: Date.now() - t0 });
+      return limited;
+    }
     const id = c.req.param("id");
     const resolved = resolveObjectAndVersion(db, id);
-    if (!resolved) return c.json({ error: "Skill not found" }, 404);
+    if (!resolved) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "legacy_skill", skillId: id, found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Skill not found" }, 404);
+    }
     const { obj, version, allVersions } = resolved;
+    telemetry.emitFromHeaders(
+      "skill_view",
+      c.req.raw.headers,
+      { route: "legacy_skill", objectId: obj.object_id, versionId: version.version_id, skillId: version.skill_id, skillName: obj.name, found: true },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
     const facets = getFacetsForObject(db, obj.object_id);
     const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
     const fp = parseJsonSafe<Record<string, unknown>>(version.fingerprint_json, {});
@@ -1034,9 +1368,19 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/skills/:id/access", (c) => {
+    const t0 = Date.now();
     const id = c.req.param("id");
     const resolved = resolveObjectAndVersion(db, id);
-    if (!resolved) return c.json({ error: "Skill not found" }, 404);
+    if (!resolved) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "legacy_access", skillId: id, found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Skill not found" }, 404);
+    }
+    telemetry.emitFromHeaders(
+      "skill_view",
+      c.req.raw.headers,
+      { route: "legacy_access", objectId: resolved.obj.object_id, versionId: resolved.version.version_id, skillId: resolved.version.skill_id, found: true },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
     const rawAccess = parseJsonSafe<Record<string, unknown> | null>(
       resolved.version.access_profile_json,
       null,
@@ -1109,32 +1453,44 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/skills/:id/file", async (c) => {
+    const t0 = Date.now();
     const limited = checkCatalogReadLimit(c);
-    if (limited) return limited;
+    if (limited) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", skillId: c.req.param("id"), errorCode: "rate_limited" }, { status: 429, latencyMs: Date.now() - t0 });
+      return limited;
+    }
     const id = c.req.param("id");
     const rawPath = c.req.query("path");
     const resolved = resolveObjectAndVersion(db, id);
-    if (!resolved) return c.json({ error: "Skill not found" }, 404);
-    const { version } = resolved;
+    if (!resolved) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", skillId: id, found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Skill not found" }, 404);
+    }
+    const { obj, version } = resolved;
     const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
 
     const reqPath = normalizeFilePath(rawPath ?? resolvePrimaryEntryPath(version, files));
     if (!reqPath || hasTraversalSegment(reqPath)) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, filePath: rawPath, found: false }, { status: 400, latencyMs: Date.now() - t0 });
       return c.json({ error: "Invalid path" }, 400);
     }
 
     if (isPrimaryEntryRequest(reqPath, version, files)) {
       if (version.skill_md.length > 0) {
+        telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: true, found: true }, { status: 200, latencyMs: Date.now() - t0 });
         return c.text(version.skill_md, 200, { "Content-Type": "text/plain; charset=utf-8" });
       }
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: true, found: false }, { status: 404, latencyMs: Date.now() - t0 });
       return c.json({ error: "Primary skill document not stored in this snapshot" }, 404);
     }
 
     if (!isFileInspectionAllowed(c.req.header("authorization"))) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: false, found: false }, { status: 403, latencyMs: Date.now() - t0 });
       return c.json({ error: "Companion file inspection is disabled on public deployments" }, 403);
     }
 
     if (!version.zip_key) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: false, found: false }, { status: 404, latencyMs: Date.now() - t0 });
       return c.json({ error: "File not available (no package zip)" }, 404);
     }
     const reqLower = reqPath.toLowerCase();
@@ -1143,22 +1499,28 @@ export function createV3App(opts: V3AppOptions = {}): {
       zipBytes = await readPackageZipBytes(version.zip_key);
     } catch (err) {
       if (err instanceof PackageStorageUpstreamError) {
-        return c.json({ error: err.message }, err.status === 503 ? 503 : 502);
+        const st = err.status === 503 ? 503 : 502;
+        telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: false, found: false }, { status: st, latencyMs: Date.now() - t0 });
+        return c.json({ error: err.message }, st);
       }
       throw err;
     }
     if (!zipBytes) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: false, found: false }, { status: 404, latencyMs: Date.now() - t0 });
       return c.json({ error: "Package zip unavailable in storage" }, 404);
     }
     const meta = files.find((f) => normalizeFilePath(f.path).toLowerCase() === reqLower);
     const extracted = extractFileFromZipBytes(zipBytes, reqPath, version.root_dir, meta?.sha256);
     if (!extracted) {
+      telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: false, found: false }, { status: 404, latencyMs: Date.now() - t0 });
       return c.json({ error: `File "${reqPath}" not found in package` }, 404);
     }
+    telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "skill_file", objectId: obj.object_id, versionId: version.version_id, filePath: reqPath, isPrimaryEntry: false, found: true }, { status: 200, latencyMs: Date.now() - t0 });
     return c.text(Buffer.from(extracted.bytes).toString("utf8"), 200, fileInspectionHeaders());
   });
 
   app.get("/update-reports", (c) => {
+    const t0 = Date.now();
     const rows = db
       .prepare("SELECT run_date, generated_at, report_json FROM update_reports ORDER BY run_date DESC LIMIT 90")
       .all() as { run_date: string; generated_at: string; report_json: string }[];
@@ -1178,23 +1540,34 @@ export function createV3App(opts: V3AppOptions = {}): {
         summaryOnly: r.summaryOnly === true,
       };
     });
+    telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "update_reports" }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({ total: data.length, data });
   });
 
   app.get("/update-report", (c) => {
+    const t0 = Date.now();
     const row = db
       .prepare("SELECT report_json FROM update_reports ORDER BY run_date DESC LIMIT 1")
       .get() as { report_json: string } | undefined;
-    if (!row) return c.json({ error: "No update reports" }, 404);
+    if (!row) {
+      telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "update_report_latest", found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "No update reports" }, 404);
+    }
+    telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "update_report_latest", found: true }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json(parseJsonSafe<Record<string, unknown>>(row.report_json, {}));
   });
 
   app.get("/update-reports/:id", (c) => {
+    const t0 = Date.now();
     const id = c.req.param("id");
     const row = db
       .prepare("SELECT report_json FROM update_reports WHERE run_date = ?")
       .get(id) as { report_json: string } | undefined;
-    if (!row) return c.json({ error: "Report not found" }, 404);
+    if (!row) {
+      telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "update_report_detail", reportId: id, found: false }, { status: 404, latencyMs: Date.now() - t0 });
+      return c.json({ error: "Report not found" }, 404);
+    }
+    telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "update_report_detail", reportId: id, found: true }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json(parseJsonSafe<Record<string, unknown>>(row.report_json, {}));
   });
 
@@ -1203,6 +1576,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     installResolver,
     ingressLimiter,
     extraAllowedOrigins: opts.extraAllowedMcpOrigins,
+    telemetry,
     executeSearch: async (query, filters, page, limit): Promise<SearchExecutionResult> => {
       const out = await executeQuerySearch(query, filters, page, limit);
       return {
@@ -1247,8 +1621,13 @@ export function createV3App(opts: V3AppOptions = {}): {
   };
 
   app.get("/", (c) => {
+    const t0 = Date.now();
     const html = serveStaticFile(WEBAPP_DIR, "index.html");
-    if (html) return html;
+    if (html) {
+      telemetry.emitFromHeaders("page_entry", c.req.raw.headers, { route: "home_html" }, { channel: "web", status: 200, latencyMs: Date.now() - t0 });
+      return html;
+    }
+    telemetry.emitFromHeaders("page_entry", c.req.raw.headers, { route: "root_json" }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({ name: "Skillplexity API", status: "ok", startupMs });
   });
 

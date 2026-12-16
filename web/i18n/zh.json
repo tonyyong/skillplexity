@@ -241,6 +241,23 @@
   "fileLoadFailed": "加载“{file}”失败。",
   "safetyLabel": "安全评级",
   "aiEvalLabel": "AI 评测",
+  "report": {
+    "btn": "反馈问题",
+    "title": "反馈该 Skill 的问题",
+    "subtitle": "请选择问题类型，我们将记录该反馈并为你预填 GitHub Issue 表单：",
+    "categories": {
+      "broken_link": "上游链接失效 / 404",
+      "install_error": "安装命令报错或无法安装",
+      "wrong_metadata": "分类 / 市场 / 语言标注不准",
+      "access_pricing": "使用门槛 / API Key / 付费标注有误",
+      "takedown": "作者申请下架 / Opt-Out",
+      "other": "其他目录问题"
+    },
+    "openIssue": "前往 GitHub 提交预填 Issue ↗",
+    "cancel": "取消",
+    "recordedHint": "已记录该问题类型，正在新标签页打开预填表单。",
+    "policyNote": "如需邮件申请下架，请查看数据政策（DATA_POLICY.md）。"
+  },
   "updates": {
     "title": "每日更新日报",
     "loadingHistory": "正在加载更新记录…",

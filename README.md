@@ -109,6 +109,7 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
 * **Transparent Source-Based Native Install Commands**: Every skill detail page shows instant, native upstream CLI commands per source (`npx skills add` for GitHub, `openclaw skills install` for ClawHub, `skillhub install` for SkillHub, `modelscope skills add` for ModelScope) with multi-mirror source tabs — letting you choose the publisher and CLI you trust, while `/api/objects/:objectId/install` continues to serve verified `argv` resolution for automated agents.
 * **Inspect Primary Skill Docs & Directory Structure**: Preview each skill's primary entry document (`SKILL.md` or custom entry doc) and package directory structure directly in the web UI, with direct links to upstream publishers.
 * **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
+* **Built-In Issue Reporting & Structured Telemetry**: Every skill detail page includes a one-click bilingual **Report issue** panel (broken links, install errors, metadata/access mismatches, or author takedown) that opens a pre-filled GitHub Issue form, backed by privacy-safe structured JSON access logging across Web, CLI, REST, and MCP.
 
 ---
 

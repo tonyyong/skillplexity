@@ -15,4 +15,5 @@ data/corpus/skills-public-index.db*
 data/corpus/*.gz
 data/runtime
 *.log
+*.md
 .DS_Store

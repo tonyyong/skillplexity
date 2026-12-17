@@ -127,7 +127,7 @@
     "alternatives": "另类投资",
     "Neutral": "中性"
   },
-  "pricing": {
+  "accessTiers": {
     "": "全部使用门槛",
     "free": "免费",
     "free_with_key": "需免费 Key",
@@ -214,7 +214,7 @@
     "philosophy": "投资流派",
     "markets": "适用市场",
     "assetClasses": "资产类别",
-    "pricing": "使用门槛",
+    "accessTier": "使用门槛",
     "requiredKeys": "所需环境变量",
     "version": "当前版本",
     "totalSources": "上游来源数",
@@ -249,7 +249,7 @@
       "broken_link": "上游链接失效 / 404",
       "install_error": "安装命令报错或无法安装",
       "wrong_metadata": "分类 / 市场 / 语言标注不准",
-      "access_pricing": "使用门槛 / API Key / 付费标注有误",
+      "access_tier": "使用门槛或 API Key 标注有误",
       "takedown": "作者申请下架 / Opt-Out",
       "other": "其他目录问题"
     },

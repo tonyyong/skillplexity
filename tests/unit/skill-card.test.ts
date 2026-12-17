@@ -131,7 +131,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           provider: "SEC EDGAR",
           envVar: "EDGAR_IDENTITY",
           authMechanism: "env_var",
-          pricing: "free_with_key",
+          accessTier: "free_with_key",
           required: true,
           rationale: "SEC identity header.",
         },
@@ -139,7 +139,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           provider: "AmazingData",
           envVar: "AD_USERNAME / AD_PASSWORD",
           authMechanism: "env_var",
-          pricing: "free_with_key",
+          accessTier: "free_with_key",
           required: false,
           rationale: "Optional credentials.",
         },
@@ -147,7 +147,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           provider: "Polymarket",
           envVar: "POLY_CLOB_*",
           authMechanism: "env_var",
-          pricing: "free_with_key",
+          accessTier: "free_with_key",
           required: false,
           rationale: "Signed order keys.",
         },
@@ -155,7 +155,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           provider: "Mysteel",
           envVar: null,
           authMechanism: "file_or_cookie",
-          pricing: "paid",
+          accessTier: "paid",
           required: true,
           rationale: "Token read from references/api_key.md.",
         },
@@ -163,7 +163,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           provider: "FakeHallucination",
           envVar: "MADE_UP_HALLUCINATED_KEY",
           authMechanism: "env_var",
-          pricing: "paid",
+          accessTier: "paid",
           required: true,
           rationale: "Hallucinated.",
         },
@@ -171,7 +171,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           provider: "None",
           envVar: "none",
           authMechanism: "env_var",
-          pricing: "free",
+          accessTier: "free",
           required: false,
           rationale: "Dummy placeholder.",
         },
@@ -189,7 +189,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       language: "en",
       summaryFallback: "Fallback",
       indexedAt: "2026-12-16",
-      pricing: "free",
+      accessTier: "free",
       markets: ["US"],
       assetClasses: ["stock"],
       family: "information",
@@ -213,7 +213,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
 
     const envVars = card.runtime.credentials.map((c) => c.envVar);
     expect(envVars).toEqual(["EDGAR_IDENTITY", "AD_USERNAME", "AD_PASSWORD", "POLY_CLOB_*", null]);
-    expect(card.runtime.credentials.find((c) => c.envVar === "EDGAR_IDENTITY")?.pricing).toBe("free");
+    expect(card.runtime.accessTier).toBe("free");
+    expect(card.runtime.credentials.find((c) => c.envVar === "EDGAR_IDENTITY")?.accessTier).toBe("free");
     expect(card.runtime.credentials.some((c) => c.envVar === "MADE_UP_HALLUCINATED_KEY")).toBe(false);
     expect(card.runtime.credentials.some((c) => c.envVar === "none")).toBe(false);
 
@@ -302,7 +303,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
             provider: "InventedProvider",
             envVar: "COMPLETELY_UNRELATED_KEY",
             authMechanism: "env_var",
-            pricing: "paid",
+            accessTier: "paid",
             required: true,
             rationale: "Hallucinated key despite gated fintel.io domain.",
           },
@@ -310,7 +311,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
             provider: "UnmentionedCookieService",
             envVar: null,
             authMechanism: "file_or_cookie",
-            pricing: "paid",
+            accessTier: "paid",
             required: true,
             rationale: "Should not match generic words.",
           },
@@ -318,7 +319,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
             provider: "Fintel",
             envVar: "FINTEL_API_KEY",
             authMechanism: "env_var",
-            pricing: "paid",
+            accessTier: "paid",
             required: true,
             rationale: "Matches gated fintel.io domain.",
           },
@@ -335,7 +336,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         language: "en",
         summaryFallback: "Fallback",
         indexedAt: "2026-12-16",
-        pricing: "paid",
+        accessTier: "paid",
         markets: ["US"],
         assetClasses: ["stock"],
         family: "information",
@@ -365,7 +366,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       language: "en",
       summaryFallback: "Broker bot",
       indexedAt: "2026-12-16",
-      pricing: "free",
+      accessTier: "free",
       markets: ["US"],
       assetClasses: ["stock"],
       family: "Neutral",
@@ -377,9 +378,39 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(uninspectedCard.domain.finance.executionRisk).toBe("unverified");
   });
 
-  it("validates semantics payloads strictly and rejects missing required keys", () => {
+  it("validates semantics payloads strictly and accepts legacy cached pricing credentials as accessTier", () => {
     const bad = validateSkillCardSemantics({ summary: "only summary" });
     expect(bad.ok).toBe(false);
+
+    const legacyCached = validateSkillCardSemantics({
+      summary: "Legacy cached card",
+      tags: ["sec"],
+      capabilities: ["Read filings"],
+      limitations: [],
+      mode: "runnable_script",
+      dataInput: "built_in_fetcher",
+      implementationQuality: "real_implementation",
+      docCodeDriftDetected: false,
+      docCodeDriftNote: "",
+      credentials: [
+        {
+          provider: "Polygon",
+          envVar: "POLYGON_API_KEY",
+          authMechanism: "env_var",
+          pricing: "paid",
+          required: true,
+          rationale: "Paid tier data.",
+        },
+      ],
+      sideEffects: "read_only",
+      executionRisk: "none",
+      localWritePaths: [],
+      quickStartHints: [],
+    });
+    expect(legacyCached.ok).toBe(true);
+    if (legacyCached.ok) {
+      expect(legacyCached.semantics.credentials[0]?.accessTier).toBe("paid");
+    }
   });
 
   it("reconciles cards deterministically with zero LLM calls and preserves skill_card_json in public DB export", async () => {

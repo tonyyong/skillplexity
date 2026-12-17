@@ -215,7 +215,7 @@ export interface V3ObjectCard {
   contentType: string;
   authTier: string;
   costStatus: string;
-  accessPricing: string;
+  accessTier: string;
   language: string;
   qualityScore: number;
   downloads: number;
@@ -247,7 +247,7 @@ export interface FacetCounts {
   contentTypes: { value: string; count: number }[];
   families: { value: string; count: number }[];
   authTiers: { value: string; count: number }[];
-  accessPricings: { value: string; count: number }[];
+  accessTiers: { value: string; count: number }[];
   assetClasses: { value: string; count: number }[];
 }
 
@@ -312,7 +312,7 @@ function hydrateCards(db: DatabaseSync, rows: Record<string, unknown>[]): V3Obje
       contentType: String(r.content_type),
       authTier: String(r.auth_tier),
       costStatus: String(r.cost_status),
-      accessPricing: typeof r.access_pricing === "string" && r.access_pricing ? r.access_pricing : "free",
+      accessTier: typeof r.access_pricing === "string" && r.access_pricing ? r.access_pricing : "free",
       language: typeof r.language === "string" && r.language ? r.language : "en",
       qualityScore: Number(r.quality_score),
       downloads: Number(r.downloads),
@@ -351,9 +351,9 @@ export function browseV3Objects(
     clauses.push("o.auth_tier = ?");
     params.push(filters.authTier);
   }
-  if (filters.accessPricing) {
+  if (filters.accessTier) {
     clauses.push("o.access_pricing = ?");
-    params.push(filters.accessPricing);
+    params.push(filters.accessTier);
   }
   if (filters.language) {
     clauses.push("o.language = ?");
@@ -457,7 +457,7 @@ export function getV3Facets(db: DatabaseSync): FacetCounts {
     contentTypes: groupCol("content_type"),
     families: groupFacet("family"),
     authTiers: groupCol("auth_tier"),
-    accessPricings: groupCol("access_pricing"),
+    accessTiers: groupCol("access_pricing"),
     assetClasses: groupFacet("asset_class"),
   };
 }

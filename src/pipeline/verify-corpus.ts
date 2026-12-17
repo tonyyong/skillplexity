@@ -171,10 +171,10 @@ export async function verifyCorpusMatrix(
       const wikiRes = await assertOk("GET /objects/:id/wiki", new Request(`${base}/objects/${encodedId}/wiki`), objectId);
       let entryPath = "SKILL.md";
       if (wikiRes) {
-        const wiki = (await wikiRes.json()) as { entryPath?: string; taxonomy?: { accessPricing?: string } };
+        const wiki = (await wikiRes.json()) as { entryPath?: string; taxonomy?: { accessTier?: string } };
         if (wiki.entryPath) entryPath = wiki.entryPath;
-        if (!wiki.taxonomy?.accessPricing) {
-          failures.push({ objectId, stage: "GET /objects/:id/wiki", detail: "missing taxonomy.accessPricing" });
+        if (!wiki.taxonomy?.accessTier) {
+          failures.push({ objectId, stage: "GET /objects/:id/wiki", detail: "missing taxonomy.accessTier" });
         }
       }
 

@@ -63,7 +63,7 @@ For **Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_conf
 Search the catalog and inspect upstream sources and native install commands directly from your terminal (package source in [`packages/cli`](./packages/cli)):
 
 ```bash
-npx skillplexity search "US options volatility" --pricing free
+npx skillplexity search "US options volatility" --access-tier free
 npx skillplexity info obj:02647b4accaf8859
 ```
 
@@ -73,7 +73,7 @@ npx skillplexity info obj:02647b4accaf8859
 # Search verified investment skills
 curl -fsSG https://skillplexity.com/api/objects/search \
   --data-urlencode "q=hedge fund 13F institutional holdings" \
-  --data "market=US&accessPricing=free&limit=5"
+  --data "market=US&accessTier=free&limit=5"
 
 # Resolve a verified upstream install command for Codex / Claude Code / Antigravity / Pi / OpenClaw
 curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"

@@ -344,7 +344,7 @@ function cardToSearchResult(card: V3ObjectCard, likelihood?: number): Record<str
       authTier: card.authTier,
       authModes: authModesFromTier(card.authTier),
       costStatus: card.costStatus,
-      accessPricing: card.accessPricing,
+      accessTier: card.accessTier,
       toolCoverageMarkets: card.markets,
       methodMarkets: card.markets,
       assetClasses: card.assetClasses,
@@ -810,9 +810,9 @@ export function createV3App(opts: V3AppOptions = {}): {
       sqlClauses.push("o.auth_tier = ?");
       sqlParams.push(filters.authTier);
     }
-    if (filters.accessPricing) {
+    if (filters.accessTier) {
       sqlClauses.push("o.access_pricing = ?");
-      sqlParams.push(filters.accessPricing);
+      sqlParams.push(filters.accessTier);
     }
     if (filters.language) {
       sqlClauses.push("o.language = ?");
@@ -886,7 +886,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       contentType: c.req.query("contentType") || undefined,
       family: c.req.query("family") || undefined,
       authTier: c.req.query("authTier") || undefined,
-      accessPricing: c.req.query("accessPricing") || undefined,
+      accessTier: c.req.query("accessTier") || c.req.query("accessPricing") || undefined,
       assetClass: c.req.query("assetClass") || undefined,
       language: c.req.query("language") || undefined,
       updatedWithin: c.req.query("updatedWithin") || undefined,
@@ -896,7 +896,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       contentType: filters.contentType,
       family: filters.family,
       authTier: filters.authTier,
-      accessPricing: filters.accessPricing,
+      accessTier: filters.accessTier,
       assetClass: filters.assetClass,
       language: filters.language,
       updatedWithin: filters.updatedWithin,
@@ -1243,7 +1243,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         authTier: obj.auth_tier,
         authModes: authModesFromTier(obj.auth_tier),
         costStatus: obj.cost_status,
-        accessPricing: obj.access_pricing || "free",
+        accessTier: obj.access_pricing || "free",
         verificationLevel: obj.verification_level,
         toolCoverageMarkets: markets,
         methodMarkets: markets,
@@ -1289,11 +1289,11 @@ export function createV3App(opts: V3AppOptions = {}): {
     const market = c.req.query("market") || undefined;
     const contentType = c.req.query("contentType") || undefined;
     const authTier = c.req.query("authTier") || undefined;
-    const accessPricing = c.req.query("accessPricing") || undefined;
+    const accessTier = c.req.query("accessTier") || c.req.query("accessPricing") || undefined;
 
     const res = browseV3Objects(
       db,
-      { market, contentType, authTier, accessPricing, nameQuery: q || undefined },
+      { market, contentType, authTier, accessTier, nameQuery: q || undefined },
       page,
       limit,
     );
@@ -1305,7 +1305,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       {
         route: "browse",
         ...(q ? { query: q } : {}),
-        filters: compactFilters({ market, contentType, authTier, accessPricing }),
+        filters: compactFilters({ market, contentType, authTier, accessTier }),
         page: res.page,
         limit,
         resultCount: res.items.length,
@@ -1348,7 +1348,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       contentTypes: facets.contentTypes,
       families: facets.families,
       authTiers: facets.authTiers,
-      accessPricings: facets.accessPricings,
+      accessTiers: facets.accessTiers,
       assetClasses: facets.assetClasses,
     });
   });
@@ -1677,7 +1677,7 @@ export function createV3App(opts: V3AppOptions = {}): {
             name: card.name,
             summary: card.summary,
             versionLabel: card.primaryVersionLabel || null,
-            accessPricing: card.accessPricing,
+            accessTier: card.accessTier,
             authTier: card.authTier,
             language: card.language,
             ...(likelihood !== undefined ? { likelihood: Number(likelihood.toFixed(3)) } : {}),

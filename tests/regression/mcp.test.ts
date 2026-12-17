@@ -191,7 +191,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
   });
 
   it("matches REST /api/objects/search IDs and order for EN/ZH queries, filters, abstention, and paging", async () => {
-    const restEn = await app.request("/api/objects/search?q=EDGAR&market=US&accessPricing=free&authTier=no&limit=5&page=1");
+    const restEn = await app.request("/api/objects/search?q=EDGAR&market=US&accessTier=free&authTier=no&limit=5&page=1");
     expect(restEn.status).toBe(200);
     const restEnJson = (await restEn.json()) as { data: { objectId: string }[] };
 
@@ -204,7 +204,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         arguments: {
           query: "EDGAR",
           market: "US",
-          accessPricing: "free",
+          accessTier: "free",
           authTier: "no",
           limit: 5,
           page: 1,
@@ -281,10 +281,10 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         content?: { type: string; text: string }[];
         structuredContent?: {
           skills: {
-            objectClassification: { accessPricing: string; authTier: string; envVars: string[] };
+            objectClassification: { accessTier: string; authTier: string; envVars: string[] };
             versionScan: { dependencies: { pip: string[]; npm: string[] } | null };
             installation: { status: string; argv: string[] | null };
-            card: { schemaVersion: string; purpose: { mode: string }; completeness: { verification: string } };
+            card: { schemaVersion: string; purpose: { mode: string }; completeness: { verification: string }; runtime: { accessTier: string } };
           }[];
           errors: unknown[];
         };

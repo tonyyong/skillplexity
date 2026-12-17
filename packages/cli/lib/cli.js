@@ -32,7 +32,7 @@ const VALID_FAMILIES = new Set([
   "alternatives",
   "Neutral",
 ]);
-const VALID_PRICINGS = new Set(["free", "free_with_key", "freemium", "paid"]);
+const VALID_ACCESS_TIERS = new Set(["free", "free_with_key", "freemium", "paid"]);
 const VALID_LANGUAGES = new Set(["en", "zh", "es", "fr", "ja", "ko", "other"]);
 const VALID_UPDATED = new Set(["1d", "7d", "30d", "90d"]);
 const VALID_SORTS = new Set(["downloads", "quality", "recent"]);
@@ -338,7 +338,7 @@ export function helpText(subcommand) {
       "  --asset <value>       stock | fund_etf | bond | option | futures | commodity | crypto | fx",
       "  --type <value>        tool | knowledge | hybrid",
       "  --family <value>      value | growth | indexing | arbitrage | market-timing | charting | information | alternatives | Neutral",
-      "  --pricing <value>     free | free_with_key | freemium | paid",
+      "  --access-tier <value> free | free_with_key | freemium | paid",
       "  --lang <value>        en | zh | es | fr | ja | ko | other",
       "  --updated <value>     1d | 7d | 30d | 90d",
       "  --sort <value>        downloads | quality | recent (browse mode)",
@@ -349,7 +349,7 @@ export function helpText(subcommand) {
       "  -h, --help            Show this help message",
       "",
       "Examples:",
-      "  skillplexity search \"US options volatility\" --pricing free",
+      "  skillplexity search \"US options volatility\" --access-tier free",
       "  skillplexity search --market US --asset stock --sort downloads --limit 5",
       "  skillplexity search \"SEC 10-K earnings\" --json",
     ].join("\n");
@@ -387,7 +387,7 @@ export function helpText(subcommand) {
     `  SKILLPLEXITY_API_BASE Default API base URL (${DEFAULT_API_BASE})`,
     "",
     "Examples:",
-    "  npx skillplexity search \"DCF valuation\" --pricing free",
+    "  npx skillplexity search \"DCF valuation\" --access-tier free",
     "  npx skillplexity info obj:02647b4accaf8859",
   ].join("\n");
 }
@@ -452,7 +452,7 @@ export function parseCliArgs(argv, env = process.env) {
       assetClass: undefined,
       contentType: undefined,
       family: undefined,
-      accessPricing: undefined,
+      accessTier: undefined,
       language: undefined,
       updatedWithin: undefined,
       sort: undefined,
@@ -505,9 +505,10 @@ export function parseCliArgs(argv, env = process.env) {
           case "--family":
             opts.family = parseStrictEnum(flag, nextVal(), VALID_FAMILIES);
             break;
+          case "--access-tier":
           case "--pricing":
           case "--access-pricing":
-            opts.accessPricing = parseStrictEnum(flag, nextVal(), VALID_PRICINGS);
+            opts.accessTier = parseStrictEnum(flag, nextVal(), VALID_ACCESS_TIERS);
             break;
           case "--lang":
           case "--language":
@@ -757,7 +758,10 @@ export function formatSearchOutput(payload, opts) {
     const rank = (page - 1) * Number(payload.limit || opts.limit || 10) + idx + 1;
     const name = sanitizeTerminalText(item.name || item.objectId, 90);
     const id = sanitizeTerminalText(item.objectId || "", 80);
-    const pricing = sanitizeTerminalText(item.taxonomy?.accessPricing || "free", 24);
+    const accessTier = sanitizeTerminalText(
+      item.taxonomy?.accessTier || item.taxonomy?.accessPricing || "free",
+      24,
+    );
     const contentType = sanitizeTerminalText(item.taxonomy?.contentType || "", 24);
     const markets = Array.isArray(item.taxonomy?.toolCoverageMarkets)
       ? item.taxonomy.toolCoverageMarkets.map((m) => sanitizeTerminalText(m, 16)).filter(Boolean)
@@ -771,7 +775,7 @@ export function formatSearchOutput(payload, opts) {
         ? ` | match ${(item.likelihood * 100).toFixed(0)}%`
         : "";
     const meta = [
-      pricing,
+      accessTier,
       contentType,
       markets.length ? markets.join(",") : null,
       assets.length ? assets.join(",") : null,
@@ -822,9 +826,10 @@ export function formatInfoOutput(obj, wiki, installOptions, opts, versionSources
     lines.push(`Version:    ${verText}`);
   }
   lines.push(`Downloads:  ${formatNumber(obj.downloads ?? 0)}`);
-  if (taxonomy.accessPricing || taxonomy.contentType) {
+  const rawAccessTier = taxonomy.accessTier || taxonomy.accessPricing;
+  if (rawAccessTier || taxonomy.contentType) {
     const access = [
-      taxonomy.accessPricing ? sanitizeTerminalText(taxonomy.accessPricing, 24) : null,
+      rawAccessTier ? sanitizeTerminalText(rawAccessTier, 24) : null,
       taxonomy.contentType ? sanitizeTerminalText(taxonomy.contentType, 24) : null,
     ]
       .filter(Boolean)
@@ -913,7 +918,7 @@ export async function runCli(argv, io = {}) {
       if (opts.assetClass) params.set("assetClass", opts.assetClass);
       if (opts.contentType) params.set("contentType", opts.contentType);
       if (opts.family) params.set("family", opts.family);
-      if (opts.accessPricing) params.set("accessPricing", opts.accessPricing);
+      if (opts.accessTier) params.set("accessTier", opts.accessTier);
       if (opts.language) params.set("language", opts.language);
       if (opts.updatedWithin) params.set("updatedWithin", opts.updatedWithin);
       if (opts.sort) params.set("sort", opts.sort);

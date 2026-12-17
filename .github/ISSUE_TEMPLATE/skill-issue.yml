@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Report a broken upstream URL, install command error, inaccurate language/market/category tag, or access/pricing mismatch for an indexed skill. For author takedown or opt-out requests, use the Content Removal template instead.
+        Report a broken upstream URL, install command error, inaccurate language/market/category tag, or access tier / API key mismatch for an indexed skill. For author takedown or opt-out requests, use the Content Removal template instead.
   - type: dropdown
     id: category
     attributes:
@@ -15,7 +15,7 @@ body:
         - Broken or 404 upstream link
         - Install command does not work
         - Wrong category, market, or language
-        - Access, API key, or pricing mismatch
+        - Access tier or API key requirement mismatch
         - Other catalog issue
     validations:
       required: true

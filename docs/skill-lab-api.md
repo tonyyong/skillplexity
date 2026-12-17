@@ -30,7 +30,7 @@ These were point-in-time metadata and code audits. Use synthetic fixtures in CI 
 
 ## Request flow
 
-1. The agent maps explicit constraints to filters and keeps the task in the query. For the example, use `market=US`, `accessPricing=free`, and `authTier=no`. Leave unstated constraints unset. A preference can guide ranking without becoming a mandatory filter.
+1. The agent maps explicit constraints to filters and keeps the task in the query. For the example, use `market=US`, `accessTier=free`, and `authTier=no`. Leave unstated constraints unset. A preference can guide ranking without becoming a mandatory filter.
 2. Search once. Preserve server order, show up to three matches, and explain any uncertainty. A summary mentioning financial reports alone does not prove multi-year comparison. Never relax a hard constraint silently.
 3. Resolve the chosen object and exact version for the target agent. Probe only candidate sources for this version. If none qualifies, show the reason and offer the next candidate.
 4. Display the publisher, page, version, known access requirements, license when present, target agent, and local scope. Ask before installing. On refusal, stop. When no terminal is available, give the reviewed handoff to the user.
@@ -45,7 +45,7 @@ Use the single canonical apex origin `https://skillplexity.com` (with `www.skill
 ```sh
 curl -G https://skillplexity.com/api/objects/search \
   --data-urlencode 'q=Compare three years of 10-K financial ratios' \
-  --data 'market=US&accessPricing=free&authTier=no&limit=5&page=1'
+  --data 'market=US&accessTier=free&authTier=no&limit=5&page=1'
 ```
 
 `GET /api/objects/search` and `GET /objects/search` share the exact same handler and rate-limit bucket. The primary version is the first entry in the current search card (`versions[0].versionId`). Later entries may be synthetic placeholders such as `v2`. Obtain real alternative version IDs from `GET /api/objects/:objectId` (shared with `GET /objects/:objectId`). Pass the selected identity forward even if the primary changes between calls. Hybrid `total` counts verified results so far. Page with `hasMore`. On `abstained`, return an empty shortlist with a suggestion to refine the task. FTS-only results can lack `likelihood`. Never invent a score.
@@ -146,7 +146,7 @@ Two read-only tools:
 
 | Tool | Input (strict schema, unknown keys rejected) | Output (`structuredContent` + dual-content text) |
 | --- | --- | --- |
-| `search_skills` | Required trimmed `query` (1..500 chars). Optional `market`, `assetClass`, `contentType`, `family`, `authTier`, `accessPricing`, `language`, `updatedWithin` using [API enums](api.md), plus pre-install card filters (`mode`, `dataInput`, `maxSideEffects`, `maxExecutionRisk`, `excludeOsBlockers`). Optional integer `page` (default `1`, min `1`), integer `limit` (default `5`, `1..10`). | `results[]` (`objectId`, `versionId`, `name`, `summary`, `versionLabel`, `accessPricing`, `authTier`, `language`, optional `likelihood`, compact `card`), plus `page`, `hasMore`, `abstained`, and optional `zeroHitDiagnostics`. |
+| `search_skills` | Required trimmed `query` (1..500 chars). Optional `market`, `assetClass`, `contentType`, `family`, `authTier`, `accessTier`, `language`, `updatedWithin` using [API enums](api.md), plus pre-install card filters (`mode`, `dataInput`, `maxSideEffects`, `maxExecutionRisk`, `excludeOsBlockers`). Optional integer `page` (default `1`, min `1`), integer `limit` (default `5`, `1..10`). | `results[]` (`objectId`, `versionId`, `name`, `summary`, `versionLabel`, `accessTier`, `authTier`, `language`, optional `likelihood`, compact `card`), plus `page`, `hasMore`, `abstained`, and optional `zeroHitDiagnostics`. |
 | `inspect_skills` | Required `objectIds` array (1..5 canonical IDs). Optional `versionId` (single-object only) and `agent` (`codex` \| `claude-code` \| `openclaw` \| `antigravity` \| `pi`). | `structuredContent`: `{ skills[], errors[] }` with full `skill-card@1` JSON, `installation`, `objectClassification`, and `versionScan` (`dependencies: { pip: string[], npm: string[] } \| null`). `content[0].text`: standardized copyright-safe Mini Skill Card Markdown rendered deterministically from `card`. |
 
 Implementation rules for MCP tools:

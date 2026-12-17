@@ -61,16 +61,13 @@ Choose the transport available in your environment:
 
 ## Step 2: Pre-Check Quality & Constraints Before Recommending
 
-**Do not recommend a skill based solely on search titles or popularity.** Preserve server ranking order, inspect the top 2–5 promising candidates together, and verify their `skill-card@1` profile:
+**Do not recommend a skill based solely on search titles or popularity.** Preserve server ranking order and run all 5 pre-install verification gates below before recommending:
 
-* **Remote MCP**: call `inspect_skills` with `{ objectIds: [id1, id2, ...], agent }` (up to 5 IDs in one batch; omit `agent` if unknown; pass `versionId` only when inspecting a single `objectId`). Read both `structuredContent.skills` and the rendered Mini Skill Card Markdown.
-* **CLI**: `npx skillplexity info <objectId>`
-* **Direct REST API**:
-  ```sh
-  curl -fsSG "https://skillplexity.com/api/objects/${OBJECT_ID}/install" \
-    --data-urlencode "versionId=${VERSION_ID}" \
-    --data "agent=${TARGET_AGENT}"
-  ```
+* **Remote MCP (required for all 5 gates)**: call `inspect_skills` with `{ objectIds: [id1, id2, ...], agent }` (up to 5 IDs in one batch; omit `agent` if unknown; pass `versionId` only when inspecting a single `objectId`). Returns the complete structured `skill-card@1` (`card`), normalized `versionScan.dependencies`, `objectClassification`, verified `installation` handoff, and the rendered Mini Skill Card Markdown needed for all 5 gates.
+* **Partial fallback when MCP is unavailable (CLI / REST)**:
+  * **CLI**: `npx skillplexity info <objectId> [--version <versionId>] --json` returns `{ object, wiki, installOptions }` via `GET /objects/:id` and `GET /objects/:id/wiki`, covering catalog classification, `envVars`, `versions[].skillId`, source links, and local `installOptions`.
+  * **REST**: `GET /api/objects/:id/install` returns verified `installation` handoff (`status`, `argv`, `sourceUrl`); combine with `GET /objects/:id` + `GET /objects/:id/wiki` (classification, `versions[].skillId`, `envVars`), `GET /skills/:id/access` (`skill-access@1` using a specific version's `skillId` — passing an object ID resolves to the primary version only), and `GET /skills/:id` (`package.files` metadata).
+  * Note: CLI and REST do not return `skill-card@1` (`completeness.status`, `implementationQuality`, `runtime.packages.osBlockers`, `runtime.sideEffects`, `executionRisk`), so if you need any of those safety/completeness gates, use Remote MCP `inspect_skills` or explicitly state which gates were not verified.
 
 Check these 5 pre-install gates before recommending a candidate:
 

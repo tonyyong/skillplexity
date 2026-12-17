@@ -30,6 +30,8 @@ import {
   extractStaticFacts,
   readPackageTextEntriesFromZip,
   resolvePackageZipFile,
+  validateSkillCardSemantics,
+  verifyPackageZipIntegrity,
   type SkillCardLlmSemantics,
   type SkillCardStaticFacts,
 } from "../core/skill-card.js";
@@ -629,16 +631,134 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   );
 
   if (metadataRefreshes.length > 0) {
+    const selRefreshVer = v3Db.prepare(
+      `SELECT o.object_id, o.name, o.summary, o.language, o.access_pricing, o.last_updated,
+              v.version_id, v.skill_md, v.entry_path, v.root_dir, v.file_tree_json, v.zip_key,
+              v.package_sha256, v.skill_md_sha256, v.llm_semantics_json
+       FROM object_versions v
+       JOIN objects o ON o.object_id = v.object_id
+       WHERE v.version_id = ?`,
+    );
+    const selRefreshSources = v3Db.prepare(
+      "SELECT version_id, platform, url, raw_id FROM object_sources WHERE object_id = ?",
+    );
+    const selRefreshFacets = v3Db.prepare(
+      "SELECT facet_type, value FROM object_facets WHERE object_id = ?",
+    );
+    const recompiledCards = new Map<string, { staticFactsJson: string; skillCardJson: string }>();
+
+    for (const m of metadataRefreshes) {
+      if (m.accessProfileJson === null) continue;
+      const row = selRefreshVer.get(m.versionId) as
+        | {
+            object_id: string;
+            name: string;
+            summary: string;
+            language: string;
+            access_pricing: string;
+            last_updated: string;
+            version_id: string;
+            skill_md: string;
+            entry_path: string | null;
+            root_dir: string;
+            file_tree_json: string;
+            zip_key: string | null;
+            package_sha256: string | null;
+            skill_md_sha256: string | null;
+            llm_semantics_json: string | null;
+          }
+        | undefined;
+      if (!row) continue;
+
+      try {
+        const localZip = resolvePackageZipFile(row.zip_key, PACKAGES_DIR);
+        let zipEntries = null;
+        if (
+          localZip &&
+          verifyPackageZipIntegrity(localZip, {
+            rootDir: row.root_dir,
+            entryPath: row.entry_path,
+            packageSha256: row.package_sha256,
+            skillMdSha256: row.skill_md_sha256,
+          })
+        ) {
+          try {
+            zipEntries = readPackageTextEntriesFromZip(localZip, row.root_dir);
+          } catch {
+            zipEntries = null;
+          }
+        }
+        const { staticFacts, promptContext } = extractStaticFacts({
+          name: row.name,
+          language: row.language || "en",
+          skillMd: row.skill_md,
+          entryPath: row.entry_path,
+          fileTreeJson: row.file_tree_json,
+          accessProfileJson: m.accessProfileJson,
+          zipEntries,
+        });
+        let llmSemantics: SkillCardLlmSemantics | null = null;
+        if (row.llm_semantics_json) {
+          try {
+            const parsed = JSON.parse(row.llm_semantics_json) as unknown;
+            const checked = validateSkillCardSemantics(parsed);
+            if (checked.ok) llmSemantics = checked.semantics;
+          } catch {
+          }
+        }
+        const srcs = selRefreshSources.all(row.object_id) as {
+          version_id: string | null;
+          platform: string;
+          url: string;
+          raw_id: string;
+        }[];
+        const facets = selRefreshFacets.all(row.object_id) as { facet_type: string; value: string }[];
+        const installSummary = deriveInstallSummaryFromSources(
+          srcs.map((s) => ({ versionId: s.version_id, platform: s.platform, url: s.url, rawId: s.raw_id })),
+          row.version_id,
+        );
+        const card = compileSkillCardV1(staticFacts, llmSemantics, {
+          objectId: row.object_id,
+          versionId: row.version_id,
+          name: row.name,
+          language: row.language || "en",
+          summaryFallback: row.summary,
+          tagsFallback: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
+          indexedAt: (row.last_updated || new Date().toISOString()).slice(0, 10),
+          accessTier: row.access_pricing || "free",
+          markets: facets.filter((f) => f.facet_type === "market").map((f) => f.value),
+          assetClasses: facets.filter((f) => f.facet_type === "asset_class").map((f) => f.value),
+          family: facets.find((f) => f.facet_type === "family")?.value ?? "Neutral",
+          installReadiness: installSummary.readiness,
+          installMethods: installSummary.methods,
+          groundingText: promptContext.groundingText,
+        });
+        recompiledCards.set(m.versionId, {
+          staticFactsJson: JSON.stringify(staticFacts),
+          skillCardJson: JSON.stringify(card),
+        });
+      } catch {
+      }
+    }
+
     v3Db.exec("BEGIN");
     try {
       const updObjStats = v3Db.prepare("UPDATE objects SET downloads = ?, installs = MAX(installs, ?) WHERE object_id = ?");
       const updVerAccess = v3Db.prepare(
-        "UPDATE object_versions SET access_profile_json = ?, skill_card_json = NULL WHERE version_id = ?",
+        "UPDATE object_versions SET access_profile_json = ?, static_facts_json = NULL, skill_card_json = NULL WHERE version_id = ?",
+      );
+      const updVerAccessWithCard = v3Db.prepare(
+        "UPDATE object_versions SET access_profile_json = ?, static_facts_json = ?, skill_card_json = ? WHERE version_id = ?",
       );
       for (const m of metadataRefreshes) {
         updObjStats.run(m.downloads, m.installs, m.objectId);
         if (m.accessProfileJson !== null) {
-          updVerAccess.run(m.accessProfileJson, m.versionId);
+          const compiled = recompiledCards.get(m.versionId);
+          if (compiled) {
+            updVerAccessWithCard.run(m.accessProfileJson, compiled.staticFactsJson, compiled.skillCardJson, m.versionId);
+          } else {
+            updVerAccess.run(m.accessProfileJson, m.versionId);
+          }
         }
         refreshedMetadata += 1;
       }
@@ -906,22 +1026,48 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       const accessProfile = accessProfileFor(pv.skill.id);
       const localZip = resolvePackageZipFile(pv.ext.zipPath, PACKAGES_DIR);
       let zipEntries = null;
-      if (localZip) {
+      if (
+        localZip &&
+        verifyPackageZipIntegrity(localZip, {
+          rootDir: pv.skill.package?.rootDir ?? "",
+          entryPath: pv.ext.entryPath,
+          packageSha256: pv.packageSha256,
+          skillMdSha256: pv.skillMdSha256,
+        })
+      ) {
         try {
           zipEntries = readPackageTextEntriesFromZip(localZip, pv.skill.package?.rootDir ?? "");
         } catch {
           zipEntries = null;
         }
       }
-      const { staticFacts, promptContext } = extractStaticFacts({
-        name: c.obj.name,
-        language: derived.language,
-        skillMd: pv.ext.skillMd,
-        entryPath: pv.ext.entryPath,
-        fileTreeJson: JSON.stringify(pv.ext.files),
-        accessProfileJson: accessProfile ? JSON.stringify(accessProfile) : null,
-        zipEntries,
-      });
+      let extracted: ReturnType<typeof extractStaticFacts>;
+      try {
+        extracted = extractStaticFacts({
+          name: c.obj.name,
+          language: derived.language,
+          skillMd: pv.ext.skillMd,
+          entryPath: pv.ext.entryPath,
+          fileTreeJson: JSON.stringify(pv.ext.files),
+          accessProfileJson: accessProfile ? JSON.stringify(accessProfile) : null,
+          zipEntries,
+        });
+      } catch (err) {
+        console.warn(
+          `[daily-v3] Static package extraction fallback to metadata-only for "${c.obj.name}":`,
+          err instanceof Error ? err.message : String(err),
+        );
+        extracted = extractStaticFacts({
+          name: c.obj.name,
+          language: derived.language,
+          skillMd: pv.ext.skillMd,
+          entryPath: pv.ext.entryPath,
+          fileTreeJson: "[]",
+          accessProfileJson: null,
+          zipEntries: null,
+        });
+      }
+      const { staticFacts, promptContext } = extracted;
 
       let llmSemantics: SkillCardLlmSemantics | null = null;
       try {

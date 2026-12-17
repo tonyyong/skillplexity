@@ -103,7 +103,7 @@ Error body format: `{"error":{"code":"unknown_version","message":"Version does n
 
 ## Source resolution
 
-Build a shared resolver in `src/server/install.ts` used by both REST and MCP. Use a strict canonical lookup directly against `objects` and `object_versions` (never reusing the legacy fallback in `resolveObjectAndVersion`), and query `object_sources` with both `object_id` and `version_id`. Never fall back to other versions' sources for installation. Exclude rows with `version_id IS NULL` from command generation. Recheck catalog membership (`objects`) and takedown exclusions (`excluded_fingerprints` and `data/opt-out-sources.json`) on every request before using cached provider evidence. Do not change the SQLite schema.
+Build a shared resolver in `src/server/install.ts` used by both REST and MCP. Use a strict canonical lookup directly against `objects` and `object_versions` (never reusing the legacy fallback in `resolveObjectAndVersion`), and query `object_sources` with both `object_id` and `version_id`. Never fall back to other versions' sources for installation. Exclude rows with `version_id IS NULL` from command generation. Recheck catalog membership (`objects`) and takedown exclusions (`excluded_fingerprints` and `data/opt-out-sources.json`) on every request before using cached provider evidence. Reuse the canonical `objects`, `object_versions`, and `object_sources` tables without changing primary identity keys (`object_versions` also stores three nullable `skill-card@1` cache columns: `static_facts_json`, `llm_semantics_json`, and `skill_card_json`).
 
 To ensure multi-version updates on version-invariant platforms (ClawHub, SkillHub, branch-based SkillsMP) always retain version-scoped source rows, `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)` and computes `objects.source_count` from distinct `(platform, url)` pairs.
 
@@ -151,7 +151,7 @@ Two read-only tools:
 
 Implementation rules for MCP tools:
 * Invoke the shared in-process search handler directly (never calling the public host over the network).
-* Read `object_versions.access_profile_json` directly from the resolved `(objectId, versionId)` row so unscanned versions strictly report `dependencies: null` instead of `/skills/:id/access`'s synthesized empty arrays.
+* Derive `versionScan.dependencies` from `card.runtime.packages` (`{ pip, npm }`) when `card.completeness.packageSource === "zip"`, otherwise fall back to `object_versions.access_profile_json` from the resolved `(objectId, versionId)` row (strictly reporting `dependencies: null` when neither scanned packages nor an access scan exists).
 * Exclude file manifests (`file_tree_json`), `zip_key`, internal storage paths, raw scanner evidence, and raw `SKILL.md` text from all tool outputs.
 * Keep MCP protocol errors (invalid JSON-RPC, bad method, bad Origin) distinct from MCP tool execution errors (`isError: true` on unknown object/version or rate-limited tool calls).
 

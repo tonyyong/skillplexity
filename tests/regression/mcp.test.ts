@@ -3,10 +3,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEMO_DB_PATH } from "../../src/core/db.js";
+import { DEMO_DB_PATH, openV3Db } from "../../src/core/db.js";
 import type { GeminiV3Client } from "../../src/core/gemini-client.js";
 import { createV3App } from "../../src/server/api.js";
-import type { ProviderProbeFetcher } from "../../src/server/install.js";
+import { InstallResolver, type ProviderProbeFetcher } from "../../src/server/install.js";
+import { createSkillplexityMcpHandler } from "../../src/server/mcp.js";
+import { SlidingWindowRateLimiter } from "../../src/server/rate-limit.js";
 
 const COMMIT_SEC = "c".repeat(40);
 
@@ -490,6 +492,273 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       expect(Number(r3.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
     } finally {
       limited.db.close();
+    }
+  });
+
+  it("paginates safety-filtered search across pages and strips unvalidated methods on link_only inspect", async () => {
+    const db = openV3Db(testDbPath, false);
+    try {
+      const secRow = db
+        .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
+        .get(secObjectId) as { primary_version_id: string };
+      const hostRow = db
+        .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
+        .get(hostileObjectId) as { primary_version_id: string };
+
+      const makeCard = (objectId: string, sideEffects: string) =>
+        JSON.stringify({
+          schemaVersion: "skill-card@1",
+          objectId,
+          versionId: secRow.primary_version_id,
+          name: "Test Skill",
+          language: "en",
+          indexedAt: "2026-12-17",
+          purpose: {
+            summary: "Test",
+            capabilities: [],
+            limitations: [],
+            mode: "runnable_script",
+            dataInput: "built_in_fetcher",
+            tags: [],
+          },
+          completeness: {
+            status: "complete",
+            scriptsCount: 1,
+            hasManifest: true,
+            packageSource: "zip",
+            implementationQuality: "real_implementation",
+            docCodeDriftDetected: false,
+            docCodeDriftNote: "",
+            warnings: [],
+            verification: "static_only",
+          },
+          runtime: {
+            engines: ["python"],
+            packages: { weight: "light", hasManifest: true, pip: [], npm: [], osBlockers: [] },
+            accessTier: "free",
+            credentials: [],
+            domains: [],
+            sideEffects,
+            localWritePaths: [],
+          },
+          install: {
+            readiness: "needs_cli_bootstrap",
+            methods: [
+              {
+                source: "stale-mirror",
+                matchesPrimaryVersion: false,
+                command: null,
+                sourceUrl: "https://stale-mirror.example/other-version",
+              },
+            ],
+            quickStartHints: [],
+          },
+          domain: {
+            finance: {
+              markets: ["US"],
+              assetClasses: ["equities"],
+              family: "Neutral",
+              dataProviders: [],
+              executionRisk: "none",
+            },
+          },
+        });
+
+      db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?").run(
+        makeCard(hostileObjectId, "external_mutation"),
+        hostRow.primary_version_id,
+      );
+      db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?").run(
+        makeCard(secObjectId, "read_only"),
+        secRow.primary_version_id,
+      );
+
+      const mcpHandler = createSkillplexityMcpHandler({
+        db,
+        installResolver: new InstallResolver({
+          fetchProvider: () => Promise.resolve({ status: 404, bodyText: "" }),
+        }),
+        ingressLimiter: new SlidingWindowRateLimiter({ maxRequests: 100, windowMs: 60_000 }),
+        executeSearch: (_query, _filters, page) =>
+          Promise.resolve(
+            page === 1
+              ? {
+                  page,
+                  results: Array.from({ length: 40 }, () => ({
+                    objectId: hostileObjectId,
+                    versionId: hostRow.primary_version_id,
+                    versionLabel: "1.0.0",
+                    name: "Hostile",
+                    summary: "Mutating",
+                    language: "zh",
+                    authTier: "no",
+                    accessTier: "free",
+                  })),
+                  hasMore: true,
+                  abstained: false,
+                }
+              : {
+                  page,
+                  results: [
+                    {
+                      objectId: secObjectId,
+                      versionId: secRow.primary_version_id,
+                      versionLabel: "1.0.0",
+                      name: "SEC EDGAR",
+                      summary: "Safe",
+                      language: "en",
+                      authTier: "no",
+                      accessTier: "free",
+                    },
+                  ],
+                  hasMore: false,
+                  abstained: false,
+                },
+          ),
+      });
+
+      const pageSearchRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 30,
+            method: "tools/call",
+            params: {
+              name: "search_skills",
+              arguments: { query: "SEC EDGAR", maxSideEffects: "read_only", limit: 5, page: 1 },
+            },
+          }),
+        }),
+      );
+      expect(pageSearchRes.status).toBe(200);
+      const pageSearchJson = (await pageSearchRes.json()) as {
+        result?: { structuredContent?: { results: { objectId: string }[]; hasMore: boolean } };
+      };
+      expect(pageSearchJson.result?.structuredContent?.results.map((r) => r.objectId)).toEqual([secObjectId]);
+      expect(pageSearchJson.result?.structuredContent?.hasMore).toBe(false);
+
+      const zeroBoundRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 32,
+            method: "tools/call",
+            params: {
+              name: "search_skills",
+              arguments: { query: "SEC EDGAR", maxSideEffects: "read_only", limit: 5, page: 2 },
+            },
+          }),
+        }),
+      );
+      expect(zeroBoundRes.status).toBe(200);
+      const zeroBoundJson = (await zeroBoundRes.json()) as {
+        result?: { structuredContent?: { results: { objectId: string }[]; hasMore: boolean } };
+      };
+      expect(zeroBoundJson.result?.structuredContent?.results).toEqual([]);
+      expect(zeroBoundJson.result?.structuredContent?.hasMore).toBe(false);
+
+      const inspectRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 31,
+            method: "tools/call",
+            params: {
+              name: "inspect_skills",
+              arguments: { objectIds: [secObjectId], agent: "openclaw" },
+            },
+          }),
+        }),
+      );
+      expect(inspectRes.status).toBe(200);
+      const inspectJson = (await inspectRes.json()) as {
+        result?: {
+          structuredContent?: {
+            skills: { card: { install: { methods: { sourceUrl: string | null }[] } } }[];
+          };
+        };
+      };
+      const methods = inspectJson.result?.structuredContent?.skills[0]?.card.install.methods ?? [];
+      expect(methods.some((m) => m.sourceUrl?.includes("stale-mirror.example"))).toBe(false);
+
+      const orderDocRow = db
+        .prepare("SELECT object_id, primary_version_id, name, summary FROM objects ORDER BY object_id ASC LIMIT 1")
+        .get() as { object_id: string; primary_version_id: string; name: string; summary: string };
+      db.prepare("UPDATE object_versions SET skill_md = ?, skill_card_json = NULL WHERE version_id = ?").run(
+        "Use exchange.create_order() for live trades.",
+        orderDocRow.primary_version_id,
+      );
+      const orderInspectRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 33,
+            method: "tools/call",
+            params: {
+              name: "inspect_skills",
+              arguments: { objectIds: [orderDocRow.object_id], agent: "openclaw" },
+            },
+          }),
+        }),
+      );
+      expect(orderInspectRes.status).toBe(200);
+      const orderInspectJson = (await orderInspectRes.json()) as {
+        result?: {
+          structuredContent?: {
+            skills: {
+              card: {
+                runtime: { sideEffects: string };
+                domain: { finance: { executionRisk: string } };
+              };
+            }[];
+          };
+        };
+      };
+      const orderCard = orderInspectJson.result?.structuredContent?.skills[0]?.card;
+      expect(orderCard?.runtime.sideEffects).toBe("unverified");
+      expect(orderCard?.domain.finance.executionRisk).toBe("unverified");
+
+      const staleHintCard = makeCard(hostileObjectId, "read_only");
+      const parsedStale = JSON.parse(staleHintCard) as { install: { quickStartHints: string[] } };
+      parsedStale.install.quickStartHints = ['node --eval="process.exitCode=1" dir/run.py'];
+      db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?").run(
+        JSON.stringify(parsedStale),
+        hostRow.primary_version_id,
+      );
+      const staleInspectRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 34,
+            method: "tools/call",
+            params: {
+              name: "inspect_skills",
+              arguments: { objectIds: [hostileObjectId], agent: "openclaw" },
+            },
+          }),
+        }),
+      );
+      expect(staleInspectRes.status).toBe(200);
+      const staleInspectJson = (await staleInspectRes.json()) as {
+        result?: {
+          structuredContent?: {
+            skills: { card: { install: { quickStartHints: string[] } } }[];
+          };
+        };
+      };
+      expect(staleInspectJson.result?.structuredContent?.skills[0]?.card.install.quickStartHints).toEqual([]);
+    } finally {
+      db.close();
     }
   });
 });

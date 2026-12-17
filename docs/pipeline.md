@@ -50,7 +50,7 @@ For every new or modified skill version:
 
 1. **Classification (`gemini-decision-2`, prompt `v3.5`)**: Single prefill call scoring admission (`is_investment >= 0.50`, `is_substantive >= 0.40`), `quality_score`, `content_type`, `requires_credentials`, `pricing_model`, `primary_language`, 5 geographic markets, 8 asset classes, and 8 investment philosophies. Because daily refresh is incremental, unchanged existing records retain their previous classification until modified or explicitly re-classified, and previously excluded fingerprints and source URLs remain skipped.
 2. **Hard Purge of Rejected Candidates**: Skills failing admission (non-investment, empty husks missing referenced scripts/CSVs, hardcoded local Windows paths, or paywall-only shells) are never admitted to `objects`; their fingerprints are logged in `excluded_fingerprints` and temporary staging artifacts are deleted.
-3. **Summary & Tags (`gemini-3.5-flash-lite`)**: Called via the Gemini Interactions API (`POST /v1/interactions`, `store: false`, JSON schema output) **only** for newly admitted skills that lack a concise summary.
+3. **`skill-card@1` Semantics, Summary & Tags (`gemini-3.5-flash-lite`)**: Runs `extractStaticFacts()` + `extractSkillCardSemantics()` (`POST /v1/interactions`, `store: false`, JSON schema output) once per newly admitted primary version, storing decoupled `static_facts_json`, `llm_semantics_json`, and post-lineage compiled `skill_card_json` (falling back to static-only on transient errors). Existing catalogs can be backfilled or deterministically recompiled with `npm run backfill-cards`.
 4. **Embedding (`gemini-embedding-2`)**: Generates an L2-normalized 768-dimensional vector over structured metadata + `SKILL.md` head and quantizes it to a 768-byte `Int8` blob.
 
 ### Step 5 — Safe Storage Commit & Structured Reporting
@@ -82,8 +82,13 @@ npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 npx tsx src/pipeline/repair-sources.ts --dry-run
 npx tsx src/pipeline/repair-sources.ts --resolve-skillhub --resolve-clawhub --pin-github
 
-# Atomically export a metadata-only public snapshot (runs pre-export DB audit by default; pass --skip-audit to override)
+# Atomically export a metadata-only public snapshot (strips raw SKILL.md/static_facts/llm_semantics, preserves skill_card_json; runs pre-export DB audit by default)
 npm run export-public-db -- --out data/corpus/skills-public-index.db
+
+# Backfill or deterministically recompile pre-install skill-card@1 cards (resumable, runnable-first default)
+npm run backfill-cards -- --tier=runnable-first --concurrency=12
+npm run backfill-cards -- --provider=anthropic-compat --model=<model-id> --tier=runnable-first --concurrency=4
+npm run backfill-cards -- --reconcile-only
 
 # Layer 1: Full-corpus SQLite invariant gate (zero API keys, ~1s on 9,300+ objects)
 npm run audit-db -- --db=data/corpus/skills-v3.db

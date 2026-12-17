@@ -88,6 +88,9 @@ export function initV3Schema(db: DatabaseSync): void {
       skill_md_sha256 TEXT,
       frontmatter_name TEXT,
       access_profile_json TEXT,
+      static_facts_json TEXT,
+      llm_semantics_json TEXT,
+      skill_card_json TEXT,
       FOREIGN KEY (object_id) REFERENCES objects(object_id) ON DELETE CASCADE
     );
 
@@ -176,6 +179,15 @@ export function initV3Schema(db: DatabaseSync): void {
   }
   if (!cols.has("frontmatter_name")) {
     db.exec("ALTER TABLE object_versions ADD COLUMN frontmatter_name TEXT");
+  }
+  if (!cols.has("static_facts_json")) {
+    db.exec("ALTER TABLE object_versions ADD COLUMN static_facts_json TEXT");
+  }
+  if (!cols.has("llm_semantics_json")) {
+    db.exec("ALTER TABLE object_versions ADD COLUMN llm_semantics_json TEXT");
+  }
+  if (!cols.has("skill_card_json")) {
+    db.exec("ALTER TABLE object_versions ADD COLUMN skill_card_json TEXT");
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_versions_clean_sha ON object_versions(clean_package_sha256)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_versions_fm_name ON object_versions(frontmatter_name)");

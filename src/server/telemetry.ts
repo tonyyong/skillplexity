@@ -23,6 +23,7 @@ export type TelemetryEventName =
   | "install_resolve"
   | "mcp_search"
   | "mcp_get_skill"
+  | "mcp_inspect_skills"
   | "mcp_rpc"
   | "catalog_meta"
   | "copy_install"

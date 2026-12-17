@@ -36,7 +36,7 @@ Then ask your agent naturally:
 
 ### 2. Connect Remote MCP (`https://skillplexity.com/mcp`)
 
-Read-only Streamable HTTP MCP server exposing `search_skills` and `get_skill`:
+Read-only Streamable HTTP MCP server exposing `search_skills` and `inspect_skills` (`skill-card@1` JSON + templated Mini Skill Card Markdown):
 
 ```bash
 # Claude Code (one-liner)
@@ -141,6 +141,7 @@ npm test
 npm run typecheck
 npm run lint
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
+npm run backfill-cards -- --reconcile-only  # Recompile skill-card@1 deterministically (supports --provider=gemini|anthropic-compat, --tier, --concurrency)
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
 npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH)
 ```

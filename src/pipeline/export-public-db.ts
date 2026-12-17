@@ -77,7 +77,33 @@ export function exportPublicIndexDb(
   db.exec("PRAGMA journal_mode = DELETE");
   db.exec("BEGIN");
   try {
-    db.exec("UPDATE object_versions SET skill_md = '', zip_key = NULL");
+    const verCols = new Set(
+      (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+    );
+    const stripAssignments = ["skill_md = ''", "zip_key = NULL"];
+    if (verCols.has("static_facts_json")) stripAssignments.push("static_facts_json = NULL");
+    if (verCols.has("llm_semantics_json")) stripAssignments.push("llm_semantics_json = NULL");
+    db.exec(`UPDATE object_versions SET ${stripAssignments.join(", ")}`);
+
+    const accessRows = db
+      .prepare("SELECT version_id, access_profile_json FROM object_versions WHERE access_profile_json IS NOT NULL")
+      .all() as { version_id: string; access_profile_json: string }[];
+    const updAccess = db.prepare("UPDATE object_versions SET access_profile_json = ? WHERE version_id = ?");
+    for (const row of accessRows) {
+      try {
+        const parsed = JSON.parse(row.access_profile_json) as Record<string, unknown>;
+        if (
+          parsed.external_api &&
+          typeof parsed.external_api === "object" &&
+          !Array.isArray(parsed.external_api)
+        ) {
+          const ext = parsed.external_api as Record<string, unknown>;
+          parsed.external_api = { required: Boolean(ext.required), evidence: [] };
+          updAccess.run(JSON.stringify(parsed), row.version_id);
+        }
+      } catch {
+      }
+    }
     db.exec("DELETE FROM excluded_fingerprints");
     db.exec("DELETE FROM objects_fts");
 

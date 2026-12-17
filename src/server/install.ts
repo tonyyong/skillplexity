@@ -62,6 +62,7 @@ export interface CanonicalVersionRow {
   file_tree_json: string;
   frontmatter_name: string | null;
   access_profile_json: string | null;
+  skill_card_json: string | null;
 }
 
 export interface VersionSourceRow {
@@ -693,10 +694,14 @@ export class InstallResolver {
     }
 
     const targetVersionId = requestedVersionId ? requestedVersionId.trim() : obj.primary_version_id;
+    const versionCols = new Set(
+      (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+    );
+    const skillCardExpr = versionCols.has("skill_card_json") ? "skill_card_json" : "NULL AS skill_card_json";
     const version = db
       .prepare(
         `SELECT version_id, object_id, skill_id, version_label, entry_path, root_dir,
-                file_tree_json, frontmatter_name, access_profile_json
+                file_tree_json, frontmatter_name, access_profile_json, ${skillCardExpr}
          FROM object_versions
          WHERE object_id = ? AND version_id = ?`,
       )

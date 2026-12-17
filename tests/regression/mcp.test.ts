@@ -156,7 +156,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("supports MCP initialize and lists read-only search_skills and get_skill tools", async () => {
+  it("supports MCP initialize and lists read-only search_skills and inspect_skills tools", async () => {
     const initRes = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 1,
@@ -186,7 +186,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       result?: { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] };
     };
     const names = listJson.result?.tools.map((t) => t.name) ?? [];
-    expect(names).toEqual(["search_skills", "get_skill"]);
+    expect(names).toEqual(["search_skills", "inspect_skills"]);
     expect(listJson.result?.tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -215,7 +215,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     const mcpEnJson = (await mcpEn.json()) as {
       result?: {
         structuredContent?: {
-          results: { objectId: string; versionId: string }[];
+          results: { objectId: string; versionId: string; card?: { mode: string; verification: string } }[];
           abstained: boolean;
           page: number;
           hasMore: boolean;
@@ -226,6 +226,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(mcpIds).toEqual(restEnJson.data.map((d) => d.objectId));
     expect(mcpIds).toContain(secObjectId);
     expect(mcpEnJson.result?.structuredContent?.abstained).toBe(false);
+    expect(mcpEnJson.result?.structuredContent?.results[0]?.card?.mode).toBeTruthy();
 
     const mcpZh = await mcpPost(app, {
       jsonrpc: "2.0",
@@ -260,14 +261,14 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(mcpMissJson.result?.structuredContent?.hasMore).toBe(false);
   });
 
-  it("returns verified install, null unscanned deps, link_only fallback, inert malicious catalog text, and no package leaks", async () => {
+  it("returns dual-content skill-card@1 JSON + Mini Skill Card Markdown, verified install, null unscanned deps, batch inspect, and no package leaks", async () => {
     const verifiedRes = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 10,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: secObjectId, versionId: secPrimaryVersionId, agent: "codex" },
+        name: "inspect_skills",
+        arguments: { objectIds: [secObjectId], versionId: secPrimaryVersionId, agent: "codex" },
       },
     });
     expect(verifiedRes.status).toBe(200);
@@ -277,15 +278,21 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(verifiedRaw).not.toContain("zip_key");
     const verifiedJson = JSON.parse(verifiedRaw) as {
       result?: {
+        content?: { type: string; text: string }[];
         structuredContent?: {
-          objectClassification: { accessPricing: string; authTier: string; envVars: string[] };
-          versionScan: { dependencies: { pip: string[]; npm: string[] } | null };
-          installation: { status: string; argv: string[] | null };
+          skills: {
+            objectClassification: { accessPricing: string; authTier: string; envVars: string[] };
+            versionScan: { dependencies: { pip: string[]; npm: string[] } | null };
+            installation: { status: string; argv: string[] | null };
+            card: { schemaVersion: string; purpose: { mode: string }; completeness: { verification: string } };
+          }[];
+          errors: unknown[];
         };
       };
     };
-    expect(verifiedJson.result?.structuredContent?.installation.status).toBe("verified");
-    expect(verifiedJson.result?.structuredContent?.installation.argv).toEqual([
+    const firstSkill = verifiedJson.result?.structuredContent?.skills[0];
+    expect(firstSkill?.installation.status).toBe("verified");
+    expect(firstSkill?.installation.argv).toEqual([
       "npx",
       "skills",
       "add",
@@ -293,50 +300,71 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       "-a",
       "codex",
     ]);
-    expect(verifiedJson.result?.structuredContent?.versionScan.dependencies).toEqual({
+    expect(firstSkill?.versionScan.dependencies).toEqual({
       pip: ["sec-edgar-downloader"],
       npm: [],
     });
+    expect(firstSkill?.card.schemaVersion).toBe("skill-card@1");
+    expect(verifiedJson.result?.content?.[0]?.text).toContain("## Purpose");
+    expect(verifiedJson.result?.content?.[0]?.text).toContain("## Install & Quick Start");
 
-    const unscannedRes = await mcpPost(app, {
+    const batchRes = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 11,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: unscannedObjectId, agent: "codex" },
+        name: "inspect_skills",
+        arguments: { objectIds: [unscannedObjectId, hostileObjectId, "obj:nonexistent"], agent: "codex" },
       },
     });
-    const unscannedJson = (await unscannedRes.json()) as {
+    const batchJson = (await batchRes.json()) as {
       result?: {
+        content?: { type: string; text: string }[];
         structuredContent?: {
-          versionScan: { dependencies: unknown };
-          installation: { status: string; reason: string | null; argv: unknown };
+          skills: {
+            objectId: string;
+            versionScan: { dependencies: unknown };
+            installation: { status: string; reason: string | null; argv: unknown };
+            card: { schemaVersion: string };
+          }[];
+          errors: { objectId: string; code: string }[];
         };
       };
     };
-    expect(unscannedJson.result?.structuredContent?.versionScan.dependencies).toBeNull();
-    expect(unscannedJson.result?.structuredContent?.installation.status).toBe("link_only");
-    expect(unscannedJson.result?.structuredContent?.installation.reason).toBe("unsupported_agent");
-    expect(unscannedJson.result?.structuredContent?.installation.argv).toBeNull();
+    const unscannedSkill = batchJson.result?.structuredContent?.skills.find((s) => s.objectId === unscannedObjectId);
+    const hostileSkill = batchJson.result?.structuredContent?.skills.find((s) => s.objectId === hostileObjectId);
+    expect(unscannedSkill?.versionScan.dependencies).toBeNull();
+    expect(unscannedSkill?.installation.status).toBe("link_only");
+    expect(unscannedSkill?.installation.reason).toBe("unsupported_agent");
+    expect(unscannedSkill?.installation.argv).toBeNull();
+    expect(
+      (
+        unscannedSkill?.card as { install?: { methods?: { command: string | null }[] } } | undefined
+      )?.install?.methods?.every((m) => m.command === null),
+    ).toBe(true);
+    expect(hostileSkill?.installation.argv).toBeNull();
+    expect(batchJson.result?.structuredContent?.errors).toEqual([
+      expect.objectContaining({ objectId: "obj:nonexistent", code: "unknown_object" }),
+    ]);
+    expect(batchJson.result?.content?.[0]?.text).toContain("## Inspection Errors");
 
-    const hostileRes = await mcpPost(app, {
+    const allFailBatch = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 12,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: hostileObjectId, agent: "codex" },
+        name: "inspect_skills",
+        arguments: { objectIds: ["obj:missing1", "obj:missing2"] },
       },
     });
-    const hostileJson = (await hostileRes.json()) as {
-      result?: {
-        structuredContent?: {
-          installation: { status: string; argv: unknown };
-        };
-      };
+    const allFailJson = (await allFailBatch.json()) as {
+      result?: { isError?: boolean; content: { text: string }[] };
     };
-    expect(hostileJson.result?.structuredContent?.installation.argv).toBeNull();
+    expect(allFailJson.result?.isError).toBe(true);
+    const allFailPayload = JSON.parse(allFailJson.result?.content[0]?.text ?? "{}") as {
+      errors?: { objectId: string }[];
+    };
+    expect(allFailPayload.errors?.map((e) => e.objectId)).toEqual(["obj:missing1", "obj:missing2"]);
   });
 
   it("separates protocol errors from tool errors and enforces Origin, strict schemas, methods, and shared quotas", async () => {
@@ -402,8 +430,8 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       id: 23,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: secObjectId, versionId: "v2" },
+        name: "inspect_skills",
+        arguments: { objectIds: [secObjectId], versionId: "v2" },
       },
     });
     expect(toolErr.status).toBe(200);

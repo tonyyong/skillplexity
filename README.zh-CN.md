@@ -36,7 +36,7 @@ npx skills add tonyyong/skillplexity --skill find-investment-skills
 
 ### 2. 直连远端 Remote MCP（`https://skillplexity.com/mcp`）
 
-只读 Streamable HTTP MCP 服务端点，提供 `search_skills` 和 `get_skill` 两个工具，开箱即用：
+只读 Streamable HTTP MCP 服务端点，提供 `search_skills` 和 `inspect_skills`（双轨返回 `skill-card@1` JSON 与标准化 Mini Skill Card Markdown）两个工具，开箱即用：
 
 ```bash
 # Claude Code（一行命令接入）
@@ -141,6 +141,7 @@ npm test
 npm run typecheck
 npm run lint
 npm run audit-db          # 全库 SQLite 数据一致性门禁
+npm run backfill-cards -- --reconcile-only  # 确定性重算 skill-card@1（支持 --provider=gemini|anthropic-compat、--tier、--concurrency 断点回填）
 npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
 npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机，中英双语）
 ```

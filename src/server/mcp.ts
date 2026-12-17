@@ -6,12 +6,16 @@ import type { SearchFilters } from "../core/search-engine.js";
 import {
   compileSkillCardV1,
   deriveInstallSummaryFromSources,
+  detectDocSafetySignals,
   extractStaticFacts,
+  isValidSkillCardV1,
   renderMiniSkillCardMarkdown,
+  sanitizeQuickStartHint,
   SKILL_CARD_ACCESS_TIERS,
   SKILL_CARD_AUTH_MECHANISMS,
   SKILL_CARD_COMPLETENESS_STATUSES,
   SKILL_CARD_DATA_INPUTS,
+  SKILL_CARD_EVIDENCE_SOURCES,
   SKILL_CARD_EXECUTION_RISKS,
   SKILL_CARD_IMPL_QUALITIES,
   SKILL_CARD_INSTALL_READINESSES,
@@ -163,7 +167,7 @@ const SKILL_CARD_V1_SCHEMA = z
     completeness: z
       .object({
         status: z.enum(SKILL_CARD_COMPLETENESS_STATUSES),
-        scriptsCount: z.number().int(),
+        scriptsCount: z.number().int().min(0),
         hasManifest: z.boolean(),
         packageSource: z.enum(["zip", "db_metadata_only"]),
         implementationQuality: z.enum(SKILL_CARD_IMPL_QUALITIES),
@@ -195,12 +199,7 @@ const SKILL_CARD_V1_SCHEMA = z
               accessTier: z.enum(SKILL_CARD_ACCESS_TIERS),
               required: z.boolean(),
               rationale: z.string(),
-              evidenceSource: z.enum([
-                "static_text+llm_verified",
-                "gated_domain+llm_verified",
-                "doc_auth+llm_verified",
-                "static_only",
-              ]),
+              evidenceSource: z.enum(SKILL_CARD_EVIDENCE_SOURCES),
             })
             .strict(),
         ),
@@ -407,7 +406,7 @@ function parseStoredSkillCard(rawJson: string | null): SkillCardV1 | null {
   try {
     const parsed = JSON.parse(rawJson) as unknown;
     const res = SKILL_CARD_V1_SCHEMA.safeParse(parsed);
-    return res.success ? res.data : null;
+    return res.success && isValidSkillCardV1(res.data) ? res.data : null;
   } catch {
     return null;
   }
@@ -422,6 +421,8 @@ function loadOrCompileCardForVersion(
     summary: string;
     language: string;
     accessTier: string;
+    skillMd: string;
+    entryPath?: string | null;
     fileTreeJson: string | null;
     accessProfileJson: string | null;
     skillCardJson: string | null;
@@ -429,7 +430,43 @@ function loadOrCompileCardForVersion(
   },
 ): SkillCardV1 {
   const stored = parseStoredSkillCard(params.skillCardJson);
-  if (stored) return stored;
+  if (stored) {
+    const safeHints = stored.install.quickStartHints
+      .map((h) => sanitizeQuickStartHint(h))
+      .filter((h): h is string => h !== null);
+    let nextCard =
+      safeHints.length === stored.install.quickStartHints.length &&
+      safeHints.every((h, i) => h === stored.install.quickStartHints[i])
+        ? stored
+        : { ...stored, install: { ...stored.install, quickStartHints: safeHints } };
+    if (params.skillMd) {
+      const { hasDocTradeSignal, hasDocMutationSignal } = detectDocSafetySignals(params.skillMd);
+      const bumpSideEffects =
+        (hasDocTradeSignal || hasDocMutationSignal) &&
+        (nextCard.runtime.sideEffects === "read_only" || nextCard.runtime.sideEffects === "local_write");
+      const bumpExecutionRisk =
+        hasDocTradeSignal &&
+        (nextCard.domain.finance.executionRisk === "none" ||
+          nextCard.domain.finance.executionRisk === "paper_or_backtest");
+      if (bumpSideEffects || bumpExecutionRisk) {
+        nextCard = {
+          ...nextCard,
+          runtime: {
+            ...nextCard.runtime,
+            sideEffects: bumpSideEffects ? "unverified" : nextCard.runtime.sideEffects,
+          },
+          domain: {
+            ...nextCard.domain,
+            finance: {
+              ...nextCard.domain.finance,
+              executionRisk: bumpExecutionRisk ? "unverified" : nextCard.domain.finance.executionRisk,
+            },
+          },
+        };
+      }
+    }
+    return nextCard;
+  }
 
   const facets = db
     .prepare("SELECT facet_type, value FROM object_facets WHERE object_id = ?")
@@ -441,7 +478,8 @@ function loadOrCompileCardForVersion(
   const { staticFacts } = extractStaticFacts({
     name: params.name,
     language: params.language || "en",
-    skillMd: "",
+    skillMd: params.skillMd,
+    entryPath: params.entryPath ?? undefined,
     fileTreeJson: params.fileTreeJson,
     accessProfileJson: params.accessProfileJson,
     zipEntries: null,
@@ -589,74 +627,97 @@ function createPerRequestServer(
         args.maxExecutionRisk !== undefined ||
         args.excludeOsBlockers === true;
 
-      const fetchPage = hasCardPostFilters ? 1 : args.page;
-      const fetchLimit = hasCardPostFilters ? Math.min(40, Math.max(20, args.page * args.limit + 10)) : args.limit;
-      const out = await deps.executeSearch(args.query, filters, fetchPage, fetchLimit);
-
       const verLookup = deps.db.prepare(
-        `SELECT o.last_updated, v.file_tree_json, v.access_profile_json, ${skillCardColExpr}
+        `SELECT o.last_updated, v.skill_md, v.entry_path, v.file_tree_json, v.access_profile_json, ${skillCardColExpr}
          FROM objects o
          JOIN object_versions v ON v.version_id = ?
          WHERE o.object_id = ?`,
       );
 
-      const enriched = out.results.map((item) => {
-        const meta = verLookup.get(item.versionId, item.objectId) as
-          | {
-              last_updated: string;
-              file_tree_json: string | null;
-              access_profile_json: string | null;
-              skill_card_json: string | null;
-            }
-          | undefined;
-        const card = loadOrCompileCardForVersion(deps.db, {
-          objectId: item.objectId,
-          versionId: item.versionId,
-          name: item.name,
-          summary: item.summary,
-          language: item.language,
-          accessTier: item.accessTier,
-          fileTreeJson: meta?.file_tree_json ?? null,
-          accessProfileJson: meta?.access_profile_json ?? null,
-          skillCardJson: meta?.skill_card_json ?? null,
-          indexedAt: meta?.last_updated,
+      const enrichBatch = (items: SearchExecutionResult["results"]) =>
+        items.map((item) => {
+          const meta = verLookup.get(item.versionId, item.objectId) as
+            | {
+                last_updated: string;
+                skill_md: string | null;
+                entry_path: string | null;
+                file_tree_json: string | null;
+                access_profile_json: string | null;
+                skill_card_json: string | null;
+              }
+            | undefined;
+          const card = loadOrCompileCardForVersion(deps.db, {
+            objectId: item.objectId,
+            versionId: item.versionId,
+            name: item.name,
+            summary: item.summary,
+            language: item.language,
+            accessTier: item.accessTier,
+            skillMd: meta?.skill_md ?? "",
+            entryPath: meta?.entry_path ?? null,
+            fileTreeJson: meta?.file_tree_json ?? null,
+            accessProfileJson: meta?.access_profile_json ?? null,
+            skillCardJson: meta?.skill_card_json ?? null,
+            indexedAt: meta?.last_updated,
+          });
+          return {
+            ...item,
+            card: toCompactCard(card),
+          };
         });
-        return {
-          ...item,
-          card: toCompactCard(card),
-        };
-      });
 
-      let finalResults = enriched;
-      let hasMore = out.hasMore;
+      const matchesCardFilters = (entry: ReturnType<typeof enrichBatch>[number]): boolean => {
+        const c = entry.card;
+        if (args.mode && c.mode !== args.mode) return false;
+        if (args.dataInput && c.dataInput !== args.dataInput) return false;
+        if (args.maxSideEffects && SIDE_EFFECT_ORDER[c.sideEffects] > SIDE_EFFECT_ORDER[args.maxSideEffects]) {
+          return false;
+        }
+        if (
+          args.maxExecutionRisk &&
+          EXECUTION_RISK_ORDER[c.executionRisk] > EXECUTION_RISK_ORDER[args.maxExecutionRisk]
+        ) {
+          return false;
+        }
+        if (args.excludeOsBlockers && c.osBlockers.length > 0) return false;
+        return true;
+      };
+
+      let finalResults: ReturnType<typeof enrichBatch> = [];
+      let hasMore = false;
+      let abstained = false;
       let zeroHitDiagnostics:
         | { unfilteredMatchCount: number; filteredOutByCardConstraints: number }
         | undefined;
 
-      if (hasCardPostFilters) {
-        const filtered = enriched.filter((entry) => {
-          const c = entry.card;
-          if (args.mode && c.mode !== args.mode) return false;
-          if (args.dataInput && c.dataInput !== args.dataInput) return false;
-          if (args.maxSideEffects && SIDE_EFFECT_ORDER[c.sideEffects] > SIDE_EFFECT_ORDER[args.maxSideEffects]) {
-            return false;
-          }
-          if (
-            args.maxExecutionRisk &&
-            EXECUTION_RISK_ORDER[c.executionRisk] > EXECUTION_RISK_ORDER[args.maxExecutionRisk]
-          ) {
-            return false;
-          }
-          if (args.excludeOsBlockers && c.osBlockers.length > 0) return false;
-          return true;
-        });
+      if (!hasCardPostFilters) {
+        const out = await deps.executeSearch(args.query, filters, args.page, args.limit);
+        finalResults = enrichBatch(out.results);
+        hasMore = out.hasMore;
+        abstained = out.abstained;
+      } else {
         const offset = (args.page - 1) * args.limit;
-        finalResults = filtered.slice(offset, offset + args.limit);
-        hasMore = filtered.length > offset + args.limit;
-        if (finalResults.length === 0 && !out.abstained && enriched.length > 0) {
+        const targetFilteredCount = offset + args.limit + 1;
+        const allEnriched: ReturnType<typeof enrichBatch> = [];
+        const filteredAll: ReturnType<typeof enrichBatch> = [];
+        for (let fetchPage = 1; fetchPage <= 10; fetchPage += 1) {
+          const pageOut = await deps.executeSearch(args.query, filters, fetchPage, 40);
+          if (fetchPage === 1) abstained = pageOut.abstained;
+          const batch = enrichBatch(pageOut.results);
+          allEnriched.push(...batch);
+          for (const entry of batch) {
+            if (matchesCardFilters(entry)) filteredAll.push(entry);
+          }
+          if (pageOut.abstained || !pageOut.hasMore || filteredAll.length >= targetFilteredCount) {
+            break;
+          }
+        }
+        finalResults = filteredAll.slice(offset, offset + args.limit);
+        hasMore = filteredAll.length > offset + args.limit;
+        if (finalResults.length === 0 && !abstained && allEnriched.length > 0) {
           zeroHitDiagnostics = {
-            unfilteredMatchCount: enriched.length,
-            filteredOutByCardConstraints: enriched.length - filtered.length,
+            unfilteredMatchCount: allEnriched.length,
+            filteredOutByCardConstraints: allEnriched.length - filteredAll.length,
           };
         }
       }
@@ -685,7 +746,7 @@ function createPerRequestServer(
           page: args.page,
           limit: args.limit,
           resultCount: finalResults.length,
-          abstained: out.abstained,
+          abstained,
           zeroResults: finalResults.length === 0,
         },
         { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
@@ -695,7 +756,7 @@ function createPerRequestServer(
         results: finalResults,
         page: args.page,
         hasMore,
-        abstained: out.abstained,
+        abstained,
         ...(zeroHitDiagnostics ? { zeroHitDiagnostics } : {}),
       };
       return {
@@ -751,7 +812,12 @@ function createPerRequestServer(
       const envFacetStmt = deps.db.prepare(
         "SELECT value FROM object_facets WHERE object_id = ? AND facet_type = 'env_var' ORDER BY value ASC",
       );
-      const lastUpdatedStmt = deps.db.prepare("SELECT last_updated FROM objects WHERE object_id = ?");
+      const inspectMetaStmt = deps.db.prepare(
+        `SELECT o.last_updated, v.skill_md, v.entry_path
+         FROM objects o
+         JOIN object_versions v ON v.version_id = ?
+         WHERE o.object_id = ?`,
+      );
 
       for (const objectId of uniqueIds) {
         const outcome = await deps.installResolver.resolve(deps.db, {
@@ -773,8 +839,13 @@ function createPerRequestServer(
         }
 
         const envVars = (envFacetStmt.all(outcome.obj.object_id) as { value: string }[]).map((r) => r.value);
-        const dependencies = extractDependenciesFromAccessProfile(outcome.version.access_profile_json);
-        const objMeta = lastUpdatedStmt.get(outcome.obj.object_id) as { last_updated: string } | undefined;
+        const verMeta = inspectMetaStmt.get(outcome.response.versionId, outcome.obj.object_id) as
+          | {
+              last_updated: string;
+              skill_md: string | null;
+              entry_path: string | null;
+            }
+          | undefined;
 
         const card = loadOrCompileCardForVersion(deps.db, {
           objectId: outcome.response.objectId,
@@ -783,11 +854,17 @@ function createPerRequestServer(
           summary: outcome.obj.summary,
           language: outcome.obj.language,
           accessTier: outcome.obj.access_pricing || "free",
+          skillMd: verMeta?.skill_md ?? "",
+          entryPath: verMeta?.entry_path ?? null,
           fileTreeJson: outcome.version.file_tree_json,
           accessProfileJson: outcome.version.access_profile_json,
           skillCardJson: outcome.version.skill_card_json,
-          indexedAt: objMeta?.last_updated,
+          indexedAt: verMeta?.last_updated,
         });
+        const dependencies =
+          card.completeness.packageSource === "zip"
+            ? { pip: card.runtime.packages.pip, npm: card.runtime.packages.npm }
+            : extractDependenciesFromAccessProfile(outcome.version.access_profile_json);
 
         const inst = outcome.response.installation;
         if (inst.status === "verified" && inst.argv && inst.argv.length > 0) {
@@ -801,20 +878,19 @@ function createPerRequestServer(
             },
           ];
           card.install.readiness = inst.provider === "clawhub" ? "npx_zero_install" : "direct_git";
-        } else {
-          card.install.methods = card.install.methods.map((m) => ({
-            ...m,
-            command: null,
-          }));
-          if (inst.sourceUrl && !card.install.methods.some((m) => m.sourceUrl === inst.sourceUrl)) {
-            card.install.methods.unshift({
+        } else if (inst.status === "link_only" && inst.sourceUrl) {
+          card.install.methods = [
+            {
               source: inst.provider ?? "upstream",
               matchesPrimaryVersion: true,
               command: null,
               sourceUrl: inst.sourceUrl,
-            });
-          }
-          card.install.readiness = inst.status === "unavailable" ? "unavailable" : "needs_cli_bootstrap";
+            },
+          ];
+          card.install.readiness = "needs_cli_bootstrap";
+        } else {
+          card.install.methods = [];
+          card.install.readiness = "unavailable";
         }
 
         skills.push({

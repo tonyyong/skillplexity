@@ -83,9 +83,9 @@ function main(): void {
 
   for (const skill of queue) {
     if (LIMIT > 0 && done >= LIMIT) break;
-    const abs = resolveStoredZipPath(skill.package?.zipPath ?? "");
     let bytes: Uint8Array;
     try {
+      const abs = resolveStoredZipPath(skill.package?.zipPath ?? "");
       bytes = new Uint8Array(fs.readFileSync(abs));
     } catch {
       noZip += 1;
@@ -98,7 +98,7 @@ function main(): void {
       skipped += 1;
       continue;
     }
-    const profile = scanAccessProfile(scannableFilesFromZip(entries), map);
+    const profile = scanAccessProfile(scannableFilesFromZip(entries, skill.package?.rootDir ?? ""), map);
     if (!DRY) sidecar.profiles[skill.id] = profile;
     done += 1;
     sinceCheckpoint += 1;

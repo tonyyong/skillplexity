@@ -1,8 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { unzipSync } from "fflate";
-import { zipStat, computePackageHash } from "./package.js";
+import { computePackageHash, streamingUnzipBounded, zipStat } from "./package.js";
 import { resolveStoredZipPath } from "./package-store.js";
 import { assessPackageLoadability, entryPathOf, type PackageLoadability } from "./package-gate.js";
 import { CURATION_DIR } from "./relevance.js";
@@ -242,8 +241,13 @@ function readZipEntry(zipPath: string, relPath: string): Uint8Array | null {
     const buf = new Uint8Array(fs.readFileSync(resolveStoredZipPath(zipPath)));
     if (!zipStat(buf)) return null;
     const matches = (name: string): boolean => name === relPath || name.endsWith(`/${relPath}`);
-    const entries = unzipSync(buf, { filter: (f) => f.originalSize <= MAX_ENTRY_BYTES && matches(f.name) });
-    const bytes = first(Object.values(entries));
+    const res = streamingUnzipBounded(buf, {
+      maxFileBytes: MAX_ENTRY_BYTES,
+      failOnFileOversize: true,
+      filter: matches,
+    });
+    if (!res.ok) return null;
+    const bytes = first(Object.values(res.entries));
     return bytes ?? null;
   } catch {
     return null;

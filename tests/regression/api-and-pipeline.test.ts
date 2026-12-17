@@ -286,9 +286,14 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     const facets = await app.request("/browse/facets");
     expect(facets.status).toBe(200);
-    const facetsJson = (await facets.json()) as { total: number; accessTiers: unknown[]; markets: unknown[] };
+    const facetsJson = (await facets.json()) as {
+      total: number;
+      accessTiers: unknown[];
+      markets: unknown[];
+    };
     expect(facetsJson.total).toBe(15);
     expect(facetsJson.accessTiers.length).toBe(4);
+    expect("accessPricings" in facetsJson).toBe(false);
 
     const skillRes = await app.request(`/skills/${encodeURIComponent(optionsSkillId)}`);
     expect(skillRes.status).toBe(200);

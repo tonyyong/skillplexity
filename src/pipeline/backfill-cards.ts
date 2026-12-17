@@ -9,11 +9,14 @@ import {
   compileSkillCardV1,
   deriveInstallSummaryFromSources,
   extractStaticFacts,
+  isValidSkillCardV1,
   readPackageTextEntriesFromZip,
   resolvePackageZipFile,
   sanitizeUtf16,
+  SKILL_CARD_SCANNER_VERSION,
   SKILL_CARD_SEMANTICS_VERSION,
   validateSkillCardSemantics,
+  verifyPackageZipIntegrity,
   type SkillCardLlmSemantics,
 } from "../core/skill-card.js";
 import { packagesDirPath } from "../crawlers/package-store.js";
@@ -36,8 +39,12 @@ interface BackfillRow {
   root_dir: string;
   file_tree_json: string;
   zip_key: string | null;
+  package_sha256: string | null;
+  skill_md_sha256: string | null;
   access_profile_json: string | null;
+  static_facts_json: string | null;
   llm_semantics_json: string | null;
+  skill_card_json: string | null;
 }
 
 interface SourceRow {
@@ -102,6 +109,7 @@ async function extractWithAnthropicCompat(params: {
       }, 45_000);
       const res = await fetch(url, {
         method: "POST",
+        redirect: "manual",
         headers: {
           "Content-Type": "application/json",
           "x-api-key": params.apiKey,
@@ -116,6 +124,10 @@ async function extractWithAnthropicCompat(params: {
         signal: controller.signal,
       });
       clearTimeout(timer);
+
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`HTTP ${res.status} redirect blocked`);
+      }
 
       if (!res.ok) {
         lastErr = `HTTP ${res.status}`;
@@ -155,15 +167,19 @@ async function extractWithAnthropicCompat(params: {
   throw new Error(`Anthropic-compatible extraction failed after 3 attempts: ${lastErr}`);
 }
 
-const SCRIPT_RE = /\.(py|js|mjs|cjs|ts|sh|bash|rb|go|r)$/i;
+const SCRIPT_RE = /\.(py|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|r)$/i;
 
 function rowHasScripts(fileTreeJson: string): boolean {
   try {
-    const arr = JSON.parse(fileTreeJson) as (string | { path?: string })[];
+    const arr = JSON.parse(fileTreeJson) as unknown[];
     if (!Array.isArray(arr)) return false;
     return arr.some((item) => {
-      const p = typeof item === "string" ? item : (item.path ?? "");
-      return SCRIPT_RE.test(p);
+      if (typeof item === "string") return SCRIPT_RE.test(item);
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const p = (item as { path?: unknown }).path;
+        return typeof p === "string" && SCRIPT_RE.test(p);
+      }
+      return false;
     });
   } catch {
     return false;
@@ -217,7 +233,8 @@ export async function runBackfillCards(opts: {
       `SELECT o.object_id, o.name, o.summary, o.language, o.access_pricing,
               o.downloads, o.installs, o.last_updated, o.primary_version_id,
               v.skill_md, v.entry_path, v.root_dir, v.file_tree_json, v.zip_key,
-              v.access_profile_json, v.llm_semantics_json
+              v.package_sha256, v.skill_md_sha256,
+              v.access_profile_json, v.static_facts_json, v.llm_semantics_json, v.skill_card_json
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id
        ORDER BY o.downloads DESC, o.installs DESC`,
@@ -238,10 +255,16 @@ export async function runBackfillCards(opts: {
   const toProcess: BackfillRow[] = [];
   let skipped = 0;
   for (const row of filtered) {
-    if (!reconcileOnly && !force && row.llm_semantics_json) {
+    if (!reconcileOnly && !force && row.llm_semantics_json && row.static_facts_json && row.skill_card_json) {
       try {
-        const parsed = JSON.parse(row.llm_semantics_json) as { semanticsVersion?: string };
-        if (parsed.semanticsVersion === SKILL_CARD_SEMANTICS_VERSION) {
+        const parsedSem = JSON.parse(row.llm_semantics_json) as { semanticsVersion?: string };
+        const parsedStatic = JSON.parse(row.static_facts_json) as { scannerVersion?: string };
+        const parsedCard = JSON.parse(row.skill_card_json) as unknown;
+        if (
+          parsedSem.semanticsVersion === SKILL_CARD_SEMANTICS_VERSION &&
+          parsedStatic.scannerVersion === SKILL_CARD_SCANNER_VERSION &&
+          isValidSkillCardV1(parsedCard)
+        ) {
           skipped += 1;
           continue;
         }
@@ -307,7 +330,15 @@ export async function runBackfillCards(opts: {
     try {
       const localZip = resolvePackageZipFile(row.zip_key, packagesDir);
       let zipEntries = null;
-      if (localZip) {
+      if (
+        localZip &&
+        verifyPackageZipIntegrity(localZip, {
+          rootDir: row.root_dir,
+          entryPath: row.entry_path,
+          packageSha256: row.package_sha256,
+          skillMdSha256: row.skill_md_sha256,
+        })
+      ) {
         try {
           zipEntries = readPackageTextEntriesFromZip(localZip, row.root_dir);
         } catch {

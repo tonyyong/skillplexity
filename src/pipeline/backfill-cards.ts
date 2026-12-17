@@ -11,6 +11,7 @@ import {
   extractStaticFacts,
   readPackageTextEntriesFromZip,
   resolvePackageZipFile,
+  sanitizeUtf16,
   SKILL_CARD_SEMANTICS_VERSION,
   validateSkillCardSemantics,
   type SkillCardLlmSemantics,
@@ -110,7 +111,7 @@ async function extractWithAnthropicCompat(params: {
           model: params.model,
           max_tokens: 2048,
           thinking: { type: "disabled" },
-          messages: [{ role: "user", content }],
+          messages: [{ role: "user", content: sanitizeUtf16(content) }],
         }),
         signal: controller.signal,
       });

@@ -359,14 +359,37 @@ const UNSAFE_HINT_RE = /(?:`|\$\(|\|\||&&|[;|]|\beval\s|\bcurl\s|\bwget\s)/i;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,120}$/i;
 const SAFE_GH_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
+export function sanitizeUtf16(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i] + input[i + 1];
+        i += 1;
+      } else {
+        out += "\uFFFD";
+      }
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      out += "\uFFFD";
+    } else {
+      out += input[i];
+    }
+  }
+  return out;
+}
+
 export function sanitizeCardText(input: string, maxLen = 240): string {
-  return input
-    .replace(CTRL_CHARS_RE, " ")
-    .replace(HOST_HOME_PATH_RE, "<home>")
-    .replace(SECRET_TOKEN_RE, "[REDACTED]")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, maxLen);
+  return sanitizeUtf16(
+    input
+      .replace(CTRL_CHARS_RE, " ")
+      .replace(HOST_HOME_PATH_RE, "<home>")
+      .replace(SECRET_TOKEN_RE, "[REDACTED]")
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, maxLen),
+  );
 }
 
 function sanitizeQuickStartHint(input: string): string | null {
@@ -807,12 +830,12 @@ export function extractStaticFacts(params: {
     envSnippets,
     localWriteEvidence,
     brokerOrderEvidence,
-    skillMdExcerpt: skillMd.slice(0, 3500),
+    skillMdExcerpt: sanitizeUtf16(skillMd.slice(0, 3500)),
     primaryScript: primaryScript
-      ? { rel: primaryScript.rel, loc: primaryScript.loc, excerpt: (primaryScript.text ?? "").slice(0, 2800) }
+      ? { rel: primaryScript.rel, loc: primaryScript.loc, excerpt: sanitizeUtf16((primaryScript.text ?? "").slice(0, 2800)) }
       : null,
     secondaryScript: secondaryScript
-      ? { rel: secondaryScript.rel, loc: secondaryScript.loc, excerpt: (secondaryScript.text ?? "").slice(0, 1000) }
+      ? { rel: secondaryScript.rel, loc: secondaryScript.loc, excerpt: sanitizeUtf16((secondaryScript.text ?? "").slice(0, 1000)) }
       : null,
     groundingText: groundingChunks.join("\n"),
   };
@@ -910,7 +933,7 @@ export function buildSkillCardPrompt(
     );
   }
 
-  return lines.join("\n");
+  return sanitizeUtf16(lines.join("\n"));
 }
 
 function asStringArray(val: unknown, maxLen = 10, maxChars = 240): string[] {
@@ -1458,5 +1481,5 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1): string {
     lines.push("- **Quick Start**:", ...card.install.quickStartHints.map((h) => `  - \`${h}\``));
   }
 
-  return lines.join("\n");
+  return sanitizeUtf16(lines.join("\n"));
 }

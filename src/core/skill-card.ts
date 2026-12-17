@@ -57,13 +57,13 @@ export const SKILL_CARD_EXECUTION_RISKS = [
 ] as const;
 export type SkillCardExecutionRisk = (typeof SKILL_CARD_EXECUTION_RISKS)[number];
 
-export const SKILL_CARD_PRICINGS = [
+export const SKILL_CARD_ACCESS_TIERS = [
   "free",
   "free_with_key",
   "freemium",
   "paid",
 ] as const;
-export type SkillCardPricing = (typeof SKILL_CARD_PRICINGS)[number];
+export type SkillCardAccessTier = (typeof SKILL_CARD_ACCESS_TIERS)[number];
 
 export const SKILL_CARD_AUTH_MECHANISMS = [
   "env_var",
@@ -124,7 +124,7 @@ export interface LlmCredentialAssessment {
   provider: string;
   envVar: string | null;
   authMechanism: SkillCardAuthMechanism;
-  pricing: SkillCardPricing;
+  accessTier: SkillCardAccessTier;
   required: boolean;
   rationale: string;
 }
@@ -153,7 +153,7 @@ export interface SkillCardCredential {
   provider: string;
   envVar: string | null;
   authMechanism: SkillCardAuthMechanism;
-  pricing: SkillCardPricing;
+  accessTier: SkillCardAccessTier;
   required: boolean;
   rationale: string;
   evidenceSource: "static_text+llm_verified" | "gated_domain+llm_verified" | "doc_auth+llm_verified" | "static_only";
@@ -202,7 +202,7 @@ export interface SkillCardV1 {
       npm: string[];
       osBlockers: string[];
     };
-    pricing: SkillCardPricing;
+    accessTier: SkillCardAccessTier;
     credentials: SkillCardCredential[];
     domains: string[];
     sideEffects: SkillCardSideEffect;
@@ -238,7 +238,7 @@ export interface CompileSkillCardContext {
   summaryFallback: string;
   tagsFallback?: string[];
   indexedAt: string;
-  pricing: string;
+  accessTier: string;
   markets: string[];
   assetClasses: string[];
   family: string;
@@ -401,11 +401,11 @@ export const SKILL_CARD_SEMANTICS_SCHEMA = {
           provider: { type: "string" },
           envVar: { type: "string" },
           authMechanism: { type: "string", enum: [...SKILL_CARD_AUTH_MECHANISMS] },
-          pricing: { type: "string", enum: [...SKILL_CARD_PRICINGS] },
+          accessTier: { type: "string", enum: [...SKILL_CARD_ACCESS_TIERS] },
           required: { type: "boolean" },
           rationale: { type: "string" },
         },
-        required: ["provider", "envVar", "authMechanism", "pricing", "required", "rationale"],
+        required: ["provider", "envVar", "authMechanism", "accessTier", "required", "rationale"],
       },
     },
     sideEffects: { type: "string", enum: ["read_only", "local_write", "external_mutation"] },
@@ -877,7 +877,7 @@ export function buildSkillCardPrompt(
             provider: "string",
             envVar: "string (single env var name, or empty string for file_or_cookie/oauth_or_cli)",
             authMechanism: "env_var | file_or_cookie | oauth_or_cli",
-            pricing: "free | free_with_key | freemium | paid",
+            accessTier: "free | free_with_key | freemium | paid",
             required: true,
             rationale: "string (English)",
           },
@@ -964,15 +964,16 @@ export function validateSkillCardSemantics(raw: unknown): {
     const mech = SKILL_CARD_AUTH_MECHANISMS.includes(c.authMechanism as SkillCardAuthMechanism)
       ? (c.authMechanism as SkillCardAuthMechanism)
       : "env_var";
-    const pricing = SKILL_CARD_PRICINGS.includes(c.pricing as SkillCardPricing)
-      ? (c.pricing as SkillCardPricing)
+    const rawTier = c.accessTier ?? c.pricing;
+    const accessTier = SKILL_CARD_ACCESS_TIERS.includes(rawTier as SkillCardAccessTier)
+      ? (rawTier as SkillCardAccessTier)
       : "free_with_key";
     const envVarRaw = typeof c.envVar === "string" ? c.envVar.trim() : "";
     credentials.push({
       provider: typeof c.provider === "string" && c.provider.trim() ? c.provider.trim().slice(0, 80) : "Third-Party Service",
       envVar: envVarRaw.length > 0 ? envVarRaw.slice(0, 120) : null,
       authMechanism: mech,
-      pricing,
+      accessTier,
       required: Boolean(c.required),
       rationale: typeof c.rationale === "string" ? c.rationale.trim().slice(0, 240) : "",
     });
@@ -1007,8 +1008,8 @@ export function validateSkillCardSemantics(raw: unknown): {
   };
 }
 
-function normalizePricing(raw: string): SkillCardPricing {
-  if (SKILL_CARD_PRICINGS.includes(raw as SkillCardPricing)) return raw as SkillCardPricing;
+function normalizeAccessTier(raw: string): SkillCardAccessTier {
+  if (SKILL_CARD_ACCESS_TIERS.includes(raw as SkillCardAccessTier)) return raw as SkillCardAccessTier;
   return "free";
 }
 
@@ -1034,7 +1035,7 @@ function groundCredentials(
       provider: FREE_IDENTITY_ENV_RE.test(e.envVar) ? "SEC EDGAR" : "Third-Party Service",
       envVar: e.envVar,
       authMechanism: "env_var",
-      pricing: FREE_IDENTITY_ENV_RE.test(e.envVar) ? "free" : "free_with_key",
+      accessTier: FREE_IDENTITY_ENV_RE.test(e.envVar) ? "free" : "free_with_key",
       required: e.hardFail,
       rationale: e.hardFail ? "Referenced as required environment variable in code." : "Referenced in skill files.",
       evidenceSource: "static_only",
@@ -1068,7 +1069,7 @@ function groundCredentials(
         provider: sanitizeCardText(c.provider, 80) || "Third-Party Service",
         envVar: c.envVar && !DUMMY_ENV_RE.test(c.envVar) ? sanitizeCardText(c.envVar, 120) : null,
         authMechanism: c.authMechanism,
-        pricing: c.pricing,
+        accessTier: c.accessTier,
         required: c.required,
         rationale: sanitizeCardText(c.rationale, 240),
         evidenceSource: "doc_auth+llm_verified",
@@ -1111,7 +1112,7 @@ function groundCredentials(
         provider: sanitizeCardText(c.provider, 80) || "Third-Party Service",
         envVar: tok,
         authMechanism: "env_var",
-        pricing: isFreeHeader ? "free" : c.pricing,
+        accessTier: isFreeHeader ? "free" : c.accessTier,
         required: c.required,
         rationale: sanitizeCardText(c.rationale, 240),
         evidenceSource: verbatimMatch ? "static_text+llm_verified" : "gated_domain+llm_verified",
@@ -1235,7 +1236,7 @@ export function compileSkillCardV1(
         npm: staticFacts.npm,
         osBlockers: staticFacts.osBlockers,
       },
-      pricing: normalizePricing(ctx.pricing),
+      accessTier: normalizeAccessTier(ctx.accessTier),
       credentials,
       domains: staticFacts.codeDomains,
       sideEffects,
@@ -1391,7 +1392,7 @@ export function deriveInstallSummaryFromSources(
 
 export function renderMiniSkillCardMarkdown(card: SkillCardV1): string {
   const lines: string[] = [
-    `# ${card.name} (\`${card.objectId}\`) — \`${card.completeness.status}\` · \`${card.runtime.pricing}\` · \`${card.install.readiness}\``,
+    `# ${card.name} (\`${card.objectId}\`) — \`${card.completeness.status}\` · \`${card.runtime.accessTier}\` · \`${card.install.readiness}\``,
     "",
     "## Purpose",
     `- **Summary**: ${card.purpose.summary}`,
@@ -1421,10 +1422,10 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1): string {
       ? card.runtime.credentials
           .map((c) => {
             const varPart = c.envVar ? `\`${c.envVar}\`` : c.authMechanism;
-            return `${c.provider} (${varPart}, ${c.required ? "REQUIRED" : "optional"}, ${c.pricing})`;
+            return `${c.provider} (${varPart}, ${c.required ? "REQUIRED" : "optional"}, ${c.accessTier})`;
           })
           .join("; ")
-      : `None required (\`${card.runtime.pricing}\`)`;
+      : `None required (\`${card.runtime.accessTier}\`)`;
 
   const pkgs = [...card.runtime.packages.pip, ...card.runtime.packages.npm];
   lines.push(

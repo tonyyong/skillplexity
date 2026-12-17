@@ -8,6 +8,7 @@ import {
   deriveInstallSummaryFromSources,
   extractStaticFacts,
   renderMiniSkillCardMarkdown,
+  SKILL_CARD_ACCESS_TIERS,
   SKILL_CARD_AUTH_MECHANISMS,
   SKILL_CARD_COMPLETENESS_STATUSES,
   SKILL_CARD_DATA_INPUTS,
@@ -15,7 +16,6 @@ import {
   SKILL_CARD_IMPL_QUALITIES,
   SKILL_CARD_INSTALL_READINESSES,
   SKILL_CARD_MODES,
-  SKILL_CARD_PRICINGS,
   SKILL_CARD_SCHEMA_VERSION,
   SKILL_CARD_SIDE_EFFECTS,
   type SkillCardExecutionRisk,
@@ -57,7 +57,7 @@ const FAMILIES = [
   "Neutral",
 ] as const;
 const AUTH_TIERS = ["no", "optional", "yes"] as const;
-const ACCESS_PRICINGS = ["free", "free_with_key", "freemium", "paid"] as const;
+const ACCESS_TIERS = ["free", "free_with_key", "freemium", "paid"] as const;
 const LANGUAGES = ["en", "zh", "es", "fr", "ja", "ko", "other"] as const;
 const UPDATED_WITHINS = ["1d", "7d", "30d", "90d"] as const;
 
@@ -98,7 +98,7 @@ const SEARCH_INPUT_SCHEMA = z
     contentType: z.enum(CONTENT_TYPES).optional(),
     family: z.enum(FAMILIES).optional(),
     authTier: z.enum(AUTH_TIERS).optional(),
-    accessPricing: z.enum(ACCESS_PRICINGS).optional(),
+    accessTier: z.enum(ACCESS_TIERS).optional(),
     language: z.enum(LANGUAGES).optional(),
     updatedWithin: z.enum(UPDATED_WITHINS).optional(),
     mode: z.enum(SKILL_CARD_MODES).optional(),
@@ -121,7 +121,7 @@ const SEARCH_OUTPUT_SCHEMA = z
           name: z.string(),
           summary: z.string(),
           versionLabel: z.string().nullable(),
-          accessPricing: z.string(),
+          accessTier: z.string(),
           authTier: z.string(),
           language: z.string(),
           likelihood: z.number().optional(),
@@ -185,14 +185,14 @@ const SKILL_CARD_V1_SCHEMA = z
             osBlockers: z.array(z.string()),
           })
           .strict(),
-        pricing: z.enum(SKILL_CARD_PRICINGS),
+        accessTier: z.enum(SKILL_CARD_ACCESS_TIERS),
         credentials: z.array(
           z
             .object({
               provider: z.string(),
               envVar: z.string().nullable(),
               authMechanism: z.enum(SKILL_CARD_AUTH_MECHANISMS),
-              pricing: z.enum(SKILL_CARD_PRICINGS),
+              accessTier: z.enum(SKILL_CARD_ACCESS_TIERS),
               required: z.boolean(),
               rationale: z.string(),
               evidenceSource: z.enum([
@@ -260,7 +260,7 @@ const INSPECT_SKILL_ITEM_SCHEMA = z
     summary: z.string(),
     objectClassification: z
       .object({
-        accessPricing: z.string(),
+        accessTier: z.string(),
         authTier: z.string(),
         envVars: z.array(z.string()),
       })
@@ -313,7 +313,7 @@ export interface SearchSkillItem {
   name: string;
   summary: string;
   versionLabel: string | null;
-  accessPricing: string;
+  accessTier: string;
   authTier: string;
   language: string;
   likelihood?: number;
@@ -421,7 +421,7 @@ function loadOrCompileCardForVersion(
     name: string;
     summary: string;
     language: string;
-    accessPricing: string;
+    accessTier: string;
     fileTreeJson: string | null;
     accessProfileJson: string | null;
     skillCardJson: string | null;
@@ -472,7 +472,7 @@ function loadOrCompileCardForVersion(
     summaryFallback: params.summary,
     tagsFallback: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
     indexedAt: (params.indexedAt ?? "").slice(0, 10) || "unknown",
-    pricing: params.accessPricing || "free",
+    accessTier: params.accessTier || "free",
     markets: facets.filter((f) => f.facet_type === "market").map((f) => f.value),
     assetClasses: facets.filter((f) => f.facet_type === "asset_class").map((f) => f.value),
     family: facets.find((f) => f.facet_type === "family")?.value ?? "Neutral",
@@ -578,7 +578,7 @@ function createPerRequestServer(
         contentType: args.contentType,
         family: args.family,
         authTier: args.authTier,
-        accessPricing: args.accessPricing,
+        accessTier: args.accessTier,
         language: args.language,
         updatedWithin: args.updatedWithin,
       };
@@ -615,7 +615,7 @@ function createPerRequestServer(
           name: item.name,
           summary: item.summary,
           language: item.language,
-          accessPricing: item.accessPricing,
+          accessTier: item.accessTier,
           fileTreeJson: meta?.file_tree_json ?? null,
           accessProfileJson: meta?.access_profile_json ?? null,
           skillCardJson: meta?.skill_card_json ?? null,
@@ -673,7 +673,7 @@ function createPerRequestServer(
             contentType: args.contentType,
             family: args.family,
             authTier: args.authTier,
-            accessPricing: args.accessPricing,
+            accessTier: args.accessTier,
             language: args.language,
             updatedWithin: args.updatedWithin,
             mode: args.mode,
@@ -782,7 +782,7 @@ function createPerRequestServer(
           name: outcome.obj.name,
           summary: outcome.obj.summary,
           language: outcome.obj.language,
-          accessPricing: outcome.obj.access_pricing || "free",
+          accessTier: outcome.obj.access_pricing || "free",
           fileTreeJson: outcome.version.file_tree_json,
           accessProfileJson: outcome.version.access_profile_json,
           skillCardJson: outcome.version.skill_card_json,
@@ -825,7 +825,7 @@ function createPerRequestServer(
           name: outcome.obj.name,
           summary: outcome.obj.summary,
           objectClassification: {
-            accessPricing: outcome.obj.access_pricing || "free",
+            accessTier: outcome.obj.access_pricing || "free",
             authTier: outcome.obj.auth_tier,
             envVars,
           },

@@ -11,7 +11,7 @@ export interface SearchFilters {
   contentType?: string;
   family?: string;
   authTier?: string;
-  accessPricing?: string;
+  accessTier?: string;
   assetClass?: string;
   language?: string;
   updatedWithin?: string;
@@ -177,7 +177,7 @@ export class HybridSearchEngine {
       filters.contentType ?? "",
       filters.family ?? "",
       filters.authTier ?? "",
-      filters.accessPricing ?? "",
+      filters.accessTier ?? "",
       filters.assetClass ?? "",
       filters.language ?? "",
       filters.updatedWithin ?? "",
@@ -202,7 +202,7 @@ export class HybridSearchEngine {
   private getAllowedIds(filters: SearchFilters): Set<string> | null {
     const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
     const hasFilter = Boolean(
-      filters.market || filters.contentType || filters.family || filters.authTier || filters.accessPricing || filters.assetClass || filters.language || cutoffIso,
+      filters.market || filters.contentType || filters.family || filters.authTier || filters.accessTier || filters.assetClass || filters.language || cutoffIso,
     );
     if (!hasFilter) return null;
 
@@ -216,9 +216,9 @@ export class HybridSearchEngine {
       clauses.push("o.auth_tier = ?");
       params.push(filters.authTier);
     }
-    if (filters.accessPricing) {
+    if (filters.accessTier) {
       clauses.push("o.access_pricing = ?");
-      params.push(filters.accessPricing);
+      params.push(filters.accessTier);
     }
     if (filters.language) {
       clauses.push("o.language = ?");

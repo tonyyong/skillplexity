@@ -1278,7 +1278,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
               summaryFallback: c.summary,
               tagsFallback: c.tags,
               indexedAt: nowIso.slice(0, 10),
-              pricing: derived.accessPricing,
+              accessTier: derived.accessPricing,
               markets: derived.markets,
               assetClasses: derived.assetClasses,
               family: derived.families[0] ?? "Neutral",

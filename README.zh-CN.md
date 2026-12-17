@@ -63,7 +63,7 @@ codex mcp add skillplexity --url https://skillplexity.com/mcp
 直接在终端中搜索目录、查看所需环境变量与各平台原生安装命令（源码位于 [`packages/cli`](./packages/cli)）：
 
 ```bash
-npx skillplexity search "US options volatility" --pricing free
+npx skillplexity search "US options volatility" --access-tier free
 npx skillplexity info obj:02647b4accaf8859
 ```
 
@@ -73,7 +73,7 @@ npx skillplexity info obj:02647b4accaf8859
 # 搜索可信投资 Skill
 curl -fsSG https://skillplexity.com/api/objects/search \
   --data-urlencode "q=hedge fund 13F institutional holdings" \
-  --data "market=US&accessPricing=free&limit=5"
+  --data "market=US&accessTier=free&limit=5"
 
 # 解析 Codex / Claude Code / Antigravity / Pi / OpenClaw 可验证的上游安装命令
 curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"

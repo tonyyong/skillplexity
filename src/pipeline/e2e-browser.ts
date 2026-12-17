@@ -725,17 +725,17 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
 
     const beforeFilterReqIdx = observedApiUrls.length;
     await cdp.eval(`(() => {
-      const sel = document.querySelector("#lib-pricing");
+      const sel = document.querySelector("#lib-access-tier");
       if (sel) { sel.value = "free"; sel.dispatchEvent(new Event("change")); }
     })()`);
     const filterReqFired = await waitForRequestMatch(
       beforeFilterReqIdx,
-      (u) => u.pathname.endsWith("/objects/search") && u.searchParams.get("accessPricing") === "free",
+      (u) => u.pathname.endsWith("/objects/search") && u.searchParams.get("accessTier") === "free",
     );
     const filterSettled = await cdp.waitFor(
       'document.querySelector("#lib-results .loading") === null && (document.querySelector("#lib-results .card") !== null || document.querySelector("#lib-results .empty") !== null)',
     );
-    record("desktop_home_pricing_filter", filterReqFired && filterSettled, `apiFired=${filterReqFired}`);
+    record("desktop_home_access_tier_filter", filterReqFired && filterSettled, `apiFired=${filterReqFired}`);
 
     const beforeSampleReqIdx = observedApiUrls.length;
     await cdp.eval(`document.querySelector(".sample-chip[data-sample-q]")?.click()`);
@@ -754,7 +754,7 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     );
 
     await cdp.eval(`(() => {
-      const sel = document.querySelector("#lib-pricing");
+      const sel = document.querySelector("#lib-access-tier");
       if (sel) { sel.value = ""; sel.dispatchEvent(new Event("change")); }
       document.querySelector("#lib-clear-q")?.click();
     })()`);
@@ -765,7 +765,7 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
 
     await cdp.eval(`document.querySelector("#lang-btn-zh")?.click()`);
     const zhReady = await cdp.waitFor(
-      'document.documentElement.lang === "zh-CN" && /[\\u4e00-\\u9fff]/.test(document.querySelector("#nav-connect")?.textContent || "") && /[\\u4e00-\\u9fff]/.test(document.querySelector("#lib-pricing option")?.textContent || "")',
+      'document.documentElement.lang === "zh-CN" && /[\\u4e00-\\u9fff]/.test(document.querySelector("#nav-connect")?.textContent || "") && /[\\u4e00-\\u9fff]/.test(document.querySelector("#lib-access-tier option")?.textContent || "")',
     );
     const zhNavConnect = await cdp.eval<string>(`(document.querySelector("#nav-connect")?.textContent || "").trim()`);
     const zhOverflow = await checkViewportAndOverflow(1280);

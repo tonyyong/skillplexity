@@ -377,7 +377,7 @@ export async function runBackfillCards(opts: {
         summaryFallback: row.summary,
         tagsFallback: tags,
         indexedAt: (row.last_updated || new Date().toISOString()).slice(0, 10),
-        pricing: row.access_pricing || "free",
+        accessTier: row.access_pricing || "free",
         markets,
         assetClasses,
         family,

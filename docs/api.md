@@ -44,7 +44,7 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 | `market` | enum | `CN_A`, `HK`, `US`, `CA`, `GLOBAL`. |
 | `assetClass` | enum | `stock`, `fund_etf`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`. |
 | `family` | enum | `value`, `growth`, `indexing`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral`. |
-| `accessPricing` | enum | Access model filter (API key / subscription constraints): `free`, `free_with_key`, `freemium`, `paid`. |
+| `accessTier` | enum | Third-party external API / credential access tier filter (Skillplexity itself is free): `free`, `free_with_key`, `freemium`, `paid`. |
 | `authTier` | enum | Legacy/compat filter: `no`, `optional`, `yes`. |
 | `language` | enum | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other`. |
 | `updatedWithin` | enum | Rolling freshness window: `1d`, `7d`, `30d`, `90d`. |
@@ -83,7 +83,7 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
         "authTier": "no",
         "authModes": ["none"],
         "costStatus": "free",
-        "accessPricing": "free",
+        "accessTier": "free",
         "toolCoverageMarkets": ["US"],
         "methodMarkets": ["US"],
         "assetClasses": ["option"],
@@ -142,7 +142,7 @@ Structured JSON `{"error":{"code":"...","message":"..."}}`:
 * `503` `service_unavailable` — local service outage.
 
 ### `GET /objects/:objectId/wiki?versionId=...`
-Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`contentType`, `accessPricing`, `authTier`, `markets`, `assetClasses`, `families`, `envVars`), and version list for a specific object/version.
+Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`contentType`, `accessTier`, `authTier`, `markets`, `assetClasses`, `families`, `envVars`), and version list for a specific object/version.
 
 ### `GET /objects/resolve?skillId=...`
 Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.
@@ -166,7 +166,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
   * Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise).
   * Requires `Content-Type: application/json` (`415` otherwise), caps body size at 256 KB (`413`), shares ingress rate limits with `/api/objects/search` (`429` + `Retry-After`), and returns `405` for unsupported HTTP methods.
 * **Tools (MCP v2 / `skill-card@1` dual-content)**:
-  * `search_skills` — input `{ query, market?, assetClass?, contentType?, family?, authTier?, accessPricing?, language?, updatedWithin?, mode?, dataInput?, maxSideEffects?, maxExecutionRisk?, excludeOsBlockers?, page?, limit? }` (`limit` 1..10, default 5, strict schema rejecting unknown keys); output `{ results[], page, hasMore, abstained, zeroHitDiagnostics? }` matching REST search IDs and order, with a compact 4-pillar `card` summary per candidate.
+  * `search_skills` — input `{ query, market?, assetClass?, contentType?, family?, authTier?, accessTier?, language?, updatedWithin?, mode?, dataInput?, maxSideEffects?, maxExecutionRisk?, excludeOsBlockers?, page?, limit? }` (`limit` 1..10, default 5, strict schema rejecting unknown keys); output `{ results[], page, hasMore, abstained, zeroHitDiagnostics? }` matching REST search IDs and order, with a compact 4-pillar `card` summary per candidate.
   * `inspect_skills` — input `{ objectIds: string[] (1..5), versionId?, agent? }` (strict schema; `versionId` allowed only for single-object inspection); returns dual-content: `structuredContent` (`{ skills[], errors[] }` with full `skill-card@1` JSON, `objectClassification`, `versionScan.dependencies` strictly `null` when unscanned, and verified `installation`) plus a standardized copyright-safe Mini Skill Card Markdown rendering in `content[0].text`. Never exposes file manifests, storage keys, raw scanner evidence, or raw `SKILL.md` contents.
 
 ---
@@ -177,8 +177,8 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 
 | Endpoint | Purpose |
 | :--- | :--- |
-| `GET /browse` | Paginated browse (`q`, `limit` 1..100, `page`, `market`, `contentType`, `authTier`, `accessPricing`). |
-| `GET /browse/facets` | Aggregated facet counts (`markets`, `contentTypes`, `families`, `authTiers`, `accessPricings`, `assetClasses`). |
+| `GET /browse` | Paginated browse (`q`, `limit` 1..100, `page`, `market`, `contentType`, `authTier`, `accessTier`). |
+| `GET /browse/facets` | Aggregated facet counts (`markets`, `contentTypes`, `families`, `authTiers`, `accessTiers`, `assetClasses`). |
 | `GET /skills/:id` | Detailed skill metadata record (accepts either `object_id` or a version-specific `skill_id`), including `classification`, `stats`, `versions`, file manifest, and version-scoped upstream `provenance.sources`. |
 | `GET /skills/:id/access` | `skill-access@1` profile: `external_api.required` is strictly aligned with `auth_tier === "yes"`, combined with scanned `domains`, `data_sources`, `pip`, and `npm`. |
 

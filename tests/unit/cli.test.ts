@@ -61,7 +61,7 @@ describe("skillplexity CLI unit tests", () => {
         "tool",
         "--family",
         "arbitrage",
-        "--pricing",
+        "--access-tier",
         "free",
         "--lang",
         "en",
@@ -84,7 +84,7 @@ describe("skillplexity CLI unit tests", () => {
         assetClass: "option",
         contentType: "tool",
         family: "arbitrage",
-        accessPricing: "free",
+        accessTier: "free",
         language: "en",
         updatedWithin: "30d",
         sort: "downloads",
@@ -95,10 +95,11 @@ describe("skillplexity CLI unit tests", () => {
       },
     });
 
-    const browseDeep = parseCliArgs(["search", "--market", "US", "--page", "11"], {});
+    const browseDeep = parseCliArgs(["search", "--market", "US", "--pricing", "free", "--page", "11"], {});
     expect(browseDeep.command).toBe("search");
     if (browseDeep.command === "search") {
       expect(browseDeep.opts.query).toBe("");
+      expect(browseDeep.opts.accessTier).toBe("free");
       expect(browseDeep.opts.page).toBe(11);
     }
 
@@ -123,7 +124,7 @@ describe("skillplexity CLI unit tests", () => {
       ["help", "unknown"],
       ["search", "--unknown-flag", "1"],
       ["search", "--market", "JP"],
-      ["search", "--pricing", "cheap"],
+      ["search", "--access-tier", "cheap"],
       ["search", "--limit", "0"],
       ["search", "--limit", "51"],
       ["search", "--limit", "abc"],
@@ -366,7 +367,7 @@ describe("skillplexity CLI unit tests", () => {
             versionId: "ver:v1",
             name: "Multi Version Skill",
             frontmatterName: "multi-skill",
-            taxonomy: { accessPricing: "free", contentType: "tool" },
+            taxonomy: { accessTier: "free", contentType: "tool" },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );

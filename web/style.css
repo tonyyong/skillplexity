@@ -75,7 +75,7 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .b-skillssh { background: rgba(248,81,73,.16); color: var(--red); }
 .b-agentskill { background: rgba(224,98,58,.16); color: var(--accent); }
 .badge-multi { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
-.badge-pricing { flex-shrink: 0; white-space: nowrap; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; line-height: 1.4; }
+.badge-access-tier { flex-shrink: 0; white-space: nowrap; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; line-height: 1.4; }
 .p-free { background: rgba(63,185,80,.15); color: var(--green); }
 .p-free_with_key { background: rgba(45,212,191,.15); color: var(--teal); }
 .p-freemium { background: rgba(210,153,34,.16); color: var(--yellow); }

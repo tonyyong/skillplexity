@@ -167,5 +167,26 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(pipelineMd).toContain(
       `\`is_investment >= ${fmt2(DEFAULT_V3_THRESHOLDS.isInvestment)}\`, \`is_substantive >= ${fmt2(DEFAULT_V3_THRESHOLDS.isSubstantive)}\``,
     );
+
+    const publicContractDocs = [
+      "docs/api.md",
+      "docs/architecture.md",
+      "docs/skill-lab-api.md",
+      "docs/pipeline.md",
+      "README.md",
+      "README.zh-CN.md",
+      "packages/cli/README.md",
+      "skills/find-investment-skills/SKILL.md",
+      ".github/ISSUE_TEMPLATE/skill-issue.yml",
+    ];
+    for (const rel of publicContractDocs) {
+      const txt = fs.readFileSync(path.join(PROJECT_ROOT, rel), "utf8");
+      expect(txt, `${rel} must use accessTier instead of accessPricing`).not.toContain("accessPricing");
+      expect(txt, `${rel} must use accessTiers instead of accessPricings`).not.toContain("accessPricings");
+      expect(txt, `${rel} must use --access-tier instead of --pricing`).not.toContain("--pricing");
+      expect(txt, `${rel} must not use runtime.pricing`).not.toContain("runtime.pricing");
+    }
+    expect(apiMd).toContain("accessTier");
+    expect(archMd).toContain("accessTier");
   });
 });

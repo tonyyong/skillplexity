@@ -439,8 +439,8 @@ const EN_DICT = {
       json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
       opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
     },
-    toolSearchDesc: "Hybrid multilingual search across 7 investing filters (market, asset class, category, philosophy, access constraints, language, freshness).",
-    toolGetDesc: "Returns canonical metadata, version history, static API-key & dependency profile, and a verified upstream install handoff.",
+    toolSearchDesc: "Hybrid multilingual search with 7 investing filters plus pre-install card filters (mode, data input, side effects, execution risk, OS blockers).",
+    toolGetDesc: "Batch-inspect 1-5 skills, returning structured skill-card@1 JSON plus a standardized Mini Skill Card Markdown summary and verified install handoff.",
     opt3Step: "Option 3 · Custom Workflows & Evals",
     opt3Title: "Direct REST API",
     opt3Link: "Full API Reference →",
@@ -2178,7 +2178,7 @@ function renderConnect() {
           <p>${esc(c.toolSearchDesc)}</p>
         </div>
         <div class="tool-item">
-          <code>get_skill</code>
+          <code>inspect_skills</code>
           <p>${esc(c.toolGetDesc)}</p>
         </div>
       </div>

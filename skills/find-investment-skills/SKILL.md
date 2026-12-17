@@ -59,7 +59,7 @@ curl -fsSG "https://skillplexity.com/api/objects/${OBJECT_ID}/install" \
   --data "agent=${TARGET_AGENT}"
 ```
 
-*(Or call the MCP `get_skill` tool with `{ objectId, versionId, agent }`.)*
+*(Or call the MCP `inspect_skills` tool with `{ objectIds: [objectId], versionId, agent }`.)*
 
 * Omit `agent` if you do not yet know which client the user runs; the API returns `status: "link_only"` with `reason: "agent_required"` and a validated `sourceUrl`.
 * Inspect `installation.status`:
@@ -73,7 +73,7 @@ Before running any local installer, show the user:
 
 * Skill name, canonical `objectId`, `versionId`, and `versionLabel`
 * Publisher, provider, `sourceUrl`, and license (or `unknown` if `null`)
-* Access requirements (`accessPricing`, `authTier`, `envVars`) and scanned `pip`/`npm` dependencies (if available via MCP `get_skill`; note `null` means unscanned, not zero dependencies)
+* Access requirements (`accessPricing`, `authTier`, `envVars`), `skill-card@1` runtime/safety caveats, and scanned `pip`/`npm` dependencies (if available via MCP `inspect_skills`; note `null` means unscanned, not zero dependencies)
 * Target agent (`codex`, `claude-code`, `openclaw`, `antigravity`, or `pi`), local project/user scope, and the exact command rendered from `installation.argv`
 
 Ask explicitly: *"Would you like me to install this skill using the command above?"*

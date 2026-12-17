@@ -243,16 +243,16 @@ describe("structured access telemetry and event logging", () => {
             jsonrpc: "2.0",
             id: 2,
             method: "tools/call",
-            params: { name: "get_skill", arguments: { objectId: firstObjId } },
+            params: { name: "inspect_skills", arguments: { objectIds: [firstObjId] } },
           }),
         }),
       );
       expect(mcpGetRes.status).toBe(200);
       expect(events.at(-1)).toMatchObject({
-        event: "mcp_get_skill",
+        event: "mcp_inspect_skills",
         channel: "mcp",
-        objectId: firstObjId,
-        found: true,
+        foundCount: 1,
+        errorCount: 0,
         status: 200,
       });
 

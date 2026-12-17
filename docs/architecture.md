@@ -23,7 +23,7 @@ flowchart LR
     RESOLVE["2-Step Cross-Platform Identity & Version Resolver"]
     DECIDE["Gemini Decisions API (gemini-decision-2, v3.5)"]
     EMBED["Gemini Embedding 2 (768d Int8)"]
-    SUM["Gemini 3.5 Flash Lite (Summary & Tags)"]
+    SUM["Gemini 3.5 Flash Lite (skill-card@1 Semantics, Summary & Tags)"]
   end
 
   subgraph Storage["Unified Storage"]
@@ -36,7 +36,7 @@ flowchart LR
     LIMIT["Shared Ingress & Provider-Probe Rate Limiter"]
     API["Hono API (/api/objects/*, /objects/*, /browse, /skills/*)"]
     INSTALL["Install Resolver (Canonical Lookup + Fixed-Origin Probes + 5m Cache)"]
-    MCP["Streamable HTTP MCP Server (/mcp: search_skills, get_skill)"]
+    MCP["Streamable HTTP MCP Server (/mcp: search_skills, inspect_skills)"]
     SEARCH["2-Stage Hybrid Search Engine (FTS5 + Cosine + Lazy Gate)"]
     SPA["Vanilla Bilingual Web SPA (EN/ZH, Native Upstream CLI)"]
   end
@@ -239,6 +239,9 @@ erDiagram
     TEXT clean_package_sha256
     TEXT skill_md_sha256
     TEXT access_profile_json
+    TEXT static_facts_json
+    TEXT llm_semantics_json
+    TEXT skill_card_json
   }
 
   object_facets {
@@ -293,7 +296,7 @@ sequenceDiagram
   Agent->>Server: search_skills / GET /api/objects/search?q=...&market=US&accessPricing=free&authTier=no
   Server->>DB: Shared rate-limit check -> Hybrid or FTS5 search
   Server-->>Agent: Ranked shortlist (objectId, primary versionId, taxonomy)
-  Agent->>Server: get_skill / GET /api/objects/:objectId/install?versionId=...&agent=...
+  Agent->>Server: inspect_skills / GET /api/objects/:objectId/install?versionId=...&agent=...
   Server->>DB: Strict canonical (objectId, versionId) lookup + exclusion check + version-scoped object_sources
   alt Positive 5m cache miss & eligible GitHub/ClawHub target
     Server->>Upstream: Fixed-origin HTTPS metadata check (no redirects, <= 2 probes, 3s deadline)
@@ -318,4 +321,4 @@ sequenceDiagram
 | **Canonical resolution & takedown checks** | `src/server/install.ts` queries `objects` + `object_versions` directly without legacy fallbacks, queries `object_sources` strictly by `(object_id, version_id)`, and rechecks `excluded_fingerprints` + `data/opt-out-sources.json` before serving cached evidence. | Distinguishes `unknown_object` vs `unknown_version` (`404`). Never substitutes another version or falls back across versions. |
 | **SSRF-safe provider verification** | Fixed HTTPS origins (`api.github.com`, `clawhub.ai`), `redirect: "manual"`, 64 KB response cap, max 2 probes per request, 3 s deadline, strict argument validation (no `-` option injection, traversal, globs, or credentials). | Bounded 5-minute positive-only in-memory cache (512 entries); probe timeouts/429/5xx downgrade to `check_failed` without marking permanent removal. |
 | **Shared ingress & probe quotas** | `src/server/rate-limit.ts` applies a shared sliding-window bucket across `/objects/search`, `/api/objects/search`, and `/mcp` plus a separate provider-probe bucket (`429` + `Retry-After`). | In-process per Cloud Run instance; complement with Cloudflare edge rate rules on `/api/*` and `/mcp`. |
-| **MCP transport & HTTP bridge** | `src/server/mcp.ts` uses `@modelcontextprotocol/sdk` Streamable HTTP in stateless JSON mode; `src/server/api.ts` excludes `/mcp` from wildcard `cors()` and enforces Origin allowlists + `Mcp-Session-Id` exposure; `src/server/index.ts` forwards `x-forwarded-proto`, multi-value headers, and client disconnect `AbortSignal`. | `get_skill` reads `object_versions.access_profile_json` directly (returning `null` when unscanned) and strips file manifests, `zip_key`, and raw `SKILL.md`. |
+| **MCP transport & HTTP bridge** | `src/server/mcp.ts` uses `@modelcontextprotocol/sdk` Streamable HTTP in stateless JSON mode; `src/server/api.ts` excludes `/mcp` from wildcard `cors()` and enforces Origin allowlists + `Mcp-Session-Id` exposure; `src/server/index.ts` forwards `x-forwarded-proto`, multi-value headers, and client disconnect `AbortSignal`. | `inspect_skills` reads `object_versions.skill_card_json` (falling back to static-only `skill-card@1`) and `access_profile_json` directly (returning `null` dependencies when unscanned), renders a templated Mini Skill Card Markdown in `content[0].text`, and strips file manifests, `zip_key`, internal scanner evidence, and raw `SKILL.md`. |

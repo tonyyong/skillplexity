@@ -165,9 +165,9 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
 * **Security & Transport**:
   * Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise).
   * Requires `Content-Type: application/json` (`415` otherwise), caps body size at 256 KB (`413`), shares ingress rate limits with `/api/objects/search` (`429` + `Retry-After`), and returns `405` for unsupported HTTP methods.
-* **Tools**:
-  * `search_skills` — input `{ query, market?, assetClass?, contentType?, family?, authTier?, accessPricing?, language?, updatedWithin?, page?, limit? }` (`limit` 1..10, default 5, strict schema rejecting unknown keys); output `{ results[], page, hasMore, abstained }` matching REST search IDs and order.
-  * `get_skill` — input `{ objectId, versionId?, agent? }` (strict schema); output combines installation resolution with `name`, `summary`, `objectClassification` (`accessPricing`, `authTier`, `envVars`), and `versionScan` (`dependencies: { pip, npm } | null`, strictly `null` when unscanned). Never exposes file manifests, storage keys, or raw `SKILL.md` contents.
+* **Tools (MCP v2 / `skill-card@1` dual-content)**:
+  * `search_skills` — input `{ query, market?, assetClass?, contentType?, family?, authTier?, accessPricing?, language?, updatedWithin?, mode?, dataInput?, maxSideEffects?, maxExecutionRisk?, excludeOsBlockers?, page?, limit? }` (`limit` 1..10, default 5, strict schema rejecting unknown keys); output `{ results[], page, hasMore, abstained, zeroHitDiagnostics? }` matching REST search IDs and order, with a compact 4-pillar `card` summary per candidate.
+  * `inspect_skills` — input `{ objectIds: string[] (1..5), versionId?, agent? }` (strict schema; `versionId` allowed only for single-object inspection); returns dual-content: `structuredContent` (`{ skills[], errors[] }` with full `skill-card@1` JSON, `objectClassification`, `versionScan.dependencies` strictly `null` when unscanned, and verified `installation`) plus a standardized copyright-safe Mini Skill Card Markdown rendering in `content[0].text`. Never exposes file manifests, storage keys, raw scanner evidence, or raw `SKILL.md` contents.
 
 ---
 

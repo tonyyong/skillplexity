@@ -23,6 +23,16 @@ import {
   V3_DECISION_PROMPT_VERSION,
 } from "../core/decision-questions.js";
 import { extractSkillPackage, type ExtractedSkillPackage } from "../core/package-extract.js";
+import {
+  buildSkillCardPrompt,
+  compileSkillCardV1,
+  deriveInstallSummaryFromSources,
+  extractStaticFacts,
+  readPackageTextEntriesFromZip,
+  resolvePackageZipFile,
+  type SkillCardLlmSemantics,
+  type SkillCardStaticFacts,
+} from "../core/skill-card.js";
 import { openV3Db, resolveV3DbPath, upsertFtsRow } from "../core/db.js";
 import { auditV3Db } from "./audit-db.js";
 import { canonicalizeGitHubUrlPath, repairV3Sources } from "./repair-sources.js";
@@ -622,7 +632,9 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     v3Db.exec("BEGIN");
     try {
       const updObjStats = v3Db.prepare("UPDATE objects SET downloads = ?, installs = MAX(installs, ?) WHERE object_id = ?");
-      const updVerAccess = v3Db.prepare("UPDATE object_versions SET access_profile_json = ? WHERE version_id = ?");
+      const updVerAccess = v3Db.prepare(
+        "UPDATE object_versions SET access_profile_json = ?, skill_card_json = NULL WHERE version_id = ?",
+      );
       for (const m of metadataRefreshes) {
         updObjStats.run(m.downloads, m.installs, m.objectId);
         if (m.accessProfileJson !== null) {
@@ -750,8 +762,9 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       version_id, object_id, skill_id, version_label, label_source, published_at,
       selection_reason, is_primary, downloads, skill_md, entry_path, root_dir,
       file_tree_json, fingerprint_json, zip_key, package_sha256, clean_package_sha256,
-      skill_md_sha256, frontmatter_name, access_profile_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      skill_md_sha256, frontmatter_name, access_profile_json,
+      static_facts_json, llm_semantics_json, skill_card_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(version_id) DO UPDATE SET
       object_id = excluded.object_id,
       skill_id = excluded.skill_id,
@@ -771,7 +784,10 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       clean_package_sha256 = excluded.clean_package_sha256,
       skill_md_sha256 = excluded.skill_md_sha256,
       frontmatter_name = excluded.frontmatter_name,
-      access_profile_json = COALESCE(excluded.access_profile_json, object_versions.access_profile_json)
+      access_profile_json = COALESCE(excluded.access_profile_json, object_versions.access_profile_json),
+      static_facts_json = COALESCE(excluded.static_facts_json, object_versions.static_facts_json),
+      llm_semantics_json = COALESCE(excluded.llm_semantics_json, object_versions.llm_semantics_json),
+      skill_card_json = COALESCE(excluded.skill_card_json, object_versions.skill_card_json)
   `);
 
   const insSrc = v3Db.prepare(`
@@ -785,7 +801,8 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   const resetPrimaryVer = v3Db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?");
   const upsertLegacy = v3Db.prepare("INSERT OR REPLACE INTO legacy_id_map VALUES (?, ?, ?, ?)");
   const ignoreLegacy = v3Db.prepare("INSERT OR IGNORE INTO legacy_id_map VALUES (?, ?, ?, ?)");
-  const selObjSources = v3Db.prepare("SELECT version_id, platform, url FROM object_sources WHERE object_id = ?");
+  const selObjSources = v3Db.prepare("SELECT version_id, platform, url, raw_id FROM object_sources WHERE object_id = ?");
+  const updVerCard = v3Db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?");
   const cntVerStmt = v3Db.prepare("SELECT count(*) AS c FROM object_versions WHERE object_id = ?");
   const cntSrcStmt = v3Db.prepare("SELECT count(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?");
   const updObjCounts = v3Db.prepare(
@@ -881,31 +898,57 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       }
     });
 
-    const needSummary = batchAdmitted.filter(
-      ({ c }) => !c.primaryVer.skill.classification?.aiSummary,
-    );
-    if (needSummary.length > 0) {
-      await mapWithConcurrency(needSummary, 8, async ({ c, derived }) => {
+    const primaryCards = new Map<
+      string,
+      { staticFacts: SkillCardStaticFacts; llmSemantics: SkillCardLlmSemantics | null; groundingText: string }
+    >();
+    await mapWithConcurrency(batchAdmitted, 8, async ({ c, derived }) => {
+      const pv = c.primaryVer;
+      const accessProfile = accessProfileFor(pv.skill.id);
+      const localZip = resolvePackageZipFile(pv.ext.zipPath, PACKAGES_DIR);
+      let zipEntries = null;
+      if (localZip) {
         try {
-          const res = await client.summarizeSkill({
-            name: c.obj.name,
-            description: c.primaryVer.skill.description || c.summary,
-            language: derived.language,
-            skillMd: c.primaryVer.ext.skillMd,
-          });
-          if (res.summary) {
-            c.summary = res.summary;
-            derived.language = reconcileSkillLanguage(derived.language, c.obj.name, c.summary);
-          }
-          if (res.tags.length > 0) c.tags = res.tags;
-        } catch (err) {
-          console.warn(
-            `[daily-v3] Summary fallback to raw description for "${c.obj.name}":`,
-            err instanceof Error ? err.message : String(err),
-          );
+          zipEntries = readPackageTextEntriesFromZip(localZip, pv.skill.package?.rootDir ?? "");
+        } catch {
+          zipEntries = null;
         }
+      }
+      const { staticFacts, promptContext } = extractStaticFacts({
+        name: c.obj.name,
+        language: derived.language,
+        skillMd: pv.ext.skillMd,
+        entryPath: pv.ext.entryPath,
+        fileTreeJson: JSON.stringify(pv.ext.files),
+        accessProfileJson: accessProfile ? JSON.stringify(accessProfile) : null,
+        zipEntries,
       });
-    }
+
+      let llmSemantics: SkillCardLlmSemantics | null = null;
+      try {
+        const prompt = buildSkillCardPrompt(staticFacts, promptContext, false);
+        const res = await client.extractSkillCardSemantics(prompt);
+        llmSemantics = res.semantics;
+        if (!pv.skill.classification?.aiSummary && res.semantics.summary) {
+          c.summary = res.semantics.summary;
+          derived.language = reconcileSkillLanguage(derived.language, c.obj.name, c.summary);
+        }
+        if (res.semantics.tags.length > 0 && c.tags.length === 0) {
+          c.tags = res.semantics.tags;
+        }
+      } catch (err) {
+        console.warn(
+          `[daily-v3] Skill-card extraction fallback to static-only for "${c.obj.name}":`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+
+      primaryCards.set(pv.versionId, {
+        staticFacts,
+        llmSemantics,
+        groundingText: promptContext.groundingText,
+      });
+    });
 
     const embedDocs = batchAdmitted.map(({ c, derived }) =>
       formatEmbeddingDocument(
@@ -1133,6 +1176,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           const zipKey = v.ext.zipPath ? toGcsObjectKey(v.ext.zipPath) : null;
           const accessProfile = accessProfileFor(v.skill.id);
           const vSrc = v.skill.provenance.sources.at(0);
+          const cardBundle = primaryCards.get(v.versionId);
           upsertVer.run(
             v.versionId,
             targetObjectId,
@@ -1164,6 +1208,9 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             v.skillMdSha256,
             v.frontmatterName,
             accessProfile ? JSON.stringify(accessProfile) : null,
+            cardBundle ? JSON.stringify(cardBundle.staticFacts) : null,
+            cardBundle?.llmSemantics ? JSON.stringify(cardBundle.llmSemantics) : null,
+            null,
           );
           upsertLegacy.run(v.skill.id, targetObjectId, v.versionId, "daily-v3");
         }
@@ -1176,7 +1223,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
         }
 
         const existingSrcKeys = new Set(
-          (selObjSources.all(targetObjectId) as { version_id: string | null; platform: string; url: string }[]).map(
+          (selObjSources.all(targetObjectId) as { version_id: string | null; platform: string; url: string; raw_id: string }[]).map(
             (s) => `${s.version_id ?? ""}|${s.platform}|${s.url}`,
           ),
         );
@@ -1202,6 +1249,46 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
               String(s.crawledAt),
             );
           }
+        }
+
+        const primaryCardBundle = primaryCards.get(c.primaryVer.versionId);
+        if (primaryCardBundle) {
+          const settledSources = selObjSources.all(targetObjectId) as {
+            version_id: string | null;
+            platform: string;
+            url: string;
+            raw_id: string;
+          }[];
+          const settledInstall = deriveInstallSummaryFromSources(
+            settledSources.map((s) => ({
+              versionId: s.version_id,
+              platform: s.platform,
+              url: s.url,
+              rawId: s.raw_id,
+            })),
+            c.primaryVer.versionId,
+          );
+          const compiledCard = compileSkillCardV1(
+            primaryCardBundle.staticFacts,
+            primaryCardBundle.llmSemantics,
+            {
+              objectId: targetObjectId,
+              versionId: c.primaryVer.versionId,
+              name: c.obj.name,
+              language: derived.language,
+              summaryFallback: c.summary,
+              tagsFallback: c.tags,
+              indexedAt: nowIso.slice(0, 10),
+              pricing: derived.accessPricing,
+              markets: derived.markets,
+              assetClasses: derived.assetClasses,
+              family: derived.families[0] ?? "Neutral",
+              installReadiness: settledInstall.readiness,
+              installMethods: settledInstall.methods,
+              groundingText: primaryCardBundle.groundingText,
+            },
+          );
+          updVerCard.run(JSON.stringify(compiledCard), c.primaryVer.versionId);
         }
 
         const verCount = (cntVerStmt.get(targetObjectId) as { c: number }).c;

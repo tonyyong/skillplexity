@@ -411,6 +411,18 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     if (legacyCached.ok) {
       expect(legacyCached.semantics.credentials[0]?.accessTier).toBe("paid");
     }
+
+    const emojiBoundaryMd = `${"a".repeat(3499)}\u{1F4CA} tail`;
+    const { staticFacts: emojiFacts, promptContext: emojiCtx } = extractStaticFacts({
+      name: "Emoji Boundary Skill",
+      language: "en",
+      skillMd: emojiBoundaryMd,
+      zipEntries: null,
+    });
+    const prompt = buildSkillCardPrompt(emojiFacts, emojiCtx, true);
+    const loneSurrogateRe = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect(loneSurrogateRe.test(prompt)).toBe(false);
+    expect(loneSurrogateRe.test(emojiCtx.skillMdExcerpt)).toBe(false);
   });
 
   it("reconciles cards deterministically with zero LLM calls and preserves skill_card_json in public DB export", async () => {

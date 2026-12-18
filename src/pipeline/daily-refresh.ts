@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "../core/env.js";
 import { accessProfileFor } from "../access/sidecar.js";
+import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import type { CanonicalSkill, PackageFile, SkillObject } from "../identity/types.js";
 import {
   formatEmbeddingDocument,
@@ -514,6 +515,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     installs: number;
     versionId: string;
     accessProfileJson: string | null;
+    repairedName: string | null;
   }[] = [];
 
   for (const obj of incomingObjects) {
@@ -532,6 +534,8 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           .filter(Boolean),
       ),
     ];
+
+    obj.name = repairCorruptedSkillName(obj.name, primaryVer.ext.skillMd, primaryVer.frontmatterName);
 
     const incomingView: VersionRecordView = {
       objectId: obj.objectId,
@@ -596,9 +600,16 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           obj.installs,
           ...versions.map((v) => v.skill.stats.totalInstalls ?? 0),
         );
+        const repairedExistingName = repairCorruptedSkillName(
+          detMatch.target.name,
+          detMatch.target.skillMd,
+          detMatch.target.frontmatterName,
+        );
+        const nameNeedsRepair = repairedExistingName !== detMatch.target.name;
         if (
           (latestAccessJson !== null && latestAccessJson !== prevAccess) ||
-          freshDownloads > detMatch.target.downloads
+          freshDownloads > detMatch.target.downloads ||
+          nameNeedsRepair
         ) {
           metadataRefreshes.push({
             objectId: targetId,
@@ -606,6 +617,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             installs: freshInstalls,
             versionId: primaryVer.versionId,
             accessProfileJson: latestAccessJson,
+            repairedName: nameNeedsRepair ? repairedExistingName : null,
           });
         }
         skippedKnown += 1;
@@ -633,7 +645,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   if (metadataRefreshes.length > 0) {
     const selRefreshVer = v3Db.prepare(
       `SELECT o.object_id, o.name, o.summary, o.language, o.access_pricing, o.last_updated,
-              v.version_id, v.skill_md, v.entry_path, v.root_dir, v.file_tree_json, v.zip_key,
+              v.version_id, v.frontmatter_name, v.skill_md, v.entry_path, v.root_dir, v.file_tree_json, v.zip_key,
               v.package_sha256, v.skill_md_sha256, v.llm_semantics_json
        FROM object_versions v
        JOIN objects o ON o.object_id = v.object_id
@@ -646,9 +658,13 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       "SELECT facet_type, value FROM object_facets WHERE object_id = ?",
     );
     const recompiledCards = new Map<string, { staticFactsJson: string; skillCardJson: string }>();
+    const repairedFtsDocs = new Map<
+      string,
+      { name: string; summary: string; tags: string[]; envVars: string[]; skillMd: string }
+    >();
 
     for (const m of metadataRefreshes) {
-      if (m.accessProfileJson === null) continue;
+      if (m.accessProfileJson === null && m.repairedName === null) continue;
       const row = selRefreshVer.get(m.versionId) as
         | {
             object_id: string;
@@ -658,6 +674,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             access_pricing: string;
             last_updated: string;
             version_id: string;
+            frontmatter_name: string | null;
             skill_md: string;
             entry_path: string | null;
             root_dir: string;
@@ -669,6 +686,19 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           }
         | undefined;
       if (!row) continue;
+
+      const effectiveName = m.repairedName ?? repairCorruptedSkillName(row.name, row.skill_md, row.frontmatter_name);
+      const facets = selRefreshFacets.all(row.object_id) as { facet_type: string; value: string }[];
+      if (effectiveName !== row.name) {
+        repairedFtsDocs.set(row.object_id, {
+          name: effectiveName,
+          summary: row.summary,
+          tags: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
+          envVars: facets.filter((f) => f.facet_type === "env_var").map((f) => f.value),
+          skillMd: row.skill_md,
+        });
+      }
+      if (m.accessProfileJson === null) continue;
 
       try {
         const localZip = resolvePackageZipFile(row.zip_key, PACKAGES_DIR);
@@ -689,7 +719,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           }
         }
         const { staticFacts, promptContext } = extractStaticFacts({
-          name: row.name,
+          name: effectiveName,
           language: row.language || "en",
           skillMd: row.skill_md,
           entryPath: row.entry_path,
@@ -712,7 +742,6 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           url: string;
           raw_id: string;
         }[];
-        const facets = selRefreshFacets.all(row.object_id) as { facet_type: string; value: string }[];
         const installSummary = deriveInstallSummaryFromSources(
           srcs.map((s) => ({ versionId: s.version_id, platform: s.platform, url: s.url, rawId: s.raw_id })),
           row.version_id,
@@ -720,7 +749,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
         const card = compileSkillCardV1(staticFacts, llmSemantics, {
           objectId: row.object_id,
           versionId: row.version_id,
-          name: row.name,
+          name: effectiveName,
           language: row.language || "en",
           summaryFallback: row.summary,
           tagsFallback: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
@@ -744,6 +773,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     v3Db.exec("BEGIN");
     try {
       const updObjStats = v3Db.prepare("UPDATE objects SET downloads = ?, installs = MAX(installs, ?) WHERE object_id = ?");
+      const updObjName = v3Db.prepare("UPDATE objects SET name = ? WHERE object_id = ?");
       const updVerAccess = v3Db.prepare(
         "UPDATE object_versions SET access_profile_json = ?, static_facts_json = NULL, skill_card_json = NULL WHERE version_id = ?",
       );
@@ -752,6 +782,18 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       );
       for (const m of metadataRefreshes) {
         updObjStats.run(m.downloads, m.installs, m.objectId);
+        const ftsDoc = repairedFtsDocs.get(m.objectId);
+        if (ftsDoc) {
+          updObjName.run(ftsDoc.name, m.objectId);
+          upsertFtsRow(v3Db, {
+            objectId: m.objectId,
+            name: ftsDoc.name,
+            summary: ftsDoc.summary,
+            tags: ftsDoc.tags,
+            envVars: ftsDoc.envVars,
+            skillMd: ftsDoc.skillMd,
+          });
+        }
         if (m.accessProfileJson !== null) {
           const compiled = recompiledCards.get(m.versionId);
           if (compiled) {

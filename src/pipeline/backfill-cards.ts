@@ -1,9 +1,10 @@
 #!/usr/bin/env tsx
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { openV3Db, resolveV3DbPath } from "../core/db.js";
+import { openV3Db, resolveV3DbPath, upsertFtsRow } from "../core/db.js";
 import { loadEnv } from "../core/env.js";
 import { GeminiV3Client, mapWithConcurrency } from "../core/gemini-client.js";
+import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import {
   buildSkillCardPrompt,
   compileSkillCardV1,
@@ -36,6 +37,7 @@ interface BackfillRow {
   primary_version_id: string;
   skill_md: string;
   entry_path: string | null;
+  frontmatter_name: string | null;
   root_dir: string;
   file_tree_json: string;
   zip_key: string | null;
@@ -232,7 +234,7 @@ export async function runBackfillCards(opts: {
     .prepare(
       `SELECT o.object_id, o.name, o.summary, o.language, o.access_pricing,
               o.downloads, o.installs, o.last_updated, o.primary_version_id,
-              v.skill_md, v.entry_path, v.root_dir, v.file_tree_json, v.zip_key,
+              v.skill_md, v.entry_path, v.frontmatter_name, v.root_dir, v.file_tree_json, v.zip_key,
               v.package_sha256, v.skill_md_sha256,
               v.access_profile_json, v.static_facts_json, v.llm_semantics_json, v.skill_card_json
        FROM objects o
@@ -286,6 +288,7 @@ export async function runBackfillCards(opts: {
      SET static_facts_json = ?, llm_semantics_json = ?, skill_card_json = ?
      WHERE version_id = ?`,
   );
+  const updObjName = db.prepare("UPDATE objects SET name = ? WHERE object_id = ?");
 
   const workItems = toProcess.map((row) => {
     const sources = selSources.all(row.object_id) as unknown as SourceRow[];
@@ -296,8 +299,11 @@ export async function runBackfillCards(opts: {
   const t0 = Date.now();
   let succeeded = 0;
   let failed = 0;
+  let repairedNames = 0;
   const pendingWrites: {
+    objectId: string;
     versionId: string;
+    repairedName?: { name: string; summary: string; tags: string[]; envVars: string[]; skillMd: string };
     staticFactsJson: string;
     llmSemanticsJson: string | null;
     skillCardJson: string;
@@ -309,6 +315,18 @@ export async function runBackfillCards(opts: {
     try {
       for (const w of pendingWrites) {
         updVer.run(w.staticFactsJson, w.llmSemanticsJson, w.skillCardJson, w.versionId);
+        if (w.repairedName) {
+          updObjName.run(w.repairedName.name, w.objectId);
+          upsertFtsRow(db, {
+            objectId: w.objectId,
+            name: w.repairedName.name,
+            summary: w.repairedName.summary,
+            tags: w.repairedName.tags,
+            envVars: w.repairedName.envVars,
+            skillMd: w.repairedName.skillMd,
+          });
+          repairedNames += 1;
+        }
       }
       db.exec("COMMIT");
       succeeded += pendingWrites.length;
@@ -345,8 +363,9 @@ export async function runBackfillCards(opts: {
           zipEntries = null;
         }
       }
+      const cleanName = repairCorruptedSkillName(row.name, row.skill_md, row.frontmatter_name);
       const { staticFacts, promptContext } = extractStaticFacts({
-        name: row.name,
+        name: cleanName,
         language: row.language || "en",
         skillMd: row.skill_md,
         entryPath: row.entry_path,
@@ -400,11 +419,12 @@ export async function runBackfillCards(opts: {
       const assetClasses = facets.filter((f) => f.facet_type === "asset_class").map((f) => f.value);
       const family = facets.find((f) => f.facet_type === "family")?.value ?? "Neutral";
       const tags = facets.filter((f) => f.facet_type === "tag").map((f) => f.value);
+      const envVars = facets.filter((f) => f.facet_type === "env_var").map((f) => f.value);
 
       const card = compileSkillCardV1(staticFacts, llmSemantics, {
         objectId: row.object_id,
         versionId: row.primary_version_id,
-        name: row.name,
+        name: cleanName,
         language: row.language || "en",
         summaryFallback: row.summary,
         tagsFallback: tags,
@@ -419,7 +439,19 @@ export async function runBackfillCards(opts: {
       });
 
       pendingWrites.push({
+        objectId: row.object_id,
         versionId: row.primary_version_id,
+        ...(cleanName !== row.name
+          ? {
+              repairedName: {
+                name: cleanName,
+                summary: row.summary,
+                tags,
+                envVars,
+                skillMd: row.skill_md,
+              },
+            }
+          : {}),
         staticFactsJson: JSON.stringify(staticFacts),
         llmSemanticsJson: llmSemantics ? JSON.stringify(llmSemantics) : row.llm_semantics_json,
         skillCardJson: JSON.stringify(card),
@@ -443,6 +475,9 @@ export async function runBackfillCards(opts: {
   });
 
   flushBatch();
+  if (repairedNames > 0) {
+    console.log(`[backfill-cards] Repaired ${repairedNames} corrupted object names and updated objects_fts.`);
+  }
   db.close();
   return { processed: workItems.length, succeeded, skipped, failed };
 }

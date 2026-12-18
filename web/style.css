@@ -186,9 +186,11 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .rep-foot { margin-top: 28px; font-size: 12px; }
 
 .table-scroll { overflow-x: auto; max-width: 100%; }
-.upd-history { width: 100%; }
-.upd-history td, .upd-history th { padding: 6px 10px; font-size: 12px; text-align: left; white-space: nowrap; }
-.upd-history tbody tr { cursor: pointer; border-top: 1px solid var(--border); }
+.upd-history { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
+.upd-history th { color: var(--text-faint); font-weight: 500; border-bottom: 1px solid var(--border); }
+.upd-history td, .upd-history th { padding: 7px 10px; font-size: 12px; text-align: left; white-space: nowrap; }
+.upd-history td { border-bottom: 1px solid var(--border); }
+.upd-history tbody tr { cursor: pointer; }
 .upd-history tbody tr:hover { background: var(--bg-elev); }
 .upd-history tbody tr.sel { background: var(--bg-elev); outline: 1px solid var(--border); }
 .upd-history .ok-t { color: var(--green); }

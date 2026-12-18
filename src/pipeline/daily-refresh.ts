@@ -667,6 +667,8 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             repaired: integrityRepair,
           },
           classifiedNew: 0,
+          newCount: 0,
+          updatedCount: 0,
           addedCount: 0,
           deletedCount: 0,
           removedRealCount: 0,
@@ -806,7 +808,6 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   const uploadedZipSet = new Set<string>();
   const candidatePurgeZips = new Set<string>();
   const allAddedEntries: { name: string; source: string; assetClass: string | null; updated: boolean }[] = [];
-  const allDeletedEntries: { name: string; source: string; reason: string }[] = [];
   let totalEvaluated = 0;
   let totalAdmitted = 0;
   let totalPurged = 0;
@@ -1241,11 +1242,6 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
         for (const v of p.c.versions) {
           if (v.ext.zipPath) candidatePurgeZips.add(path.basename(v.ext.zipPath));
         }
-        allDeletedEntries.push({
-          name: p.c.obj.name,
-          source: p.c.primaryVer.skill.provenance.sources.at(0)?.platform ?? "unknown",
-          reason: p.reason,
-        });
       }
       v3Db.exec("COMMIT");
     } catch (err) {
@@ -1281,6 +1277,8 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   const corpusAfter = (v3Db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
   const netDelta = corpusAfter - corpusBefore;
   const reportId = nowIso.replace(/[:.]/g, "-");
+  const newCount = allAddedEntries.filter((e) => !e.updated).length;
+  const updatedCount = allAddedEntries.filter((e) => e.updated).length;
 
   const reportObj = {
     date: nowIso.slice(0, 10),
@@ -1292,9 +1290,11 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     corpusAfter,
     netDelta,
     classifiedNew: totalEvaluated,
+    newCount,
+    updatedCount,
     addedCount: allAddedEntries.length,
-    deletedCount: allDeletedEntries.length,
-    removedRealCount: allDeletedEntries.length,
+    deletedCount: 0,
+    removedRealCount: 0,
     churnedCount: 0,
     deploy: "local-only",
     stages: {
@@ -1311,7 +1311,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
       repaired: integrityRepair,
     },
     added: allAddedEntries,
-    deleted: allDeletedEntries,
+    deleted: [],
     summary: {
       evaluated: totalEvaluated,
       admitted: totalAdmitted,

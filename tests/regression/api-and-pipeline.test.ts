@@ -568,17 +568,247 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     }
   });
 
-  it("serves daily update reports", async () => {
+  it("serves daily update reports and separates new vs updated counts without treating v3 gate rejections as removals", async () => {
     const list = await app.request("/update-reports");
     expect(list.status).toBe(200);
-    const listJson = (await list.json()) as { total: number; data: { id: string }[] };
+    const listJson = (await list.json()) as {
+      total: number;
+      data: {
+        id: string;
+        newCount: number | null;
+        updatedCount: number;
+        addedCount: number | null;
+        deletedCount: number | null;
+      }[];
+    };
     expect(listJson.total).toBe(1);
+    expect(listJson.data[0].newCount).toBe(15);
+    expect(listJson.data[0].updatedCount).toBe(0);
+    expect(listJson.data[0].deletedCount).toBe(0);
 
     const latest = await app.request("/update-report");
     expect(latest.status).toBe(200);
 
     const byId = await app.request(`/update-reports/${encodeURIComponent(listJson.data[0].id)}`);
     expect(byId.status).toBe(200);
+
+    const wdb = new DatabaseSync(testDbPath);
+    const reportId = "2026-12-18T09-01-54-000Z";
+    const summaryOnlyId = "2026-08-19T13-37-36-424Z";
+    const legacyChurnId = "2026-12-14T08-17-01-692Z";
+    const malformedNullId = "2026-08-01T00-00-00-000Z";
+    const malformedShapeId = "2026-08-02T00-00-00-000Z";
+    const insReport = wdb.prepare("INSERT OR REPLACE INTO update_reports VALUES (?, ?, ?)");
+    insReport.run(
+      reportId,
+      "2026-12-18T09:01:54.000Z",
+      JSON.stringify({
+        date: "2026-12-18",
+        runAt: "2026-12-18T09:01:54.000Z",
+        generatedAt: "2026-12-18T09:01:54.000Z",
+        pipeline: "daily-refresh-v3",
+        corpusBefore: 100,
+        corpusAfter: 102,
+        netDelta: 2,
+        addedCount: 3,
+        deletedCount: 4,
+        removedRealCount: 4,
+        churnedCount: 0,
+        added: [
+          { name: "New Skill A", source: "github", assetClass: "stock", updated: false },
+          { name: "New Skill B", source: "clawhub", assetClass: "crypto", updated: false },
+          { name: "Updated Skill C", source: "github", assetClass: "option", updated: true },
+        ],
+        deleted: [
+          { name: "Rejected Husk", source: "github", reason: "non-investment (p=0.10)" },
+          { name: "Thin Stub", source: "skillsmp", reason: "non-substantive (p=0.35)" },
+          { name: "Tiny Stub", source: "clawhub", reason: "empty-or-tiny-skill-md" },
+          { name: "Blocked Item", source: "github", reason: "gemini-prohibited-content" },
+        ],
+      }),
+    );
+    insReport.run(
+      summaryOnlyId,
+      "2026-08-19T13:37:36.424Z",
+      JSON.stringify({
+        runAt: "2026-08-19T13:37:36.424Z",
+        corpusBefore: 1836,
+        corpusAfter: 2061,
+        netDelta: 225,
+        addedCount: 446,
+        deletedCount: 221,
+        summaryOnly: true,
+      }),
+    );
+    insReport.run(
+      legacyChurnId,
+      "2026-12-14T08:17:01.692Z",
+      JSON.stringify({
+        runAt: "2026-12-14T08:17:01.692Z",
+        corpusBefore: 1000,
+        corpusAfter: 1015,
+        netDelta: 15,
+        removedRealCount: 2,
+        churnedCount: 9,
+        added: [
+          { name: "Legacy New", source: "github", updated: false },
+          { name: "Legacy Rekeyed", source: "github", updated: true },
+        ],
+        deleted: [
+          { name: "Legacy Rekeyed", source: "github", reason: "re-ingested (not a removal)" },
+          { name: "Legacy Removed", source: "github", reason: "upstream-gone" },
+        ],
+      }),
+    );
+    insReport.run(malformedNullId, "2026-08-01T00:00:00.000Z", "null");
+    insReport.run(
+      malformedShapeId,
+      "2026-08-02T00:00:00.000Z",
+      JSON.stringify({ added: {}, deleted: [null], runAt: 123 }),
+    );
+    wdb.close();
+
+    try {
+      const listAfter = await app.request("/update-reports");
+      expect(listAfter.status).toBe(200);
+      const listAfterJson = (await listAfter.json()) as {
+        data: {
+          id: string;
+          newCount: number | null;
+          updatedCount: number;
+          addedCount: number | null;
+          deletedCount: number | null;
+          removedRealCount: number | null;
+          churnedCount: number | null;
+        }[];
+      };
+      const row = listAfterJson.data.find((d) => d.id === reportId);
+      expect(row).toBeDefined();
+      expect(row?.newCount).toBe(2);
+      expect(row?.updatedCount).toBe(1);
+      expect(row?.addedCount).toBe(3);
+      expect(row?.deletedCount).toBe(0);
+      expect(row?.removedRealCount).toBe(0);
+
+      const summaryRow = listAfterJson.data.find((d) => d.id === summaryOnlyId);
+      expect(summaryRow?.newCount).toBe(446);
+      expect(summaryRow?.deletedCount).toBe(221);
+
+      const legacyRow = listAfterJson.data.find((d) => d.id === legacyChurnId);
+      expect(legacyRow?.newCount).toBe(1);
+      expect(legacyRow?.updatedCount).toBe(1);
+      expect(legacyRow?.removedRealCount).toBe(2);
+      expect(legacyRow?.churnedCount).toBe(9);
+
+      const latestNormalized = await app.request("/update-report");
+      expect(latestNormalized.status).toBe(200);
+      const latestJson = (await latestNormalized.json()) as {
+        newCount: number;
+        updatedCount: number;
+        deletedCount: number;
+        deleted: unknown[];
+      };
+      expect(latestJson.newCount).toBe(2);
+      expect(latestJson.updatedCount).toBe(1);
+      expect(latestJson.deletedCount).toBe(0);
+      expect(latestJson.deleted).toEqual([]);
+
+      const detailRes = await app.request(`/update-reports/${encodeURIComponent(reportId)}`);
+      expect(detailRes.status).toBe(200);
+      const detailJson = (await detailRes.json()) as {
+        newCount: number;
+        updatedCount: number;
+        deletedCount: number;
+        deleted: unknown[];
+      };
+      expect(detailJson.newCount).toBe(2);
+      expect(detailJson.updatedCount).toBe(1);
+      expect(detailJson.deletedCount).toBe(0);
+      expect(detailJson.deleted).toEqual([]);
+
+      const nullRes = await app.request(`/update-reports/${encodeURIComponent(malformedNullId)}`);
+      expect(nullRes.status).toBe(200);
+      const shapeRes = await app.request(`/update-reports/${encodeURIComponent(malformedShapeId)}`);
+      expect(shapeRes.status).toBe(200);
+      const shapeJson = (await shapeRes.json()) as { deletedCount?: number; deleted?: unknown[] };
+      expect(shapeJson.deletedCount).toBe(0);
+      expect(shapeJson.deleted).toEqual([]);
+
+      const shapeSummary = listAfterJson.data.find((d) => d.id === malformedShapeId);
+      expect(shapeSummary?.deletedCount).toBe(0);
+
+      const vm = await import("node:vm");
+      const webSource = fs.readFileSync(path.join(process.cwd(), "web/app.js"), "utf8");
+      const detailEl = { innerHTML: "" };
+      const ctx: Record<string, unknown> = {
+        app: detailEl,
+        location: { hash: "#/updates" },
+        updRequest: 0,
+        updDetailRequest: 0,
+        uiLang: "en",
+        API: "",
+        trackEvent: () => {},
+        L: () => ({
+          updates: {
+            title: "Daily refresh report",
+            archivedMeta: "{n}",
+            runHistory: "Run history",
+            colRunAt: "run at (UTC)",
+            colNet: "net",
+            colCorpus: "corpus",
+            colDelta: "changes",
+            colStatus: "status",
+            loadingReport: "Loading",
+            addedHeading: "Added",
+            removedHeading: "Removed",
+            reportPrefix: "Report — ",
+            noneThisRun: "none",
+            updatedCountLabel: "updated",
+            newCountLabel: "new",
+            removedCountLabel: "removed",
+            evaluatedLabel: "evaluated",
+            autoGenerated: "Auto",
+          },
+        }),
+        document: {
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          getElementById: () => detailEl,
+        },
+        getJSON: async () => ctx.payload,
+      };
+      vm.createContext(ctx);
+      vm.runInContext(
+        `${webSource.slice(webSource.indexOf("const esc"), webSource.indexOf("const safeUrl"))}\n` +
+          `${webSource.slice(webSource.indexOf("const srcClass"), webSource.indexOf("const go"))}\n` +
+          `${webSource.slice(webSource.indexOf("const updState"), webSource.indexOf("function safeDecode("))}`,
+        ctx,
+      );
+
+      ctx.payload = await (await app.request(`/update-reports/${encodeURIComponent(legacyChurnId)}`)).json();
+      await (ctx.loadUpdateReport as (id: string) => Promise<void>)(legacyChurnId);
+      expect(detailEl.innerHTML).toContain("Added (1)");
+      expect(detailEl.innerHTML).toContain("Removed (1)");
+      expect(detailEl.innerHTML).toContain("Legacy New");
+      expect(detailEl.innerHTML).toContain("Legacy Removed");
+      expect(detailEl.innerHTML).not.toContain("Legacy Rekeyed");
+
+      ctx.payload = {
+        runAt: { toString: null },
+        added: [null, { name: { toString: null }, source: { toString: null } }],
+        deleted: [null],
+        stages: { crawl: { toString: null } },
+      };
+      await (ctx.loadUpdateReport as (id: string) => Promise<void>)("bad");
+      expect(detailEl.innerHTML).toContain("Added (1)");
+      expect(detailEl.innerHTML).not.toContain("Removed (");
+    } finally {
+      const cleanupDb = new DatabaseSync(testDbPath);
+      cleanupDb
+        .prepare("DELETE FROM update_reports WHERE run_date IN (?, ?, ?, ?, ?)")
+        .run(reportId, summaryOnlyId, legacyChurnId, malformedNullId, malformedShapeId);
+      cleanupDb.close();
+    }
   });
 
   it("exports metadata-only public index snapshot without raw SKILL.md bodies", () => {

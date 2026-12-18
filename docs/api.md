@@ -195,9 +195,9 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 
 ## 6. Daily Refresh Reports
 
-* `GET /update-reports` — Lists the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `addedCount`, `deletedCount`).
-* `GET /update-report` — Returns the full JSON of the latest daily refresh report.
-* `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key.
+* `GET /update-reports` — Lists the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `newCount`, `updatedCount`, `addedCount`, `deletedCount`, `removedRealCount`, `churnedCount`).
+* `GET /update-report` — Returns the full JSON of the latest daily refresh report (with `daily-refresh-v3` gate rejections excluded from `deleted` / `deletedCount`).
+* `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key (with `daily-refresh-v3` gate rejections excluded from `deleted` / `deletedCount`).
 
 ---
 

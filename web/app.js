@@ -9,14 +9,16 @@ const fmt = (n) => {
   return String(n);
 };
 
-const esc = (s) =>
-  String(s ?? "").replace(/[&<>"']/g, (m) => ({
+const esc = (s) => {
+  const raw = s === null || s === undefined || typeof s === "object" || typeof s === "symbol" ? "" : String(s);
+  return raw.replace(/[&<>"']/g, (m) => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
     '"': "&quot;",
     "'": "&#39;",
   }[m]));
+};
 
 const safeUrl = (u) => (/^https?:\/\//i.test(String(u ?? "")) ? String(u) : null);
 
@@ -523,16 +525,16 @@ const EN_DICT = {
     colRunAt: "run at (UTC)",
     colNet: "net",
     colCorpus: "corpus",
-    colDelta: "added / removed",
+    colDelta: "changes",
     colStatus: "status",
     deployedLabel: "deployed",
     summaryLabel: "summary",
     evaluatedLabel: "evaluated",
-    realChurnMeta: "{real} real · {churn} churn",
-    reingestedLabel: "↻ re-ingested",
+    newCountLabel: "new",
+    updatedCountLabel: "updated",
+    removedCountLabel: "removed",
     reportPrefix: "Report — ",
     addedHeading: "Added",
-    updatedHeading: "Updated — same skill, new content id",
     removedHeading: "Removed",
     noneThisRun: "none this run",
     summaryOnlyNote: "Historical run archived as summary only.",
@@ -1975,16 +1977,31 @@ async function renderUpdates() {
   }
   const rows = list.data;
   if (!updState.id || !rows.some((r) => r.id === updState.id)) updState.id = rows[0].id;
+  const formatChanges = (r) => {
+    const newCount = typeof r.newCount === "number" ? r.newCount : (r.addedCount ?? 0);
+    const updatedCount = typeof r.updatedCount === "number" ? r.updatedCount : 0;
+    const removedCount =
+      typeof r.removedRealCount === "number"
+        ? r.removedRealCount
+        : (typeof r.deletedCount === "number" ? r.deletedCount : 0);
+    const parts = [`+${esc(newCount)} ${esc(u.newCountLabel || "new")}`];
+    if (updatedCount > 0) {
+      parts.push(`<span class="faint">${esc(updatedCount)} ${esc(u.updatedCountLabel || "updated")}</span>`);
+    }
+    if (removedCount > 0) {
+      parts.push(`<span class="bad-t">-${esc(removedCount)} ${esc(u.removedCountLabel || "removed")}</span>`);
+    }
+    return parts.join(' <span class="faint">·</span> ');
+  };
   const rowHtml = rows
     .map(
       (r) => `
     <tr class="upd-row${r.id === updState.id ? " sel" : ""}" data-upd="${esc(r.id)}">
-      <td>${esc((r.runAt || r.id).replace("T", " ").slice(0, 19))}</td>
+      <td>${esc(String(r.runAt || r.id || "").replace("T", " ").slice(0, 19))}</td>
       <td class="${(r.netDelta ?? 0) >= 0 ? "ok-t" : "bad-t"}">${r.netDelta >= 0 ? "+" : ""}${esc(r.netDelta ?? "—")}</td>
       <td>${esc(r.corpusBefore ?? "—")} → ${esc(r.corpusAfter ?? "—")}</td>
-      <td>+${esc(r.addedCount ?? 0)} / -${esc(r.deletedCount ?? 0)}${typeof r.removedRealCount === "number" && r.deletedCount ? ` <span class="faint">(${esc((u.realChurnMeta || EN_DICT.updates.realChurnMeta).replace("{real}", String(r.removedRealCount)).replace("{churn}", String(r.churnedCount ?? 0)))})</span>` : ""}</td>
-      <td>${r.deploy === "deployed" ? `<span class="pill ok">${esc(u.deployedLabel || "deployed")}</span>` : `<span class="pill">${esc(r.deploy || "—")}</span>`}</td>
-      <td>${r.summaryOnly ? `<span class="faint">${esc(u.summaryLabel || "summary")}</span>` : ""}</td>
+      <td>${formatChanges(r)}</td>
+      <td>${r.deploy === "deployed" ? `<span class="pill ok">${esc(u.deployedLabel || "deployed")}</span>` : `<span class="pill">${esc(r.deploy || "—")}</span>`}${r.summaryOnly ? ` <span class="faint">${esc(u.summaryLabel || "summary")}</span>` : ""}</td>
     </tr>`,
     )
     .join("");
@@ -1993,7 +2010,7 @@ async function renderUpdates() {
     <div class="rep-meta">${esc(u.archivedMeta.replace("{n}", String(list.total)))}</div>
     <div class="rep-section">
       <h2>${esc(u.runHistory)}</h2>
-      <div class="table-scroll"><table class="meta upd-history"><thead><tr><th>${esc(u.colRunAt)}</th><th>${esc(u.colNet)}</th><th>${esc(u.colCorpus)}</th><th>${esc(u.colDelta)}</th><th>${esc(u.colStatus)}</th><th></th></tr></thead><tbody>${rowHtml}</tbody></table></div>
+      <div class="table-scroll"><table class="upd-history"><thead><tr><th>${esc(u.colRunAt)}</th><th>${esc(u.colNet)}</th><th>${esc(u.colCorpus)}</th><th>${esc(u.colDelta)}</th><th>${esc(u.colStatus)}</th></tr></thead><tbody>${rowHtml}</tbody></table></div>
     </div>
     <div id="upd-detail" class="rep-section"><div class="faint">${esc(u.loadingReport)}</div></div>
   </div>`;
@@ -2024,46 +2041,69 @@ async function loadUpdateReport(id) {
     return;
   }
   const cap = (arr, n) => arr.slice(0, n);
-  const added = r.added || [];
-  const deleted = r.deleted || [];
-  const churnKey = (s) => `${s.name}|${s.source}`.toLowerCase();
-  const addedKeySet = new Set(added.map(churnKey));
-  const isChurn = (s) => /not a removal|merged into/.test(s.reason || "") || (!s.reason && addedKeySet.has(churnKey(s)));
+  const safeStr = (v) =>
+    typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+  const addedAll = (Array.isArray(r.added) ? r.added : []).filter((s) => s && typeof s === "object" && !Array.isArray(s));
+  const added = addedAll.filter((s) => !s.updated);
+  const totalNew = typeof r.newCount === "number" && r.newCount > added.length ? r.newCount : added.length;
+  const shownAdded = cap(added, 60);
+  const updatedCount =
+    typeof r.updatedCount === "number" ? r.updatedCount : addedAll.filter((s) => Boolean(s.updated)).length;
+  const gateReasonRe =
+    /^(?:empty-or-tiny-skill-md$|gemini-prohibited-content$|non-investment(?:$|\s|\()|non-substantive(?:$|\s|\())/;
+  const deleted = (Array.isArray(r.deleted) ? r.deleted : []).filter(
+    (s) =>
+      s &&
+      typeof s === "object" &&
+      !Array.isArray(s) &&
+      (r.pipeline !== "daily-refresh-v3" || typeof s.reason !== "string" || !gateReasonRe.test(s.reason.trim())),
+  );
+  const stagesObj = r.stages && typeof r.stages === "object" && !Array.isArray(r.stages) ? r.stages : {};
+  const stageEntries = Object.entries(stagesObj).filter(
+    ([, v]) => typeof v === "string" || typeof v === "number" || typeof v === "boolean",
+  );
+  const churnKey = (s) => `${safeStr(s.name)}|${safeStr(s.source)}`.toLowerCase();
+  const addedKeySet = new Set(addedAll.map(churnKey));
+  const isChurn = (s) =>
+    /not a removal|merged into/.test(safeStr(s.reason)) || (!safeStr(s.reason) && addedKeySet.has(churnKey(s)));
   const reasonOf = (s) =>
-    s.reason ||
+    safeStr(s.reason) ||
     (addedKeySet.has(churnKey(s))
       ? "re-ingested under a new content id (skill continues — not a removal)"
       : "reason not recorded");
-  const skillRow = (s) =>
-    `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span>${s.assetClass ? `<span class="badge-ac">${esc(s.assetClass)}</span>` : ""}<span>${esc(s.name)}</span>${s.updated ? `<span class="pill" style="font-size:10px">${esc(u.reingestedLabel || "↻ re-ingested")}</span>` : ""}</div>`;
-  const removedRow = (s) =>
-    `<div class="rep-skill"><span class="badge-src ${srcClass(s.source)}">${esc(s.source || "?")}</span><span>${esc(s.name)}</span><span class="pill ${isChurn(s) ? "" : "warn"}" style="font-size:10px;max-width:min(460px,100%);white-space:normal;text-align:left">${esc(reasonOf(s))}</span></div>`;
+  const skillRow = (s) => {
+    const src = safeStr(s.source);
+    const ac = safeStr(s.assetClass);
+    return `<div class="rep-skill"><span class="badge-src ${srcClass(src)}">${esc(src || "?")}</span>${ac ? `<span class="badge-ac">${esc(ac)}</span>` : ""}<span>${esc(safeStr(s.name))}</span></div>`;
+  };
+  const removedRow = (s) => {
+    const src = safeStr(s.source);
+    return `<div class="rep-skill"><span class="badge-src ${srcClass(src)}">${esc(src || "?")}</span><span>${esc(safeStr(s.name))}</span><span class="pill warn" style="font-size:10px;max-width:min(460px,100%);white-space:normal;text-align:left">${esc(reasonOf(s))}</span></div>`;
+  };
   const churned = deleted.filter(isChurn);
   const removed = deleted.filter((s) => !isChurn(s));
+  const summaryUpdatedCount = updatedCount > 0 ? updatedCount : churned.length;
 
   target.innerHTML = `
-    <h2>${esc(u.reportPrefix)}${esc(r.runAt || id)}</h2>
-    <div class="rep-meta">${esc(u.colCorpus)} ${esc(r.corpusBefore ?? "—")} → ${esc(r.corpusAfter ?? "—")} (${esc(u.colNet)} ${r.netDelta >= 0 ? "+" : ""}${esc(r.netDelta ?? "—")}) · ${esc(u.evaluatedLabel || "evaluated")} ${esc(r.classifiedNew ?? 0)}</div>
+    <h2>${esc(u.reportPrefix)}${esc(safeStr(r.runAt) || id)}</h2>
+    <div class="rep-meta">${esc(u.colCorpus)} ${esc(r.corpusBefore ?? "—")} → ${esc(r.corpusAfter ?? "—")} (${esc(u.colNet)} ${r.netDelta >= 0 ? "+" : ""}${esc(r.netDelta ?? "—")})${summaryUpdatedCount > 0 ? ` · ${esc(summaryUpdatedCount)} ${esc(u.updatedCountLabel || "updated")}` : ""} · ${esc(u.evaluatedLabel || "evaluated")} ${esc(r.classifiedNew ?? 0)}</div>
     ${
       r.summaryOnly
         ? `<div class="faint">${esc(u.summaryOnlyNote)}</div>`
         : `
     <div class="rep-meta" style="margin-top:8px">
-      <div class="rep-stages">${Object.entries(r.stages || {}).map(([k, v]) => `<span class="pill ${v === "ok" ? "ok" : ""}">${esc(k)}: ${esc(v)}</span>`).join("")}</div>
+      <div class="rep-stages">${stageEntries.map(([k, v]) => `<span class="pill ${v === "ok" ? "ok" : ""}">${esc(k)}: ${esc(v)}</span>`).join("")}</div>
     </div>
-    <h3 style="margin-top:12px">${esc(u.addedHeading)} (${added.length})</h3>
-    <div class="rep-list">${added.length ? cap(added, 60).map(skillRow).join("") : `<span class="faint">${esc(u.noneThisRun)}</span>`}</div>
-    ${added.length > 60 ? `<div class="faint">…+${added.length - 60}</div>` : ""}
+    <h3 style="margin-top:12px">${esc(u.addedHeading)} (${esc(totalNew)})</h3>
+    <div class="rep-list">${shownAdded.length ? shownAdded.map(skillRow).join("") : `<span class="faint">${esc(u.noneThisRun)}</span>`}</div>
+    ${totalNew > shownAdded.length ? `<div class="faint">…+${esc(totalNew - shownAdded.length)}</div>` : ""}
     ${
-      churned.length
-        ? `<h3 style="margin-top:12px">${esc(u.updatedHeading)} (${churned.length})</h3>
-    <div class="rep-list">${cap(churned, 60).map(removedRow).join("")}</div>
-    ${churned.length > 60 ? `<div class="faint">…+${churned.length - 60}</div>` : ""}`
-        : ""
-    }
-    <h3 style="margin-top:12px">${esc(u.removedHeading)} (${removed.length})</h3>
-    <div class="rep-list">${removed.length ? cap(removed, 60).map(removedRow).join("") : `<span class="faint">${esc(u.noneThisRun)}</span>`}</div>
+      removed.length
+        ? `<h3 style="margin-top:12px">${esc(u.removedHeading)} (${removed.length})</h3>
+    <div class="rep-list">${cap(removed, 60).map(removedRow).join("")}</div>
     ${removed.length > 60 ? `<div class="faint">…+${removed.length - 60}</div>` : ""}`
+        : ""
+    }`
     }
     <div class="faint rep-foot">${esc(u.autoGenerated)}</div>`;
 }

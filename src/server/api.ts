@@ -55,6 +55,90 @@ import {
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const WEBAPP_DIR = path.resolve(MODULE_ROOT, "web");
 
+const GATE_REJECTION_REASON_RE =
+  /^(?:empty-or-tiny-skill-md$|gemini-prohibited-content$|non-investment(?:$|\s|\()|non-substantive(?:$|\s|\())/;
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === "object" && !Array.isArray(val);
+}
+
+function asPlainObject(val: unknown): Record<string, unknown> {
+  return isPlainObject(val) ? val : {};
+}
+
+function splitAddedCounts(raw: Record<string, unknown>): {
+  addedCount: number | null;
+  newCount: number | null;
+  updatedCount: number;
+} {
+  const addedArr = Array.isArray(raw.added) ? (raw.added as unknown[]).filter(isPlainObject) : null;
+  const rawAddedCount = typeof raw.addedCount === "number" ? raw.addedCount : null;
+  const addedCount = addedArr && (rawAddedCount === null || addedArr.length === rawAddedCount)
+    ? addedArr.length
+    : (rawAddedCount ?? (addedArr ? addedArr.length : null));
+  const canSplit = addedArr !== null && (rawAddedCount === null || addedArr.length === rawAddedCount);
+  const newCount =
+    typeof raw.newCount === "number"
+      ? raw.newCount
+      : canSplit
+        ? addedArr.filter((x) => !Boolean(x.updated)).length
+        : addedCount;
+  const updatedCount =
+    typeof raw.updatedCount === "number"
+      ? raw.updatedCount
+      : canSplit
+        ? addedArr.filter((x) => Boolean(x.updated)).length
+        : 0;
+  return { addedCount, newCount, updatedCount };
+}
+
+function normalizeUpdateReport(input: unknown): Record<string, unknown> {
+  const raw = asPlainObject(input);
+  const { addedCount, newCount, updatedCount } = splitAddedCounts(raw);
+  const isV3Incremental = raw.pipeline === "daily-refresh-v3";
+  const rawDeleted = Array.isArray(raw.deleted) ? (raw.deleted as unknown[]).filter(isPlainObject) : null;
+  const hasInvalidDeleted = Array.isArray(raw.deleted) && rawDeleted !== null && rawDeleted.length !== raw.deleted.length;
+  if (!rawDeleted) {
+    return {
+      ...raw,
+      ...(addedCount !== null ? { addedCount } : {}),
+      ...(newCount !== null ? { newCount } : {}),
+      updatedCount,
+    };
+  }
+  if (!isV3Incremental) {
+    return {
+      ...raw,
+      ...(addedCount !== null ? { addedCount } : {}),
+      ...(newCount !== null ? { newCount } : {}),
+      updatedCount,
+      ...(hasInvalidDeleted ? { deleted: rawDeleted, deletedCount: rawDeleted.length } : {}),
+    };
+  }
+  const realDeleted = rawDeleted.filter((entry) => {
+    const reason = entry.reason;
+    return typeof reason !== "string" || !GATE_REJECTION_REASON_RE.test(reason.trim());
+  });
+  if (realDeleted.length === rawDeleted.length && !hasInvalidDeleted) {
+    return {
+      ...raw,
+      ...(addedCount !== null ? { addedCount } : {}),
+      ...(newCount !== null ? { newCount } : {}),
+      updatedCount,
+    };
+  }
+  return {
+    ...raw,
+    ...(addedCount !== null ? { addedCount } : {}),
+    ...(newCount !== null ? { newCount } : {}),
+    updatedCount,
+    deleted: realDeleted,
+    deletedCount: realDeleted.length,
+    removedRealCount: realDeleted.length,
+    churnedCount: typeof raw.churnedCount === "number" ? raw.churnedCount : 0,
+  };
+}
+
 function isPublicPackageDownloadEnabled(): boolean {
   return process.env.ENABLE_PACKAGE_DOWNLOAD?.trim().toLowerCase() === "true";
 }
@@ -1525,18 +1609,23 @@ export function createV3App(opts: V3AppOptions = {}): {
       .prepare("SELECT run_date, generated_at, report_json FROM update_reports ORDER BY run_date DESC LIMIT 90")
       .all() as { run_date: string; generated_at: string; report_json: string }[];
     const data = rows.map((row) => {
-      const r = parseJsonSafe<Record<string, unknown>>(row.report_json, {});
+      const r = normalizeUpdateReport(parseJsonSafe<unknown>(row.report_json, {}));
+      const deletedCount = Array.isArray(r.deleted)
+        ? r.deleted.length
+        : (typeof r.deletedCount === "number" ? r.deletedCount : null);
       return {
         id: row.run_date,
-        runAt: r.runAt ?? r.generatedAt ?? row.generated_at,
-        corpusBefore: r.corpusBefore ?? null,
-        corpusAfter: r.corpusAfter ?? null,
-        netDelta: r.netDelta ?? null,
-        addedCount: Array.isArray(r.added) ? r.added.length : (r.addedCount ?? null),
-        deletedCount: Array.isArray(r.deleted) ? r.deleted.length : (r.deletedCount ?? null),
+        runAt: typeof r.runAt === "string" ? r.runAt : (typeof r.generatedAt === "string" ? r.generatedAt : row.generated_at),
+        corpusBefore: typeof r.corpusBefore === "number" ? r.corpusBefore : null,
+        corpusAfter: typeof r.corpusAfter === "number" ? r.corpusAfter : null,
+        netDelta: typeof r.netDelta === "number" ? r.netDelta : null,
+        newCount: typeof r.newCount === "number" ? r.newCount : null,
+        updatedCount: typeof r.updatedCount === "number" ? r.updatedCount : 0,
+        addedCount: typeof r.addedCount === "number" ? r.addedCount : null,
+        deletedCount,
         removedRealCount: typeof r.removedRealCount === "number" ? r.removedRealCount : null,
         churnedCount: typeof r.churnedCount === "number" ? r.churnedCount : null,
-        deploy: r.deploy ?? null,
+        deploy: typeof r.deploy === "string" ? r.deploy : null,
         summaryOnly: r.summaryOnly === true,
       };
     });
@@ -1554,7 +1643,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       return c.json({ error: "No update reports" }, 404);
     }
     telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "update_report_latest", found: true }, { status: 200, latencyMs: Date.now() - t0 });
-    return c.json(parseJsonSafe<Record<string, unknown>>(row.report_json, {}));
+    return c.json(normalizeUpdateReport(parseJsonSafe<unknown>(row.report_json, {})));
   });
 
   app.get("/update-reports/:id", (c) => {
@@ -1568,7 +1657,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       return c.json({ error: "Report not found" }, 404);
     }
     telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "update_report_detail", reportId: id, found: true }, { status: 200, latencyMs: Date.now() - t0 });
-    return c.json(parseJsonSafe<Record<string, unknown>>(row.report_json, {}));
+    return c.json(normalizeUpdateReport(parseJsonSafe<unknown>(row.report_json, {})));
   });
 
   const mcpHandler = createSkillplexityMcpHandler({

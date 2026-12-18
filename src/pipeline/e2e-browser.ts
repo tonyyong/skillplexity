@@ -906,10 +906,28 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
       'document.querySelector("#app .loading") === null && (document.querySelector("#app h1") !== null || document.querySelector("#app .empty") !== null)',
     );
     const updatesOverflow = await checkViewportAndOverflow(1280);
+    const updatesCellsOk = await cdp.eval<boolean>(
+      `(() => {
+        const rows = Array.from(document.querySelectorAll(".upd-history tr"));
+        if (rows.length === 0) return true;
+        return rows.every((tr) => {
+          const cells = Array.from(tr.children);
+          for (let i = 0; i < cells.length; i += 1) {
+            if (cells[i].scrollWidth > cells[i].clientWidth + 1) return false;
+            if (i + 1 < cells.length) {
+              const a = cells[i].getBoundingClientRect();
+              const b = cells[i + 1].getBoundingClientRect();
+              if (a.right > b.left + 1) return false;
+            }
+          }
+          return true;
+        });
+      })()`,
+    );
     record(
       "desktop_updates_page",
-      updListFired && updatesReady && updatesOverflow.ok,
-      `apiFired=${updListFired} overflow=${updatesOverflow.scrollWidth}/${updatesOverflow.innerWidth}`,
+      updListFired && updatesReady && updatesOverflow.ok && updatesCellsOk,
+      `apiFired=${updListFired} cellsOk=${updatesCellsOk} overflow=${updatesOverflow.scrollWidth}/${updatesOverflow.innerWidth}`,
     );
 
     await cdp.setViewport(390, 844, true);

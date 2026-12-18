@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { clauseForIndex, FALLBACK_ENV_EXPR_RE, isFallbackEnvOccurrence } from "../access/scanner.js";
+import { decodeEscapedUnicode } from "../parser/formats/generic.js";
 import { packagesDirPath } from "../crawlers/package-store.js";
 import {
   cleanArchiveRelPath,
@@ -14,7 +15,7 @@ import {
 } from "../crawlers/package.js";
 
 export const SKILL_CARD_SCHEMA_VERSION = "skill-card@1";
-export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.3";
+export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.4";
 export const SKILL_CARD_SEMANTICS_VERSION = "card-sem@1.2";
 
 export const SKILL_CARD_MODES = [
@@ -861,8 +862,8 @@ const PIP_NOISE_WORDS = new Set([
   "venv", "env", "python", "python3", "all", "and", "or", "for", "with", "from", "the", "this",
   "package", "packages", "dependency", "dependencies",
 ]);
-const NEGATIVE_TRADE_DISCLAIMER_RE = /\b(?:read[- ]only|never\s+(?:places?|submits?|executes?)\s+orders?|no\s+(?:live\s+)?order\s+execution|places?\s+no\s+orders?|paper\s+trading\s+only|simulation\s+only|simulated\s+only|backtest\s+only|do(?:es)?\s+not\s+(?:place|submit|execute)\s+orders?)\b/gi;
-const DOC_TRADE_SIGNAL_RE = /(?:^|\W)\/v1\/trade\/open\b|\b(?:aevo_create_order|aevo_bracket_order|aevo_execute_strategy|LiveTrading\(\s*paper\s*=\s*False|qubx\s+run\b|mt5\.order_send|place_order|submit_order|cancel_order|execute_order|create_order|new_order|placeOrder|submitOrder|cancelOrder|createOrder|newOrder|place_leverage|(?:place|places|submit|submits|cancel|cancels|execute|executes)\s+(?:(?:live|market|limit|limit-only|stop|pending|and\s+manage|or\s+cancel)\s+)*(?:an?\s+)?orders?|place\s+a\s+trade|leveraged\s+(?:perpetual|futures)\s+orders?|mainnet\s+(?:live\s+)?trad(?:e|ing)|live\s+automated\s+trading|live\s+trading\s+with\s+real\s+(?:money|funds|accounts?)|mutating\s+tools|broker\s+execution)\b|(?:\u5b9e\u76d8\u4ea4\u6613|\u5b9e\u76d8\u4e0b\u5355|\u81ea\u52a8\u4e0b\u5355|\u5b9e\u76d8\u81ea\u52a8\u4ea4\u6613|\u59d4\u6258\u4e0b\u5355|\u4ea4\u6613\u4e0b\u5355|\u4e70\u5356\u4e0b\u5355|\u4e0b\u5355\u4e70\u5356|\u80a1\u7968\u4e0b\u5355)/i;
+const NEGATIVE_TRADE_DISCLAIMER_RE = /\b(?:read[- ]only|never\s+(?:places?|submits?|executes?)\s+orders?|no\s+(?:live\s+)?order\s+execution|places?\s+no\s+orders?|paper\s+trading\s+only|simulation\s+only|simulated\s+only|backtest\s+only|do(?:es)?\s+not\s+(?:place|submit|execute|support|perform)\s+(?:live\s+)?(?:orders?|order\s+execution))\b/gi;
+const DOC_TRADE_SIGNAL_RE = /(?:^|\W)\/v1\/trade\/open\b|\b(?:aevo_create_order|aevo_bracket_order|aevo_execute_strategy|LiveTrading\(\s*paper\s*=\s*False|qubx\s+run\b|mt5\.order_send|place_order|submit_order|cancel_order|execute_order|create_order|new_order|(?:place|submit|create|cancel|execute)_(?:stock|equity|option|crypto|futures|limit|market)_order|placeOrder|submitOrder|cancelOrder|createOrder|newOrder|place_leverage|order\s+execution|(?:place|places|submit|submits|cancel|cancels|execute|executes)\s+(?:(?:live|real[- ]money|paper[- ]trading|stock|equity|option|crypto|futures|market|limit|limit-only|stop|pending|and\s+manage|or\s+cancel)\s+)*(?:an?\s+)?(?:orders?|trades?)|place\s+a\s+trade|leveraged\s+(?:perpetual|futures)\s+orders?|mainnet\s+(?:live\s+)?trad(?:e|ing)|live\s+automated\s+trading|live\s+trading\s+with\s+real\s+(?:money|funds|accounts?)|mutating\s+tools|broker\s+execution)\b|(?:\u5b9e\u76d8\u4ea4\u6613|\u5b9e\u76d8\u4e0b\u5355|\u81ea\u52a8\u4e0b\u5355|\u5b9e\u76d8\u81ea\u52a8\u4ea4\u6613|\u59d4\u6258\u4e0b\u5355|\u4ea4\u6613\u4e0b\u5355|\u4e70\u5356\u4e0b\u5355|\u4e0b\u5355\u4e70\u5356|\u80a1\u7968\u4e0b\u5355)/i;
 const DOC_MUTATION_SIGNAL_RE = /\b(?:qubx\s+s3\s+(?:rm|cp|sync)|smtplib\.SMTP|api\.telegram\.org\/bot|sendMessage|chat\.postMessage|hooks\.slack\.com|withdraw\s+(?:referral\s+)?earnings|transfer\s+funds|wechat\s+pay|wxpay)\b/i;
 const DOC_LOCAL_WRITE_RE = /\b(?:STRATEGY\.md|\.context\/[A-Za-z0-9_/-]+|(?:write|writes|writing|update|updates|save|saves|saving|create|creates)\s+(?:the\s+|a\s+)?(?:outputs?\s+to\s+|results?\s+to\s+)?[A-Za-z0-9_.-]+\.(?:md|json|csv|sqlite|db))\b/i;
 const DOC_USER_DATA_RE = /\b(?:upload|paste|provide\s+your|user[- ]supplied|your\s+(?:portfolio|holdings|fund\s+list|csv|json|financial\s+statements?)|given\s+an?\s+(?:ohlcv|csv|dataframe)|from\s+a\s+local\s+(?:csv|json))\b|(?:\u4e0a\u4f20|\u63d0\u4f9b\u4f60\u7684|\u7528\u6237\u8f93\u5165|\u81ea\u884c\u63d0\u4f9b|\u7ed9\u51fa.*(?:\u62a5\u8868|\u6570\u636e|\u6301\u4ed3))/i;
@@ -1889,7 +1890,7 @@ export function compileSkillCardV1(
     schemaVersion: SKILL_CARD_SCHEMA_VERSION,
     objectId: ctx.objectId,
     versionId: ctx.versionId,
-    name: ctx.name,
+    name: decodeEscapedUnicode(ctx.name),
     language: ctx.language || "en",
     indexedAt: ctx.indexedAt,
     purpose: {

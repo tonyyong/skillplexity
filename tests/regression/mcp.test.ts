@@ -172,10 +172,12 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(initRes.status).toBe(200);
     expect(initRes.headers.get("content-type")).toContain("application/json");
     const initJson = (await initRes.json()) as {
-      result?: { serverInfo?: { name: string }; protocolVersion?: string };
+      result?: { serverInfo?: { name: string }; protocolVersion?: string; instructions?: string };
     };
     expect(initJson.result?.serverInfo?.name).toBe("skillplexity");
     expect(initJson.result?.protocolVersion).toBeTruthy();
+    expect(initJson.result?.instructions).toBeTruthy();
+    expect((initJson.result?.instructions ?? "").length).toBeLessThanOrEqual(220);
 
     const listRes = await mcpPost(app, {
       jsonrpc: "2.0",
@@ -185,11 +187,58 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     });
     expect(listRes.status).toBe(200);
     const listJson = (await listRes.json()) as {
-      result?: { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] };
+      result?: {
+        tools: {
+          name: string;
+          description?: string;
+          inputSchema?: { properties?: Record<string, { description?: string; maximum?: number }> };
+          annotations?: { readOnlyHint?: boolean };
+        }[];
+      };
     };
     const names = listJson.result?.tools.map((t) => t.name) ?? [];
     expect(names).toEqual(["search_skills", "inspect_skills"]);
     expect(listJson.result?.tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
+    for (const tool of listJson.result?.tools ?? []) {
+      const props = tool.inputSchema?.properties ?? {};
+      for (const [key, prop] of Object.entries(props)) {
+        expect(prop.description, `${tool.name}.${key} must declare description`).toBeTruthy();
+      }
+    }
+    const searchTool = listJson.result?.tools.find((t) => t.name === "search_skills");
+    expect(searchTool?.inputSchema?.properties?.limit?.maximum).toBe(20);
+    expect(searchTool?.description).toContain("1..20");
+    for (const val of ["runnable_script", "library_wrapper", "prompt_guide", "mcp_server"]) {
+      expect(searchTool?.inputSchema?.properties?.mode?.description).toContain(val);
+    }
+    for (const val of ["built_in_fetcher", "requires_user_data", "hybrid", "none"]) {
+      expect(searchTool?.inputSchema?.properties?.dataInput?.description).toContain(val);
+    }
+    const inspectTool = listJson.result?.tools.find((t) => t.name === "inspect_skills");
+    expect(inspectTool?.description).toContain("do not clone");
+  });
+
+  it("accepts search_skills limit up to 20 and rejects limit above 20", async () => {
+    const okRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: { name: "search_skills", arguments: { query: "EDGAR", limit: 20 } },
+    });
+    expect(okRes.status).toBe(200);
+    const okJson = (await okRes.json()) as { error?: unknown; result?: { structuredContent?: { results: unknown[] } } };
+    expect(okJson.error).toBeUndefined();
+    expect(Array.isArray(okJson.result?.structuredContent?.results)).toBe(true);
+
+    const badRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 22,
+      method: "tools/call",
+      params: { name: "search_skills", arguments: { query: "EDGAR", limit: 21 } },
+    });
+    expect(badRes.status).toBe(200);
+    const badJson = (await badRes.json()) as { error?: { code?: number }; result?: { isError?: boolean } };
+    expect(badJson.error?.code === -32602 || badJson.result?.isError === true).toBe(true);
   });
 
   it("matches REST /api/objects/search IDs and order for EN/ZH queries, filters, abstention, and paging", async () => {
@@ -285,6 +334,16 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
           skills: {
             objectClassification: { accessTier: string; authTier: string; envVars: string[] };
             versionScan: { dependencies: { pip: string[]; npm: string[] } | null };
+            catalogStats: {
+              author: string | null;
+              downloads: number;
+              installs: number;
+              sourceCount: number;
+              versionCount: number;
+              firstSeen: string | null;
+              lastUpdated: string | null;
+              publishedAt: string | null;
+            };
             installation: { status: string; argv: string[] | null };
             card: { schemaVersion: string; purpose: { mode: string }; completeness: { verification: string }; runtime: { accessTier: string } };
           }[];
@@ -306,9 +365,12 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       pip: ["sec-edgar-downloader"],
       npm: [],
     });
+    expect(firstSkill?.catalogStats.versionCount).toBeGreaterThanOrEqual(1);
+    expect(firstSkill?.catalogStats.lastUpdated).toBeTruthy();
     expect(firstSkill?.card.schemaVersion).toBe("skill-card@1");
     expect(verifiedJson.result?.content?.[0]?.text).toContain("## Purpose");
     expect(verifiedJson.result?.content?.[0]?.text).toContain("## Install & Quick Start");
+    expect(verifiedJson.result?.content?.[0]?.text).toContain("**Catalog & Freshness**");
 
     const batchRes = await mcpPost(app, {
       jsonrpc: "2.0",

@@ -33,6 +33,7 @@ import {
 } from "./install.js";
 import { extractClientKey, type SlidingWindowRateLimiter } from "./rate-limit.js";
 import { compactFilters, type TelemetryLogger } from "./telemetry.js";
+import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 const ALLOWED_METHODS = new Set(["POST", "GET", "DELETE", "OPTIONS"]);
@@ -96,22 +97,66 @@ const COMPACT_CARD_SCHEMA = z
 
 const SEARCH_INPUT_SCHEMA = z
   .object({
-    query: z.string().trim().min(1).max(500),
-    market: z.enum(MARKETS).optional(),
-    assetClass: z.enum(ASSET_CLASSES).optional(),
-    contentType: z.enum(CONTENT_TYPES).optional(),
-    family: z.enum(FAMILIES).optional(),
-    authTier: z.enum(AUTH_TIERS).optional(),
-    accessTier: z.enum(ACCESS_TIERS).optional(),
-    language: z.enum(LANGUAGES).optional(),
-    updatedWithin: z.enum(UPDATED_WITHINS).optional(),
-    mode: z.enum(SKILL_CARD_MODES).optional(),
-    dataInput: z.enum(SKILL_CARD_DATA_INPUTS).optional(),
-    maxSideEffects: z.enum(SKILL_CARD_SIDE_EFFECTS).optional(),
-    maxExecutionRisk: z.enum(SKILL_CARD_EXECUTION_RISKS).optional(),
-    excludeOsBlockers: z.boolean().optional(),
-    page: z.number().int().min(1).default(1),
-    limit: z.number().int().min(1).max(10).default(5),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500)
+      .describe("Search query in English or Chinese describing the investment task or tool (1..500 chars)."),
+    market: z.enum(MARKETS).optional().describe("Filter by target market (CN_A, HK, US, CA, GLOBAL)."),
+    assetClass: z
+      .enum(ASSET_CLASSES)
+      .optional()
+      .describe("Filter by asset class (stock, fund_etf, bond, option, futures, commodity, crypto, fx)."),
+    contentType: z
+      .enum(CONTENT_TYPES)
+      .optional()
+      .describe("Filter by content type: tool (executable scripts), knowledge (guides/prompts), or hybrid."),
+    family: z.enum(FAMILIES).optional().describe("Filter by investment strategy family."),
+    authTier: z
+      .enum(AUTH_TIERS)
+      .optional()
+      .describe("Filter by authentication requirement: no, optional, or yes."),
+    accessTier: z
+      .enum(ACCESS_TIERS)
+      .optional()
+      .describe("Filter by third-party API/data access tier: free, free_with_key, freemium, or paid."),
+    language: z
+      .enum(LANGUAGES)
+      .optional()
+      .describe("Filter by primary skill documentation language (en, zh, es, fr, ja, ko, other)."),
+    updatedWithin: z
+      .enum(UPDATED_WITHINS)
+      .optional()
+      .describe("Filter by recency window (1d, 7d, 30d, 90d)."),
+    mode: z
+      .enum(SKILL_CARD_MODES)
+      .optional()
+      .describe("Filter by execution mode: runnable_script, library_wrapper, prompt_guide, or mcp_server."),
+    dataInput: z
+      .enum(SKILL_CARD_DATA_INPUTS)
+      .optional()
+      .describe("Filter by data input pattern: built_in_fetcher, requires_user_data, hybrid, or none."),
+    maxSideEffects: z
+      .enum(SKILL_CARD_SIDE_EFFECTS)
+      .optional()
+      .describe("Upper bound on side effects: read_only <= local_write <= unverified <= external_mutation."),
+    maxExecutionRisk: z
+      .enum(SKILL_CARD_EXECUTION_RISKS)
+      .optional()
+      .describe("Upper bound on trading risk: none <= paper_or_backtest <= unverified <= live_broker_order."),
+    excludeOsBlockers: z
+      .boolean()
+      .optional()
+      .describe("When true, exclude skills with OS-level binary or system library blockers."),
+    page: z.number().int().min(1).default(1).describe("1-based page number (integer >= 1, default 1)."),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .default(5)
+      .describe("Results per page (integer 1..20, default 5)."),
   })
   .strict();
 
@@ -243,9 +288,22 @@ const SKILL_CARD_V1_SCHEMA = z
 
 const INSPECT_SKILLS_INPUT_SCHEMA = z
   .object({
-    objectIds: z.array(z.string().trim().min(1).max(200)).min(1).max(5),
-    versionId: z.string().trim().min(1).max(200).optional(),
-    agent: z.enum(SUPPORTED_AGENTS).optional(),
+    objectIds: z
+      .array(z.string().trim().min(1).max(200))
+      .min(1)
+      .max(5)
+      .describe("1 to 5 canonical objectIds returned by search_skills."),
+    versionId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Optional specific versionId (allowed only when inspecting a single objectId)."),
+    agent: z
+      .enum(SUPPORTED_AGENTS)
+      .optional()
+      .describe("Optional target agent for tailored install command (codex, claude-code, openclaw, antigravity, pi)."),
   })
   .strict();
 
@@ -273,6 +331,18 @@ const INSPECT_SKILL_ITEM_SCHEMA = z
           })
           .strict()
           .nullable(),
+      })
+      .strict(),
+    catalogStats: z
+      .object({
+        author: z.string().nullable(),
+        downloads: z.number().int(),
+        installs: z.number().int(),
+        sourceCount: z.number().int(),
+        versionCount: z.number().int(),
+        firstSeen: z.string().nullable(),
+        lastUpdated: z.string().nullable(),
+        publishedAt: z.string().nullable(),
       })
       .strict(),
     installation: z
@@ -589,7 +659,7 @@ function createPerRequestServer(
     },
     {
       instructions:
-        "Read-only discovery and pre-install verification for investment-domain AI agent skills (skill-card@1). Use search_skills to narrow candidates, then inspect_skills to review full pre-install cards and verified install commands before asking user confirmation.",
+        "Investment skill discovery & pre-install audit (skill-card@1). Always search_skills then inspect_skills before recommending; rely on indexed cards instead of cloning repos, and ask user before installing.",
     },
   );
 
@@ -598,7 +668,7 @@ function createPerRequestServer(
     {
       title: "Search Investment Skills",
       description:
-        "Search curated investment-domain AI agent skills using bilingual hybrid search or FTS5 fallback with strict finance and pre-install skill-card@1 filters.",
+        "Search curated investment-domain AI agent skills with finance and pre-install skill-card@1 filters (limit 1..20, default 5). Use mode=runnable_script when the user wants executable code rather than prompt guides. Returns compact cards (mode, completeness, engines, osBlockers, sideEffects, executionRisk, credentialsCount). Follow with inspect_skills on top candidates; if results are empty, report zero hits honestly and suggest which optional filter to relax without silently weakening user safety or cost constraints.",
       inputSchema: SEARCH_INPUT_SCHEMA,
       outputSchema: SEARCH_OUTPUT_SCHEMA,
       annotations: {
@@ -628,7 +698,7 @@ function createPerRequestServer(
         args.excludeOsBlockers === true;
 
       const verLookup = deps.db.prepare(
-        `SELECT o.last_updated, v.skill_md, v.entry_path, v.file_tree_json, v.access_profile_json, ${skillCardColExpr}
+        `SELECT o.last_updated, v.skill_md, v.entry_path, v.frontmatter_name, v.file_tree_json, v.access_profile_json, ${skillCardColExpr}
          FROM objects o
          JOIN object_versions v ON v.version_id = ?
          WHERE o.object_id = ?`,
@@ -641,15 +711,17 @@ function createPerRequestServer(
                 last_updated: string;
                 skill_md: string | null;
                 entry_path: string | null;
+                frontmatter_name: string | null;
                 file_tree_json: string | null;
                 access_profile_json: string | null;
                 skill_card_json: string | null;
               }
             | undefined;
+          const cleanName = repairCorruptedSkillName(item.name, meta?.skill_md ?? "", meta?.frontmatter_name);
           const card = loadOrCompileCardForVersion(deps.db, {
             objectId: item.objectId,
             versionId: item.versionId,
-            name: item.name,
+            name: cleanName,
             summary: item.summary,
             language: item.language,
             accessTier: item.accessTier,
@@ -662,6 +734,7 @@ function createPerRequestServer(
           });
           return {
             ...item,
+            name: cleanName,
             card: toCompactCard(card),
           };
         });
@@ -771,7 +844,7 @@ function createPerRequestServer(
     {
       title: "Inspect Skills & Resolve Pre-Install Cards",
       description:
-        "Batch-inspect 1 to 5 canonical skills, returning full structured skill-card@1 JSON plus a standardized Mini Skill Card Markdown summary and verified upstream install handoff.",
+        "Batch-inspect 1..5 skills by objectIds and return indexed pre-install skill-card@1 data (purpose, completeness/warnings, engines, pip/npm/osBlockers, accessTier, credentials, sideEffects, executionRisk, catalogStats author/freshness/downloads, install status). Rely on these indexed card facts (and call out any unverified fields) to compare candidates; do not clone, download, or run candidate code during discovery, and ask user confirmation before installing.",
       inputSchema: INSPECT_SKILLS_INPUT_SCHEMA,
       outputSchema: INSPECT_SKILLS_OUTPUT_SCHEMA,
       annotations: {
@@ -813,7 +886,8 @@ function createPerRequestServer(
         "SELECT value FROM object_facets WHERE object_id = ? AND facet_type = 'env_var' ORDER BY value ASC",
       );
       const inspectMetaStmt = deps.db.prepare(
-        `SELECT o.last_updated, v.skill_md, v.entry_path
+        `SELECT o.author, o.downloads, o.installs, o.source_count, o.version_count,
+                o.first_seen, o.last_updated, v.published_at, v.frontmatter_name, v.skill_md, v.entry_path
          FROM objects o
          JOIN object_versions v ON v.version_id = ?
          WHERE o.object_id = ?`,
@@ -841,16 +915,29 @@ function createPerRequestServer(
         const envVars = (envFacetStmt.all(outcome.obj.object_id) as { value: string }[]).map((r) => r.value);
         const verMeta = inspectMetaStmt.get(outcome.response.versionId, outcome.obj.object_id) as
           | {
-              last_updated: string;
+              author: string | null;
+              downloads: number | null;
+              installs: number | null;
+              source_count: number | null;
+              version_count: number | null;
+              first_seen: string | null;
+              last_updated: string | null;
+              published_at: string | null;
+              frontmatter_name: string | null;
               skill_md: string | null;
               entry_path: string | null;
             }
           | undefined;
 
+        const cleanName = repairCorruptedSkillName(
+          outcome.obj.name,
+          verMeta?.skill_md ?? "",
+          verMeta?.frontmatter_name,
+        );
         const card = loadOrCompileCardForVersion(deps.db, {
           objectId: outcome.response.objectId,
           versionId: outcome.response.versionId,
-          name: outcome.obj.name,
+          name: cleanName,
           summary: outcome.obj.summary,
           language: outcome.obj.language,
           accessTier: outcome.obj.access_pricing || "free",
@@ -859,8 +946,9 @@ function createPerRequestServer(
           fileTreeJson: outcome.version.file_tree_json,
           accessProfileJson: outcome.version.access_profile_json,
           skillCardJson: outcome.version.skill_card_json,
-          indexedAt: verMeta?.last_updated,
+          indexedAt: verMeta?.last_updated ?? undefined,
         });
+        card.name = cleanName;
         const dependencies =
           card.completeness.packageSource === "zip"
             ? { pip: card.runtime.packages.pip, npm: card.runtime.packages.npm }
@@ -893,12 +981,23 @@ function createPerRequestServer(
           card.install.readiness = "unavailable";
         }
 
+        const catalogStats = {
+          author: verMeta?.author ?? null,
+          downloads: verMeta?.downloads ?? 0,
+          installs: verMeta?.installs ?? 0,
+          sourceCount: verMeta?.source_count ?? 0,
+          versionCount: verMeta?.version_count ?? 1,
+          firstSeen: verMeta?.first_seen ?? null,
+          lastUpdated: verMeta?.last_updated ?? null,
+          publishedAt: verMeta?.published_at ?? null,
+        };
+
         skills.push({
           objectId: outcome.response.objectId,
           versionId: outcome.response.versionId,
           versionLabel: outcome.response.versionLabel,
           agent: outcome.response.agent,
-          name: outcome.obj.name,
+          name: cleanName,
           summary: outcome.obj.summary,
           objectClassification: {
             accessTier: outcome.obj.access_pricing || "free",
@@ -908,10 +1007,18 @@ function createPerRequestServer(
           versionScan: {
             dependencies,
           },
+          catalogStats,
           installation: outcome.response.installation,
           card,
         });
-        markdownCards.push(renderMiniSkillCardMarkdown(card));
+        const safeAuthor = (catalogStats.author ?? "unknown")
+          .replace(/[\r\n\t]+/g, " ")
+          .replace(/[`|#*_<>]/g, "")
+          .trim()
+          .slice(0, 80) || "unknown";
+        const safeUpdated = (catalogStats.lastUpdated?.slice(0, 10) ?? "unknown").replace(/[^0-9-]/g, "") || "unknown";
+        const catalogLine = `- **Catalog & Freshness**: author=${safeAuthor} | downloads=${catalogStats.downloads} | installs=${catalogStats.installs} | versions=${catalogStats.versionCount} | sources=${catalogStats.sourceCount} | updated=${safeUpdated}`;
+        markdownCards.push(`${renderMiniSkillCardMarkdown(card)}\n${catalogLine}`);
       }
 
       onToolEmitted();

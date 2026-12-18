@@ -12,6 +12,7 @@ import {
   buildSkillCardPrompt,
   compileSkillCardV1,
   deriveInstallSummaryFromSources,
+  detectDocSafetySignals,
   extractStaticFacts,
   isValidSkillCardV1,
   readPackageTextEntriesFromZip,
@@ -23,6 +24,11 @@ import {
   verifyPackageZipIntegrity,
   type SkillCardLlmSemantics,
 } from "../../src/core/skill-card.js";
+import {
+  decodeEscapedUnicode,
+  extractCleanSkillTitle,
+  repairCorruptedSkillName,
+} from "../../src/parser/formats/generic.js";
 import { runBackfillCards } from "../../src/pipeline/backfill-cards.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
 
@@ -1362,6 +1368,78 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(emptyInitOk).toBe(true);
     const unzippedEmptyInit = readPackageTextEntriesFromZip(emptyInitZip);
     expect(unzippedEmptyInit.some((e) => e.rel === "run.py")).toBe(true);
+  });
+
+  it("extracts clean skill titles without fenced comments or escaped unicode and flags doc-only order execution", () => {
+    const fencedShellSkill = [
+      "---",
+      "name: alpaca",
+      "description: Alpaca brokerage skill",
+      "---",
+      "",
+      "```bash",
+      "# place (paper): qty OR notional, market OR limit",
+      "python3 trade.py --symbol AAPL",
+      "```",
+    ].join("\n");
+    expect(extractCleanSkillTitle(fencedShellSkill)).toBe("alpaca");
+    expect(
+      repairCorruptedSkillName(
+        "place (paper): qty OR notional, market OR limit",
+        fencedShellSkill,
+        "alpaca",
+      ),
+    ).toBe("alpaca");
+
+    const nestedFourBacktickSkill = [
+      "---",
+      "name: nested-example",
+      "---",
+      "````markdown",
+      "```bash",
+      "# shell comment inside nested fence",
+      "```",
+      "````",
+      "# Real Skill Heading",
+    ].join("\n");
+    expect(extractCleanSkillTitle(nestedFourBacktickSkill)).toBe("Real Skill Heading");
+    expect(
+      repairCorruptedSkillName(
+        "shell comment inside nested fence",
+        nestedFourBacktickSkill,
+        "nested-example",
+      ),
+    ).toBe("Real Skill Heading");
+
+    const decorativeSkill = [
+      "---",
+      "name: company-research",
+      "---",
+      "# \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550",
+      "# Company Research Skill",
+    ].join("\n");
+    expect(extractCleanSkillTitle(decorativeSkill)).toBe("Company Research Skill");
+    expect(
+      repairCorruptedSkillName("\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550", decorativeSkill, "company-research"),
+    ).toBe("Company Research Skill");
+
+    expect(decodeEscapedUnicode("A\\u80A1\\u4E2A\\u80A1")).toBe("A\u80a1\u4e2a\u80a1");
+
+    expect(
+      detectDocSafetySignals(
+        "Official Alpaca MCP server for trading stocks, ETFs, and options. Supports portfolio management and order execution.",
+      ).hasDocTradeSignal,
+    ).toBe(true);
+    expect(
+      detectDocSafetySignals(
+        "Preview and submit paper-trading orders using the CLI and call place_stock_order.",
+      ).hasDocTradeSignal,
+    ).toBe(true);
+    expect(
+      detectDocSafetySignals(
+        "Strictly read-only analytics guide; does not support order execution and places no orders.",
+      ).hasDocTradeSignal,
+    ).toBe(false);
   });
 });
 

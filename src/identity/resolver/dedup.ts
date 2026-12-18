@@ -7,6 +7,7 @@ import type {
   ProvenanceSource,
 } from "../types.js";
 import { computeFuzzySimilarity } from "../fingerprint/structural.js";
+import { extractCleanSkillTitle } from "../../parser/formats/generic.js";
 
 const FUZZY_DEDUP_THRESHOLD = 0.9;
 const VERSION_DETECTION_MIN = 0.7;
@@ -274,14 +275,9 @@ function createCanonicalSkill(
 }
 
 function extractName(content: string, path: string): string {
-
-  const headingMatch = content.match(/^#\s+(.+)$/m);
-  if (headingMatch) {
-    return headingMatch[1].trim();
-  }
-
   const filename = path.split("/").pop() || "unnamed";
-  return filename.replace(/\.md$/i, "").replace(/[-_]/g, " ");
+  const fallback = filename.replace(/\.md$/i, "").replace(/[-_]/g, " ");
+  return extractCleanSkillTitle(content, fallback) ?? fallback;
 }
 
 function extractDescription(content: string): string {

@@ -32,10 +32,33 @@ export function persistZip(id: string, buf: Uint8Array): PersistedZip {
 }
 
 export function resolveStoredZipPath(zipPath: string): string {
-  const normalized = zipPath.replace(/^data[/\\]packages[/\\]/, "data/corpus/packages/");
-  if (path.isAbsolute(normalized)) return normalized;
-  const m = normalized.match(/^data[/\\]corpus[/\\]packages[/\\](.+)$/);
-  return path.join(packagesDir(), m ? m[1] : normalized);
+  const trimmed = zipPath.trim();
+  if (!trimmed || trimmed.includes("\0")) {
+    throw new Error("Invalid package zip path");
+  }
+  const baseDir = path.resolve(packagesDir());
+  let candidate: string;
+  if (path.isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    candidate = path.resolve(trimmed);
+  } else {
+    const normalizedSlashes = trimmed.replace(/\\/g, "/");
+    const norm = normalizedSlashes.replace(/^(?:data\/(?:corpus\/)?)?packages\//, "");
+    if (!norm || norm.startsWith("/") || norm.split("/").some((seg) => !seg || seg === "." || seg === "..")) {
+      throw new Error("Unsafe package zip path");
+    }
+    candidate = path.resolve(baseDir, norm);
+  }
+  if (candidate !== baseDir && !candidate.startsWith(`${baseDir}${path.sep}`)) {
+    throw new Error("Unsafe package zip path outside packages dir");
+  }
+  if (fs.existsSync(candidate) && fs.existsSync(baseDir)) {
+    const realBase = fs.realpathSync(baseDir);
+    const realCandidate = fs.realpathSync(candidate);
+    if (realCandidate !== realBase && !realCandidate.startsWith(`${realBase}${path.sep}`)) {
+      throw new Error("Unsafe symlink package zip path");
+    }
+  }
+  return candidate;
 }
 
 export function hasPersistedPackage(skill: CanonicalSkill): boolean {

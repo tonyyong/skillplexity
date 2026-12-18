@@ -23,6 +23,7 @@ export type TelemetryEventName =
   | "install_resolve"
   | "mcp_search"
   | "mcp_get_skill"
+  | "mcp_inspect_skills"
   | "mcp_rpc"
   | "catalog_meta"
   | "copy_install"
@@ -84,6 +85,7 @@ const ALLOWED_ISSUE_CATEGORIES = new Set([
   "broken_link",
   "install_error",
   "wrong_metadata",
+  "access_tier",
   "access_pricing",
   "takedown",
   "other",

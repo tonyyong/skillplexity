@@ -5,7 +5,7 @@ Zero-dependency CLI for searching and inspecting investment AI agent skills on [
 ## Quick Start
 
 ```bash
-npx skillplexity search "US options volatility" --pricing free
+npx skillplexity search "US options volatility" --access-tier free
 npx skillplexity info obj:02647b4accaf8859
 ```
 
@@ -24,7 +24,7 @@ Search the 9,300+ verified investment AI agent skills catalog with natural langu
 
 ```bash
 skillplexity search "A-share fundamental analysis" --market CN_A --lang zh
-skillplexity search --market US --asset option --pricing free --sort downloads
+skillplexity search --market US --asset option --access-tier free --sort downloads
 skillplexity search "DCF valuation" --json
 ```
 
@@ -34,7 +34,7 @@ Options:
 - `--asset <stock|fund_etf|bond|option|futures|commodity|crypto|fx>`
 - `--type <tool|knowledge|hybrid>`
 - `--family <value|growth|indexing|arbitrage|market-timing|charting|information|alternatives|Neutral>`
-- `--pricing <free|free_with_key|freemium|paid>`
+- `--access-tier <free|free_with_key|freemium|paid>`
 - `--lang <en|zh|es|fr|ja|ko|other>`
 - `--updated <1d|7d|30d|90d>`
 - `--sort <downloads|quality|recent>`

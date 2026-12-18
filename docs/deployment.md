@@ -132,4 +132,6 @@ A ready-to-edit template lives at `deploy/com.skillplexity.daily-refresh.plist.e
 | `SKILLPLEXITY_API_BASE` | No | `https://skillplexity.com` | Optional API origin override used by the `skillplexity` CLI (`packages/cli`). |
 | `TELEMETRY_ENABLED` | No | `true` | Emit structured single-line JSON access/usage events (`logType: "skillplexity_event"`) to `stdout` (Cloud Logging native). Set to `false` to disable. |
 | `TELEMETRY_LOG_PATH` | No | *(unset)* | Optional local JSONL file path to mirror structured telemetry events on self-hosted deployments. |
+| `ANTHROPIC_BASE_URL` | For `--provider=anthropic-compat` backfill | *(unset)* | Optional base URL for offline `npm run backfill-cards -- --provider=anthropic-compat`. |
+| `ANTHROPIC_AUTH_TOKEN` | For `--provider=anthropic-compat` backfill | *(unset)* | Optional API key (or `ANTHROPIC_API_KEY`) for offline `npm run backfill-cards -- --provider=anthropic-compat`. |
 | `PORT` | No | `3000` (`8080` in Docker) | HTTP listen port. |

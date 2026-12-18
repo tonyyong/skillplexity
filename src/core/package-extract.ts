@@ -1,6 +1,6 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
-import { unzipSync } from "fflate";
+import { streamingUnzipBounded } from "../crawlers/package.js";
 import { resolveStoredZipPath } from "../crawlers/package-store.js";
 import { entryPathOf } from "../crawlers/package-gate.js";
 import type { CanonicalSkill, PackageFetchMethod, PackageFile } from "../identity/types.js";
@@ -44,18 +44,19 @@ function readZipEntryText(
     const rootNorm = normalizeRel(rootDir);
     const scopedTarget = rootNorm ? `${rootNorm}/${relNorm}` : relNorm;
 
-    const scopedEntries = unzipSync(buf, {
-      filter: (f) => {
-        if (f.originalSize > MAX_SKILL_MD_BYTES) return false;
-        const n = normalizeRel(f.name);
+    const scoped = streamingUnzipBounded(buf, {
+      maxFileBytes: MAX_SKILL_MD_BYTES,
+      failOnFileOversize: true,
+      filter: (name) => {
+        const n = normalizeRel(name);
         if (rootNorm) {
           return n === scopedTarget || n.endsWith(`/${scopedTarget}`);
         }
-
         const parts = n.split("/");
         return n === relNorm || (parts.length === relNorm.split("/").length + 1 && n.endsWith(`/${relNorm}`));
       },
     });
+    const scopedEntries = scoped.ok ? scoped.entries : {};
 
     const pickBest = (entries: Record<string, Uint8Array>): string | null => {
       const pairs = Object.entries(entries);
@@ -85,16 +86,19 @@ function readZipEntryText(
     if (scopedHit !== null) return scopedHit;
 
     if (expectedSha256) {
-      const fallbackEntries = unzipSync(buf, {
-        filter: (f) => {
-          if (f.originalSize > MAX_SKILL_MD_BYTES) return false;
-          const n = normalizeRel(f.name);
+      const fallback = streamingUnzipBounded(buf, {
+        maxFileBytes: MAX_SKILL_MD_BYTES,
+        failOnFileOversize: true,
+        filter: (name) => {
+          const n = normalizeRel(name);
           return n === relNorm || n.endsWith(`/${relNorm}`);
         },
       });
-      for (const [, bytes] of Object.entries(fallbackEntries)) {
-        if (sha256Hex(bytes) === expectedSha256) {
-          return Buffer.from(bytes).toString("utf8");
+      if (fallback.ok) {
+        for (const [, bytes] of Object.entries(fallback.entries)) {
+          if (sha256Hex(bytes) === expectedSha256) {
+            return Buffer.from(bytes).toString("utf8");
+          }
         }
       }
     }

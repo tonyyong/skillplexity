@@ -645,11 +645,23 @@ export function repairV3Sources(
       const getFacetsStmt = db.prepare(
         "SELECT facet_type, value FROM object_facets WHERE object_id = ? AND facet_type IN ('tag', 'env_var')",
       );
+      const getSrcObjStmt = db.prepare("SELECT object_id FROM object_sources WHERE id = ?");
+      const verCols = new Set(
+        (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+      );
+      const invalidateCardStmt = verCols.has("skill_card_json")
+        ? db.prepare("UPDATE object_versions SET skill_card_json = NULL WHERE object_id = ?")
+        : null;
+      const touchedObjectIds = new Set<string>();
 
       for (const id of deleteIds) {
+        const srcRow = getSrcObjStmt.get(id) as { object_id?: string } | undefined;
+        if (srcRow?.object_id) touchedObjectIds.add(srcRow.object_id);
         delStmt.run(id);
       }
       for (const u of updates.values()) {
+        const srcRow = getSrcObjStmt.get(u.id) as { object_id?: string } | undefined;
+        if (srcRow?.object_id) touchedObjectIds.add(srcRow.object_id);
         if (u.rawId) {
           updWithRawStmt.run(u.url, u.author, u.rawId, u.id);
         } else {
@@ -657,6 +669,7 @@ export function repairV3Sources(
         }
       }
       for (const r of primaryReassigns) {
+        touchedObjectIds.add(r.objectId);
         updObjPrimaryStmt.run(r.newPrimaryVersionId, r.objectId);
         const verMd = getVerSkillMdStmt.get(r.newPrimaryVersionId) as { skill_md?: string } | undefined;
         const facets = getFacetsStmt.all(r.objectId) as { facet_type: string; value: string }[];
@@ -673,11 +686,18 @@ export function repairV3Sources(
         }
       }
       for (const f of primaryFlagFixes) {
+        touchedObjectIds.add(f.objectId);
         resetPrimaryFlagsStmt.run(f.objectId);
         setPrimaryFlagStmt.run(f.objectId, f.primaryVersionId);
       }
       for (const c of countSyncs) {
+        touchedObjectIds.add(c.objectId);
         updObjCountsStmt.run(c.sourceCount, c.versionCount, c.objectId);
+      }
+      if (invalidateCardStmt) {
+        for (const oid of touchedObjectIds) {
+          invalidateCardStmt.run(oid);
+        }
       }
     }
 

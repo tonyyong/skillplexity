@@ -383,7 +383,7 @@ const EN_DICT = {
     alternatives: "Alternatives",
     Neutral: "Neutral",
   },
-  pricing: {
+  accessTiers: {
     "": "Any access tier",
     free: "Free",
     free_with_key: "Free with Key",
@@ -439,8 +439,8 @@ const EN_DICT = {
       json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
       opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
     },
-    toolSearchDesc: "Hybrid multilingual search across 7 investing filters (market, asset class, category, philosophy, access constraints, language, freshness).",
-    toolGetDesc: "Returns canonical metadata, version history, static API-key & dependency profile, and a verified upstream install handoff.",
+    toolSearchDesc: "Hybrid multilingual search with 7 investing filters plus pre-install card filters (mode, data input, side effects, execution risk, OS blockers).",
+    toolGetDesc: "Batch-inspect 1-5 skills, returning structured skill-card@1 JSON plus a standardized Mini Skill Card Markdown summary and verified install handoff.",
     opt3Step: "Option 3 · Custom Workflows & Evals",
     opt3Title: "Direct REST API",
     opt3Link: "Full API Reference →",
@@ -470,7 +470,7 @@ const EN_DICT = {
     philosophy: "Investment philosophy",
     markets: "Markets",
     assetClasses: "Asset classes",
-    pricing: "Access tier",
+    accessTier: "Access tier",
     requiredKeys: "Required keys",
     version: "Version",
     totalSources: "Total sources",
@@ -505,7 +505,7 @@ const EN_DICT = {
       broken_link: "Broken or 404 upstream link",
       install_error: "Install command does not work",
       wrong_metadata: "Wrong category, market, or language",
-      access_pricing: "Access, API key, or pricing mismatch",
+      access_tier: "Access tier or API key requirement mismatch",
       takedown: "Author takedown / opt-out request",
       other: "Other catalog issue",
     },
@@ -568,7 +568,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=105`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=106`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -597,7 +597,7 @@ const lib = {
   assetClass: "",
   contentType: "",
   family: "",
-  accessPricing: "",
+  accessTier: "",
   language: initialLocale.catalogLang,
   updatedWithin: "",
   page: 1,
@@ -607,12 +607,13 @@ const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "CA", "GLOBAL"];
 const LIB_ASSET_KEYS = ["", "stock", "fund_etf", "bond", "option", "futures", "commodity", "crypto", "fx"];
 const LIB_TYPE_KEYS = ["", "tool", "knowledge", "hybrid"];
 const LIB_FAMILY_KEYS = ["", "value", "growth", "indexing", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
-const LIB_PRICING_KEYS = ["", "free", "free_with_key", "freemium", "paid"];
+const LIB_ACCESS_TIER_KEYS = ["", "free", "free_with_key", "freemium", "paid"];
 const LIB_LANGUAGE_KEYS = ["", "en", "zh", "es", "fr", "ja", "ko", "other"];
 const LIB_UPDATED_KEYS = ["", "1d", "7d", "30d", "90d"];
 
-const pricingOf = (t) => {
-  if (t?.accessPricing && EN_DICT.pricing[t.accessPricing]) return t.accessPricing;
+const accessTierOf = (t) => {
+  const explicit = t?.accessTier || t?.accessPricing;
+  if (explicit && EN_DICT.accessTiers[explicit]) return explicit;
   const auth = t?.authTier || "no";
   const cost = t?.costStatus || "free";
   if (cost === "paid") return "paid";
@@ -881,7 +882,7 @@ async function renderLibrary() {
       <select id="lib-market" class="sort">${optHtml(LIB_MARKET_KEYS, "markets", lib.market)}</select>
       <select id="lib-asset" class="sort">${optHtml(LIB_ASSET_KEYS, "assets", lib.assetClass)}</select>
       <select id="lib-family" class="sort">${optHtml(LIB_FAMILY_KEYS, "families", lib.family)}</select>
-      <select id="lib-pricing" class="sort">${optHtml(LIB_PRICING_KEYS, "pricing", lib.accessPricing)}</select>
+      <select id="lib-access-tier" class="sort">${optHtml(LIB_ACCESS_TIER_KEYS, "accessTiers", lib.accessTier)}</select>
       <select id="lib-lang" class="sort">${optHtml(LIB_LANGUAGE_KEYS, "languages", lib.language)}</select>
       <select id="lib-updated" class="sort">${optHtml(LIB_UPDATED_KEYS, "updated", lib.updatedWithin)}</select>
     </div>
@@ -956,7 +957,7 @@ async function renderLibrary() {
   $("#lib-asset").addEventListener("change", (e) => { lib.assetClass = e.target.value; resetLoad(); });
   $("#lib-type").addEventListener("change", (e) => { lib.contentType = e.target.value; resetLoad(); });
   $("#lib-family").addEventListener("change", (e) => { lib.family = e.target.value; resetLoad(); });
-  $("#lib-pricing").addEventListener("change", (e) => { lib.accessPricing = e.target.value; resetLoad(); });
+  $("#lib-access-tier").addEventListener("change", (e) => { lib.accessTier = e.target.value; resetLoad(); });
   $("#lib-lang").addEventListener("change", (e) => {
     autoLanguageDefault = false;
     lib.language = e.target.value;
@@ -976,7 +977,7 @@ async function loadLibrary() {
   if (lib.assetClass) p.set("assetClass", lib.assetClass);
   if (lib.contentType) p.set("contentType", lib.contentType);
   if (lib.family) p.set("family", lib.family);
-  if (lib.accessPricing) p.set("accessPricing", lib.accessPricing);
+  if (lib.accessTier) p.set("accessTier", lib.accessTier);
   if (lib.language) p.set("language", lib.language);
   if (lib.updatedWithin) p.set("updatedWithin", lib.updatedWithin);
 
@@ -999,7 +1000,7 @@ async function loadLibrary() {
     !lib.assetClass &&
     !lib.contentType &&
     !lib.family &&
-    !lib.accessPricing &&
+    !lib.accessTier &&
     !lib.updatedWithin &&
     (!res.data || res.data.length === 0);
   if (shouldRelaxAutoLang) {
@@ -1077,8 +1078,8 @@ function libCard(h) {
     (m) => m && m !== "UNKNOWN" && m !== "CROSS_MARKET" && m !== "CRYPTO",
   );
   const assets = [...new Set(t.assetClasses || [])].filter((a) => a && a !== "n/a");
-  const pricing = pricingOf(t);
-  const pricingBadge = `<span class="badge-pricing p-${esc(pricing)}">${esc(labelOf("pricing", pricing))}</span>`;
+  const accessTier = accessTierOf(t);
+  const accessTierBadge = `<span class="badge-access-tier p-${esc(accessTier)}">${esc(labelOf("accessTiers", accessTier))}</span>`;
   const typeBadge = t.contentType
     ? `<span class="badge-cat">${esc(labelOf("types", t.contentType))}</span>`
     : "";
@@ -1099,7 +1100,7 @@ function libCard(h) {
     <div class="card-top">
       <div class="card-title-row">
         <div class="card-name">${esc(h.name)}</div>
-        ${pricingBadge}
+        ${accessTierBadge}
       </div>
       ${metaParts.length ? `<div class="card-sub">${metaParts.map((p) => `<span>${esc(p)}</span>`).join('<span class="dot">·</span>')}</div>` : ""}
     </div>
@@ -1252,7 +1253,7 @@ const REPORT_CATEGORY_KEYS = [
   "broken_link",
   "install_error",
   "wrong_metadata",
-  "access_pricing",
+  "access_tier",
   "takedown",
   "other",
 ];
@@ -1261,7 +1262,7 @@ const GITHUB_ISSUE_CATEGORY_LABELS = {
   broken_link: "Broken or 404 upstream link",
   install_error: "Install command does not work",
   wrong_metadata: "Wrong category, market, or language",
-  access_pricing: "Access, API key, or pricing mismatch",
+  access_tier: "Access tier or API key requirement mismatch",
   other: "Other catalog issue",
 };
 
@@ -1304,7 +1305,7 @@ function buildIssueReportUrl(category, ctx) {
   const metaLines = [
     ctx.versionId ? `- Version: ${cleanText(ctx.versionId, 160)}` : "",
     ctx.language ? `- Language: ${cleanText(ctx.language, 32)}` : "",
-    ctx.pricing ? `- Access tier: ${cleanText(ctx.pricing, 32)}` : "",
+    ctx.accessTier ? `- Access tier: ${cleanText(ctx.accessTier, 32)}` : "",
   ].filter(Boolean);
   if (metaLines.length) {
     params.set("details", `Catalog snapshot:\n${metaLines.join("\n")}\n\nWhat happened:\n`);
@@ -1370,7 +1371,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   const verSummary = activeVersion ? activeVersion.displayLabel : s?.currentVersion || null;
   const marketText = allMarkets.map((m) => labelOf("markets", m)).join(", ");
   const assetText = assetClasses.map((a) => labelOf("assets", a)).join(", ");
-  const pricing = pricingOf(t);
+  const accessTier = accessTierOf(t);
   const totalDownloads = o?.downloads ?? s?.stats?.totalDownloads;
   const totalInstalls = o?.installs ?? s?.stats?.totalInstalls;
   const contentTypeRaw = t.contentType || s?.audit?.contentType;
@@ -1384,7 +1385,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
     [mk.philosophy, familyText, false],
     [mk.markets, marketText, false],
     [mk.assetClasses, assetText, false],
-    [mk.pricing, labelOf("pricing", pricing), false],
+    [mk.accessTier, labelOf("accessTiers", accessTier), false],
     [mk.requiredKeys, envVars.join(", "), true],
     [mk.version, verSummary, false],
     [mk.totalSources, totalObjectSources > 0 ? totalObjectSources : null, false],
@@ -1557,7 +1558,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
         upstreamUrl: selectedInstallOpt?.sourceUrl || firstFallbackUrl || "",
         installCommand: selectedInstallOpt?.command || "",
         language: langRaw || "",
-        pricing: pricing || "",
+        accessTier: accessTier || "",
       });
       const statusEl = $("#report-status");
       if (statusEl) statusEl.textContent = rep.recordedHint || EN_DICT.report.recordedHint;
@@ -2125,7 +2126,7 @@ function renderConnect() {
   const prompts = c.starterPrompts || EN_DICT.connect.starterPrompts;
   const trustCards = c.trustCards || EN_DICT.connect.trustCards;
   const restSearchCmd =
-    'curl -fsSG https://skillplexity.com/api/objects/search \\\n  --data-urlencode "q=hedge fund 13F institutional holdings" \\\n  --data "market=US&accessPricing=free&limit=5"';
+    'curl -fsSG https://skillplexity.com/api/objects/search \\\n  --data-urlencode "q=hedge fund 13F institutional holdings" \\\n  --data "market=US&accessTier=free&limit=5"';
   const restInstallCmd =
     'curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"';
   const mcpNoteFor = (id) => c.mcpNotes?.[id] || EN_DICT.connect.mcpNotes[id] || "";
@@ -2189,7 +2190,7 @@ function renderConnect() {
           <p>${esc(c.toolSearchDesc)}</p>
         </div>
         <div class="tool-item">
-          <code>get_skill</code>
+          <code>inspect_skills</code>
           <p>${esc(c.toolGetDesc)}</p>
         </div>
       </div>

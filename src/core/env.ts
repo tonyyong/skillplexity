@@ -6,7 +6,13 @@ export function loadEnv(): void {
   let dir = process.cwd();
   for (let i = 0; i < 6; i++) {
     const candidate = path.join(dir, ".env");
-    if (fs.existsSync(candidate)) { process.loadEnvFile(candidate); return; }
+    if (fs.existsSync(candidate)) {
+      try {
+        process.loadEnvFile(candidate);
+      } catch {
+      }
+      return;
+    }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;

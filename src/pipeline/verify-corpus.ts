@@ -171,10 +171,10 @@ export async function verifyCorpusMatrix(
       const wikiRes = await assertOk("GET /objects/:id/wiki", new Request(`${base}/objects/${encodedId}/wiki`), objectId);
       let entryPath = "SKILL.md";
       if (wikiRes) {
-        const wiki = (await wikiRes.json()) as { entryPath?: string; taxonomy?: { accessPricing?: string } };
+        const wiki = (await wikiRes.json()) as { entryPath?: string; taxonomy?: { accessTier?: string } };
         if (wiki.entryPath) entryPath = wiki.entryPath;
-        if (!wiki.taxonomy?.accessPricing) {
-          failures.push({ objectId, stage: "GET /objects/:id/wiki", detail: "missing taxonomy.accessPricing" });
+        if (!wiki.taxonomy?.accessTier) {
+          failures.push({ objectId, stage: "GET /objects/:id/wiki", detail: "missing taxonomy.accessTier" });
         }
       }
 
@@ -211,8 +211,8 @@ export async function verifyCorpusMatrix(
         }
       }
 
-      const mcpGetRes = await assertOk(
-        "POST /mcp get_skill",
+      const mcpInspectRes = await assertOk(
+        "POST /mcp inspect_skills",
         new Request(`${base}/mcp`, {
           method: "POST",
           headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -220,15 +220,29 @@ export async function verifyCorpusMatrix(
             jsonrpc: "2.0",
             id: 2,
             method: "tools/call",
-            params: { name: "get_skill", arguments: { objectId } },
+            params: { name: "inspect_skills", arguments: { objectIds: [objectId] } },
           }),
         }),
         objectId,
       );
-      if (mcpGetRes) {
-        const mcpJson = (await mcpGetRes.json()) as { error?: unknown; result?: { isError?: boolean } };
-        if (mcpJson.error || mcpJson.result?.isError) {
-          failures.push({ objectId, stage: "POST /mcp get_skill", detail: JSON.stringify(mcpJson) });
+      if (mcpInspectRes) {
+        const mcpJson = (await mcpInspectRes.json()) as {
+          error?: unknown;
+          result?: {
+            isError?: boolean;
+            structuredContent?: { skills?: { card?: { schemaVersion?: string } }[] };
+            content?: { type?: string; text?: string }[];
+          };
+        };
+        const firstCard = mcpJson.result?.structuredContent?.skills?.[0]?.card;
+        const firstText = mcpJson.result?.content?.[0]?.text ?? "";
+        if (
+          mcpJson.error ||
+          mcpJson.result?.isError ||
+          firstCard?.schemaVersion !== "skill-card@1" ||
+          !firstText.includes("## Purpose")
+        ) {
+          failures.push({ objectId, stage: "POST /mcp inspect_skills", detail: JSON.stringify(mcpJson) });
         }
       }
 

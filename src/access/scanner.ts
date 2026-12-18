@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanArchiveRelPath, detectArchiveWrapper, EXCLUDE_DIRS } from "../crawlers/package.js";
 
 export const DATA_SOURCE_MAP_DEFAULT_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -62,7 +63,7 @@ export interface AccessProfile {
   scanned_by: string;
 }
 
-export const SCANNER_VERSION = "access-scanner@4.4";
+export const SCANNER_VERSION = "access-scanner@4.5";
 
 export interface ScannableFile {
   path: string;
@@ -82,7 +83,7 @@ const URL_RE = /https?:\/\/[^\s"'`<>)\]}]+/gu;
 const QUOTED_NAME_RE = /["']([A-Za-z0-9_.\-/>=<!~^]+)["']/gu;
 const PY_IMPORT_RE = /^\s*(?:import|from)\s+([A-Za-z_][\w.]*)/gmu;
 const JS_IMPORT_RE = /(?:require\(|from\s*["'])([A-Za-z@][\w.@/-]*)/gu;
-const ENV_KEY_RE = /\b[A-Z][A-Z0-9_]{1,}(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_SECRET_KEY|_PASSWORD|_CREDENTIALS?)\b/gu;
+const ENV_KEY_RE = /\b(?:[A-Z][A-Z0-9_]+(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_SECRET_KEY|_PASSWORD|_CREDENTIALS?)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN)\b/gu;
 
 const AUTH_RE = /["'](?:Authorization|x-api-key|X-MBX-APIKEY)["']|Bearer\s+[A-Za-z0-9._-]{8,}/iu;
 const API_KEY_PHRASE_RE = /api[ _-]?key/iu;
@@ -118,18 +119,68 @@ const GATING_KINDS: ReadonlySet<AccessEvidence["kind"]> = new Set([
 
 const NEED_LINE_RE = /\b(?:requir|must|mandatory|obtain|sign ?up|register)\w*\b/iu;
 
-function hardEnvUseRe(name: string): RegExp {
+function isHardEnvOccurrence(text: string, absIdx: number, name: string, line: string): boolean {
   const esc = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return new RegExp(
-    `os\\.environ\\[\\s*["']${esc}["']\\s*\\]`
+  const before = text.slice(Math.max(0, absIdx - 48), absIdx);
+  const after = text.slice(absIdx + name.length);
 
-    + `|os\\.(?:environ\\.get|getenv)\\(\\s*["']${esc}["']\\s*,\\s*["'][^"']*(?:your|xxx|replace|insert|paste|<|sk_)`
-    + `|process\\.env\\[\\s*["']${esc}["']\\s*\\]`
-    + `|process\\.env\\.${esc}\\b(?!\\s*(?:\\?\\?|\\|\\|))`
-    + `|["']?env["']?\\s*[:=]\\s*\\[[^\\]]*\\b${esc}\\b`
-    + `|-\\s*name:\\s*["']?${esc}["']?\\s*$`,
+  if (
+    new RegExp(`os\\.environ\\[\\s*["']$`, "u").test(before) &&
+    new RegExp(`^["']\\s*\\]`, "u").test(after)
+  ) {
+    return true;
+  }
+  if (
+    new RegExp(`os\\.(?:environ\\.get|getenv)\\(\\s*["']$`, "u").test(before) &&
+    new RegExp(`^["']\\s*,\\s*["'][^"']*(?:your|xxx|replace|insert|paste|<|sk_)`, "iu").test(after)
+  ) {
+    return true;
+  }
+  if (isFallbackEnvOccurrence(text, absIdx, name)) {
+    return false;
+  }
+  if (
+    before.endsWith("process.env.") ||
+    (new RegExp(`process\\.env\\[\\s*["']$`, "u").test(before) && new RegExp(`^["']\\s*\\]`, "u").test(after))
+  ) {
+    return true;
+  }
+  return new RegExp(
+    `["']?env["']?\\s*[:=]\\s*\\[[^\\]]*\\b${esc}\\b|-\\s*name:\\s*["']?${esc}["']?\\s*$`,
     "iu",
-  );
+  ).test(line);
+}
+
+export function isFallbackEnvOccurrence(text: string, absIdx: number, name: string): boolean {
+  const before = text.slice(Math.max(0, absIdx - 48), absIdx);
+  const after = text.slice(absIdx + name.length);
+  if (before.endsWith("process.env.")) {
+    return /^(?:\s*\))*\s*(?:\?\?|\|\|)/u.test(after);
+  }
+  if (/process\.env\[\s*["']$/u.test(before)) {
+    return /^["']\s*\](?:\s*\))*\s*(?:\?\?|\|\|)/u.test(after);
+  }
+  return false;
+}
+
+export const FALLBACK_ENV_EXPR_RE = /process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])(?:\s*\))*\s*(?:\?\?|\|\|)\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`\n]*`|[A-Za-z0-9_.$()[\]]*)/gu;
+
+export function clauseForIndex(line: string, idx: number): string {
+  let start = 0;
+  let end = line.length;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (line[i] === ";") {
+      start = i + 1;
+      break;
+    }
+  }
+  for (let i = idx; i < line.length; i += 1) {
+    if (line[i] === ";") {
+      end = i;
+      break;
+    }
+  }
+  return line.slice(start, end);
 }
 
 function hostOf(url: string): string | null {
@@ -160,7 +211,7 @@ function isScannableHost(host: string): boolean {
 }
 
 function pipName(spec: string): string {
-  const m = /^[A-Za-z0-9_.\-]+/u.exec(spec.trim());
+  const m = /^[A-Za-z][A-Za-z0-9_.\-]*/u.exec(spec.trim());
   return m ? m[0] : "";
 }
 
@@ -211,7 +262,7 @@ export function scanAccessProfile(
   };
   const evidenceCounts = new Map<string, number>();
   const phraseHits: { phrase: string; path: string }[] = [];
-  const envKeys = new Map<string, { mandatory: number; paths: string[] }>();
+  const envKeys = new Map<string, { mandatory: number; inCode: boolean; paths: string[] }>();
   let worksWithoutKey = false;
 
   for (const file of files) {
@@ -230,7 +281,7 @@ export function scanAccessProfile(
     if (/requirement.*\.txt$/iu.test(file.path)) {
       for (const line of file.text.split("\n")) {
         const trimmed = line.trim();
-        if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith("[")) continue;
+        if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith("[") || trimmed.startsWith("-")) continue;
         const name = pipName(trimmed);
         if (name) pip.add(name);
       }
@@ -274,20 +325,37 @@ export function scanAccessProfile(
       }
     }
 
-    for (const phrase of apiKeyPhrases(file.text)) {
+    const cleanFallbackText = file.text.replace(FALLBACK_ENV_EXPR_RE, "");
+    for (const phrase of apiKeyPhrases(cleanFallbackText)) {
       phraseHits.push({ phrase, path: file.path });
     }
+    let lineOffset = 0;
     for (const line of file.text.split("\n")) {
+      const lineStart = lineOffset;
+      lineOffset += line.length + 1;
       if (WORKS_WITHOUT_KEY_RE.test(line)) worksWithoutKey = true;
       for (const m of line.matchAll(ENV_KEY_RE)) {
         const name = m[0];
-        if (PROVIDED_ENV_KEYS.has(name)
-          || PLACEHOLDER_ENV_RE.test(name)
-          || BOOLEAN_CONFIG_ENV_RE.test(name)) continue;
-        const stat = envKeys.get(name) ?? { mandatory: 0, paths: [] };
-        const guarded = API_KEY_NEGATION_RE.test(line) || API_KEY_ADVISORY_RE.test(line);
-        if (!guarded && (NEED_LINE_RE.test(line) || hardEnvUseRe(name).test(line))) {
+        const absIdx = lineStart + (m.index ?? 0);
+        if (isFallbackEnvOccurrence(file.text, absIdx, name)) continue;
+        const clause = clauseForIndex(line, m.index ?? 0).replace(FALLBACK_ENV_EXPR_RE, "");
+        const isHard = isHardEnvOccurrence(file.text, absIdx, name, line);
+        if (PROVIDED_ENV_KEYS.has(name)) {
+          const isExplicitSelfHostedKey =
+            (name === "OPENAI_API_KEY" || name === "ANTHROPIC_API_KEY") &&
+            (isCode ||
+              /(?:^|\/)(?:\.env|skill\.json|clawhub\.json)/iu.test(file.path) ||
+              isHard ||
+              /\.(?:env)\b|\b(?:set|configure|requir\w*|needs?|must)\b/iu.test(clause));
+          if (!isExplicitSelfHostedKey) continue;
+        }
+        if (PLACEHOLDER_ENV_RE.test(name) || BOOLEAN_CONFIG_ENV_RE.test(name)) continue;
+        const stat = envKeys.get(name) ?? { mandatory: 0, inCode: false, paths: [] };
+        const guarded = API_KEY_NEGATION_RE.test(clause) || API_KEY_ADVISORY_RE.test(clause);
+        const codeHardUse = isCode && isHard;
+        if (codeHardUse || (!guarded && (NEED_LINE_RE.test(clause) || isHard))) {
           stat.mandatory += 1;
+          if (isCode) stat.inCode = true;
           if (stat.paths.length < 3) stat.paths.push(file.path);
         }
         envKeys.set(name, stat);
@@ -315,10 +383,10 @@ export function scanAccessProfile(
     for (const hit of phraseHits) {
       pushEvidence("api-key-phrase", `${hit.phrase} (${hit.path})`, evidenceCounts);
     }
-    for (const [name, stat] of [...envKeys.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      if (stat.mandatory > 0) {
-        pushEvidence("env-key", `${name} required (${stat.paths[0]})`, evidenceCounts);
-      }
+  }
+  for (const [name, stat] of [...envKeys.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (stat.mandatory > 0 && (!worksWithoutKey || stat.inCode)) {
+      pushEvidence("env-key", `${name} required (${stat.paths[0]})`, evidenceCounts);
     }
   }
 
@@ -334,15 +402,44 @@ export function scanAccessProfile(
   };
 }
 
+const EXCLUDED_DIR_SET = new Set(EXCLUDE_DIRS);
+
 export function scannableFilesFromZip(
   entries: Record<string, Uint8Array>,
+  rootDir = "",
 ): ScannableFile[] {
   const out: ScannableFile[] = [];
-  for (const [p, bytes] of Object.entries(entries)) {
-    if (bytes.length === 0 || bytes.length > MAX_SCAN_BYTES) continue;
-    const ext = path.extname(p).toLowerCase();
+  const rootNorm = rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/gu, "");
+  if (rootNorm && rootNorm.split("/").some((seg) => seg === "." || seg === "..")) {
+    return out;
+  }
+  const safeEntries = Object.keys(entries).filter((p) => !p.endsWith("/"));
+  const cleanPaths = safeEntries
+    .map((p) => cleanArchiveRelPath(p))
+    .filter((p): p is string => p !== null);
+  const wrapper = detectArchiveWrapper(cleanPaths, rootNorm);
+
+  for (const p of safeEntries) {
+    let rel = cleanArchiveRelPath(p);
+    if (!rel) continue;
+    if (wrapper && rel.startsWith(wrapper)) {
+      rel = rel.slice(wrapper.length);
+      if (!rel) continue;
+    }
+    if (rootNorm) {
+      if (rel === rootNorm) continue;
+      if (rel.startsWith(`${rootNorm}/`)) {
+        rel = rel.slice(rootNorm.length + 1);
+      } else {
+        continue;
+      }
+    }
+    if (!rel || rel.split("/").some((seg) => EXCLUDED_DIR_SET.has(seg))) continue;
+    const bytes = entries[p];
+    if (!bytes || bytes.length === 0 || bytes.length > MAX_SCAN_BYTES) continue;
+    const ext = path.extname(rel).toLowerCase();
     if (!TEXT_EXT.has(ext)) continue;
-    out.push({ path: p, text: new TextDecoder("utf-8", { fatal: false }).decode(bytes) });
+    out.push({ path: rel, text: new TextDecoder("utf-8", { fatal: false }).decode(bytes) });
   }
   return out;
 }

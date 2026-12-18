@@ -18,6 +18,7 @@
     "crawl": "tsx src/pipeline/daily-crawl.ts",
     "download-db": "tsx src/pipeline/download-db.ts",
     "export-public-db": "tsx src/pipeline/export-public-db.ts",
+    "backfill-cards": "tsx src/pipeline/backfill-cards.ts",
     "audit-db": "tsx src/pipeline/audit-db.ts",
     "canary-links": "tsx src/pipeline/canary-links.ts",
     "test:corpus": "tsx src/pipeline/verify-corpus.ts",

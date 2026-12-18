@@ -128,10 +128,15 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     expect(byFamilyJson.data.length).toBeGreaterThan(0);
     expect(byFamilyJson.data.every((x) => x.taxonomy.families.includes("Neutral"))).toBe(true);
 
-    const byPricing = await app.request("/objects/search?accessPricing=paid");
-    const byPricingJson = (await byPricing.json()) as { data: { taxonomy: { accessPricing: string } }[] };
-    expect(byPricingJson.data.length).toBe(1);
-    expect(byPricingJson.data[0].taxonomy.accessPricing).toBe("paid");
+    const byAccessTier = await app.request("/objects/search?accessTier=paid");
+    const byAccessTierJson = (await byAccessTier.json()) as { data: { taxonomy: { accessTier: string } }[] };
+    expect(byAccessTierJson.data.length).toBe(1);
+    expect(byAccessTierJson.data[0].taxonomy.accessTier).toBe("paid");
+
+    const byLegacyAlias = await app.request("/objects/search?accessPricing=paid");
+    const byLegacyAliasJson = (await byLegacyAlias.json()) as { data: { taxonomy: { accessTier: string } }[] };
+    expect(byLegacyAliasJson.data.length).toBe(1);
+    expect(byLegacyAliasJson.data[0].taxonomy.accessTier).toBe("paid");
 
     const byLang = await app.request("/objects/search?language=es");
     const byLangJson = (await byLang.json()) as { data: { language: string }[] };
@@ -273,7 +278,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     delete process.env.ENABLE_FILE_INSPECTION;
     delete process.env.PACKAGE_DOWNLOAD_TOKEN;
 
-    const browse = await app.request("/browse?limit=5&accessPricing=free");
+    const browse = await app.request("/browse?limit=5&accessTier=free");
     expect(browse.status).toBe(200);
     const browseJson = (await browse.json()) as { total: number; data: { id: string; objectId: string }[] };
     expect(browseJson.total).toBeGreaterThan(0);
@@ -281,9 +286,14 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     const facets = await app.request("/browse/facets");
     expect(facets.status).toBe(200);
-    const facetsJson = (await facets.json()) as { total: number; accessPricings: unknown[]; markets: unknown[] };
+    const facetsJson = (await facets.json()) as {
+      total: number;
+      accessTiers: unknown[];
+      markets: unknown[];
+    };
     expect(facetsJson.total).toBe(15);
-    expect(facetsJson.accessPricings.length).toBe(4);
+    expect(facetsJson.accessTiers.length).toBe(4);
+    expect("accessPricings" in facetsJson).toBe(false);
 
     const skillRes = await app.request(`/skills/${encodeURIComponent(optionsSkillId)}`);
     expect(skillRes.status).toBe(200);

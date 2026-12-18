@@ -760,7 +760,6 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
             colStatus: "status",
             loadingReport: "Loading",
             addedHeading: "Added",
-            removedHeading: "Removed",
             reportPrefix: "Report — ",
             noneThisRun: "none",
             updatedCountLabel: "updated",
@@ -788,10 +787,35 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
       ctx.payload = await (await app.request(`/update-reports/${encodeURIComponent(legacyChurnId)}`)).json();
       await (ctx.loadUpdateReport as (id: string) => Promise<void>)(legacyChurnId);
       expect(detailEl.innerHTML).toContain("Added (1)");
-      expect(detailEl.innerHTML).toContain("Removed (1)");
+      expect(detailEl.innerHTML).toContain("1 updated · 2 removed");
       expect(detailEl.innerHTML).toContain("Legacy New");
-      expect(detailEl.innerHTML).toContain("Legacy Removed");
+      expect(detailEl.innerHTML).not.toContain("Removed (");
+      expect(detailEl.innerHTML).not.toContain("Legacy Removed");
+      expect(detailEl.innerHTML).not.toContain("upstream-gone");
       expect(detailEl.innerHTML).not.toContain("Legacy Rekeyed");
+
+      ctx.payload = await (await app.request(`/update-reports/${encodeURIComponent(reportId)}`)).json();
+      await (ctx.loadUpdateReport as (id: string) => Promise<void>)(reportId);
+      expect(detailEl.innerHTML).toContain("Added (2)");
+      expect(detailEl.innerHTML).toContain("1 updated");
+      expect(detailEl.innerHTML).not.toContain("removed");
+
+      ctx.payload = await (await app.request(`/update-reports/${encodeURIComponent(summaryOnlyId)}`)).json();
+      await (ctx.loadUpdateReport as (id: string) => Promise<void>)(summaryOnlyId);
+      expect(detailEl.innerHTML).toContain("221 removed");
+
+      ctx.payload = {
+        runAt: "2026-12-10T00:00:00.000Z",
+        corpusBefore: 100,
+        corpusAfter: 100,
+        netDelta: 0,
+        deletedCount: 1,
+        added: [{ name: "Rekeyed Skill", source: "github", updated: true }],
+        deleted: [{ name: "Rekeyed Skill", source: "github", reason: "id re-keyed (not a removal)" }],
+      };
+      await (ctx.loadUpdateReport as (id: string) => Promise<void>)("churn-only");
+      expect(detailEl.innerHTML).toContain("1 updated");
+      expect(detailEl.innerHTML).not.toContain("removed");
 
       ctx.payload = {
         runAt: { toString: null },

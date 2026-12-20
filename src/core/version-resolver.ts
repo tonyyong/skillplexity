@@ -194,6 +194,7 @@ export interface VersionRecordView {
   versionLabel: string;
   publishedAt: string;
   downloads: number;
+  stars?: number;
   platforms: string[];
   sourceKeys: string[];
   upstreamUrls: string[];
@@ -416,12 +417,13 @@ export async function judgeCrossPlatformLineage(
   };
 }
 
+export const PRIMARY_VERSION_STAR_WEIGHT = 5;
+
 export function comparePrimaryVersion(
-  a: { versionLabel: string; authorFileCount: number; downloads: number; publishedAt: string },
-  b: { versionLabel: string; authorFileCount: number; downloads: number; publishedAt: string },
+  a: { versionLabel: string; authorFileCount: number; downloads: number; stars?: number; publishedAt: string },
+  b: { versionLabel: string; authorFileCount: number; downloads: number; stars?: number; publishedAt: string },
   decisionHint?: "a_newer" | "b_newer" | "same_or_unclear",
 ): number {
-
   const semver = compareVersionLabels(a.versionLabel || null, b.versionLabel || null);
   if (semver !== null && semver !== 0) {
     return semver > 0 ? -1 : 1;
@@ -431,8 +433,20 @@ export function comparePrimaryVersion(
   if (a.authorFileCount !== b.authorFileCount) {
     return b.authorFileCount - a.authorFileCount;
   }
-  if (a.downloads !== b.downloads) {
-    return b.downloads - a.downloads;
+  const aStars = typeof a.stars === "number" && Number.isFinite(a.stars) && a.stars > 0 ? a.stars : 0;
+  const bStars = typeof b.stars === "number" && Number.isFinite(b.stars) && b.stars > 0 ? b.stars : 0;
+  const aDownloads = Number.isFinite(a.downloads) && a.downloads > 0 ? a.downloads : 0;
+  const bDownloads = Number.isFinite(b.downloads) && b.downloads > 0 ? b.downloads : 0;
+  const aAuthority = aStars * PRIMARY_VERSION_STAR_WEIGHT + aDownloads;
+  const bAuthority = bStars * PRIMARY_VERSION_STAR_WEIGHT + bDownloads;
+  if (aAuthority !== bAuthority) {
+    return bAuthority - aAuthority;
+  }
+  if (aStars !== bStars) {
+    return bStars - aStars;
+  }
+  if (aDownloads !== bDownloads) {
+    return bDownloads - aDownloads;
   }
   return b.publishedAt.localeCompare(a.publishedAt);
 }

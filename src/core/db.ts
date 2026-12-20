@@ -8,6 +8,24 @@ import {
   type SearchDocumentSummary,
   type SearchFilters,
 } from "./search-engine.js";
+import {
+  normalizeDataInput,
+  normalizeImplQuality,
+  SKILL_CARD_ACCESS_TIERS,
+  SKILL_CARD_DATA_INPUTS,
+  SKILL_CARD_MODES,
+  SKILL_CARD_SECURITY_STATUSES,
+} from "./skill-card.js";
+import {
+  deriveLegacyAuthTier,
+  deriveLegacyContentType,
+  getV4TableColumns,
+  isV4CleanDb,
+  loadV4SearchDocuments,
+  normalizeV4Markets,
+  parseStringArray,
+  parseV4Credentials,
+} from "./schema-v4.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const DEFAULT_V3_DB_PATH = path.join(MODULE_ROOT, "data/corpus/skills-v3.db");
@@ -332,6 +350,133 @@ function hydrateCards(db: DatabaseSync, rows: Record<string, unknown>[]): V3Obje
   });
 }
 
+export const V3_PUBLIC_VISIBLE_SQL = `NOT EXISTS (
+  SELECT 1 FROM object_versions pv
+  WHERE pv.version_id = o.primary_version_id
+    AND pv.skill_card_json IS NOT NULL
+    AND json_valid(pv.skill_card_json) = 1
+    AND (
+      json_extract(pv.skill_card_json, '$.completeness.securityStatus') = 'suspicious'
+      OR json_extract(pv.skill_card_json, '$.completeness.implementationQuality') = 'stub_or_mock'
+    )
+)`;
+
+export function getV3PublicVisibleClause(db: DatabaseSync): string {
+  const cols = getV4TableColumns(db, "object_versions");
+  return cols.has("skill_card_json") ? V3_PUBLIC_VISIBLE_SQL : "1 = 1";
+}
+
+function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V3ObjectCard[] {
+  if (orderedIds.length === 0) return [];
+  const verCols = getV4TableColumns(db, "object_versions");
+  const philExpr = verCols.has("investment_philosophy")
+    ? "v.investment_philosophy"
+    : verCols.has("invest_families")
+      ? "v.invest_families"
+      : `'["Neutral"]'`;
+  const secGuard = verCols.has("security_status") ? "AND v.security_status != 'suspicious'" : "";
+  const CHUNK_SIZE = 500;
+  const rows: {
+    object_id: string;
+    name: string;
+    author: string;
+    summary: string;
+    language: string;
+    primary_version_id: string;
+    downloads: number;
+    installs: number;
+    source_count: number;
+    version_count: number;
+    last_updated: string;
+    skill_id: string;
+    version_label: string;
+    published_at: string;
+    zip_key: string | null;
+    markets: string;
+    asset_classes: string;
+    investment_philosophy: string;
+    execution_mode: string;
+    access_tier: string;
+    credentials: string;
+    config_env_vars: string;
+  }[] = [];
+  const srcByObj = new Map<string, string>();
+
+  for (let i = 0; i < orderedIds.length; i += CHUNK_SIZE) {
+    const chunk = orderedIds.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => "?").join(",");
+    const chunkRows = db
+      .prepare(
+        `SELECT o.object_id, o.name, o.author, o.summary, o.language, o.primary_version_id,
+                o.downloads, o.installs, o.source_count, o.version_count, o.last_updated,
+                v.skill_id, v.version_label, v.published_at, v.zip_key,
+                v.markets, v.asset_classes, ${philExpr} AS investment_philosophy, v.execution_mode, v.access_tier, v.credentials, v.config_env_vars
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE o.object_id IN (${placeholders})
+           ${secGuard}
+           AND v.implementation_quality != 'stub_or_mock'`,
+      )
+      .all(...chunk) as typeof rows;
+    rows.push(...chunkRows);
+
+    const srcRows = db
+      .prepare(
+        `SELECT object_id, platform FROM object_sources WHERE object_id IN (${placeholders}) ORDER BY downloads DESC, id ASC`,
+      )
+      .all(...chunk) as { object_id: string; platform: string }[];
+    for (const s of srcRows) {
+      if (!srcByObj.has(s.object_id)) srcByObj.set(s.object_id, s.platform);
+    }
+  }
+
+  const byId = new Map<string, V3ObjectCard>();
+  for (const r of rows) {
+    const creds = parseV4Credentials(r.credentials);
+    const envVars = [
+      ...new Set([
+        ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
+        ...parseStringArray(r.config_env_vars),
+      ]),
+    ];
+    byId.set(r.object_id, {
+      objectId: r.object_id,
+      primarySkillId: r.skill_id || r.object_id,
+      primaryVersionId: r.primary_version_id,
+      primaryVersionLabel: r.version_label.trim(),
+      name: r.name,
+      author: r.author,
+      summary: r.summary,
+      contentType: deriveLegacyContentType(r.execution_mode),
+      authTier: deriveLegacyAuthTier(r.access_tier, creds),
+      costStatus: "unknown",
+      accessTier: r.access_tier || "free",
+      language: r.language || "en",
+      qualityScore: 0,
+      downloads: r.downloads,
+      installs: r.installs,
+      sourceCount: r.source_count,
+      versionCount: r.version_count,
+      groupKind: r.source_count > 1 ? "multi_source" : "single",
+      lastUpdated: (r.published_at && r.published_at.trim()) || r.last_updated,
+      hasPackage: Boolean(r.zip_key),
+      markets: normalizeV4Markets(parseStringArray(r.markets)),
+      assetClasses: parseStringArray(r.asset_classes),
+      families: parseStringArray(r.investment_philosophy),
+      tags: [],
+      envVars,
+      primarySource: srcByObj.get(r.object_id) ?? "unknown",
+    });
+  }
+
+  const out: V3ObjectCard[] = [];
+  for (const id of orderedIds) {
+    const c = byId.get(id);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
 export function browseV3Objects(
   db: DatabaseSync,
   filters: SearchFilters & { nameQuery?: string; sort?: "downloads" | "quality" | "recent" },
@@ -340,7 +485,60 @@ export function browseV3Objects(
 ): BrowseResult {
   const safePage = Math.max(1, page);
   const safeSize = Math.max(1, Math.min(100, pageSize));
-  const clauses: string[] = [];
+  if (isV4CleanDb(db)) {
+    const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
+    const objCols = getV4TableColumns(db, "objects");
+    const verCols = getV4TableColumns(db, "object_versions");
+    const hasStars = objCols.has("stars");
+    const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
+    const popularityOrder = hasStars
+      ? "ORDER BY o.downloads DESC, o.stars DESC, o.installs DESC, o.object_id ASC"
+      : "ORDER BY o.downloads DESC, o.installs DESC, o.object_id ASC";
+    const idRows = (
+      cutoffIso
+        ? db
+            .prepare(
+              filters.sort === "recent"
+                ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${secClause}v.implementation_quality != 'stub_or_mock' ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
+                : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${secClause}v.implementation_quality != 'stub_or_mock' ${popularityOrder}`,
+            )
+            .all(cutoffIso)
+        : db
+            .prepare(
+              filters.sort === "recent"
+                ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock' ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
+                : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock' ${popularityOrder}`,
+            )
+            .all()
+    ) as { object_id: string }[];
+    const allCards = hydrateV4CardsByIds(
+      db,
+      idRows.map((r) => r.object_id),
+    );
+    const nameQ = filters.nameQuery?.toLowerCase() ?? "";
+    const filtered = allCards.filter((c) => {
+      if (filters.contentType && c.contentType !== filters.contentType) return false;
+      if (filters.authTier && c.authTier !== filters.authTier) return false;
+      if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
+      if (filters.language && c.language !== filters.language) return false;
+      if (nameQ && !c.name.toLowerCase().includes(nameQ) && !c.summary.toLowerCase().includes(nameQ)) return false;
+      if (filters.market && !c.markets.includes(filters.market)) return false;
+      if (filters.family && !c.families.includes(filters.family)) return false;
+      if (filters.assetClass && !c.assetClasses.includes(filters.assetClass)) return false;
+      return true;
+    });
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / safeSize));
+    const offset = (safePage - 1) * safeSize;
+    return {
+      total,
+      page: safePage,
+      pageSize: safeSize,
+      totalPages,
+      items: filtered.slice(offset, offset + safeSize),
+    };
+  }
+  const clauses: string[] = [getV3PublicVisibleClause(db)];
   const params: (string | number)[] = [];
 
   if (filters.contentType) {
@@ -418,6 +616,8 @@ export function browseV3Objects(
 
 export function hydrateV3CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V3ObjectCard[] {
   if (orderedIds.length === 0) return [];
+  if (isV4CleanDb(db)) return hydrateV4CardsByIds(db, orderedIds);
+  const visibleSql = getV3PublicVisibleClause(db);
   const placeholders = orderedIds.map(() => "?").join(",");
   const rows = db
     .prepare(
@@ -425,7 +625,7 @@ export function hydrateV3CardsByIds(db: DatabaseSync, orderedIds: readonly strin
               o.content_type, o.auth_tier, o.cost_status, o.access_pricing, o.language, o.quality_score,
               o.downloads, o.installs, o.source_count, o.version_count, o.last_updated
        FROM objects o
-       WHERE o.object_id IN (${placeholders})`,
+       WHERE o.object_id IN (${placeholders}) AND ${visibleSql}`,
     )
     .all(...orderedIds) as Record<string, unknown>[];
   const cards = hydrateCards(db, rows);
@@ -439,16 +639,50 @@ export function hydrateV3CardsByIds(db: DatabaseSync, orderedIds: readonly strin
 }
 
 export function getV3Facets(db: DatabaseSync): FacetCounts {
-  const totalRow = db.prepare("SELECT count(*) AS c FROM objects").get() as { c: number };
+  if (isV4CleanDb(db)) {
+    const verCols = getV4TableColumns(db, "object_versions");
+    const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
+    const allIds = (
+      db
+        .prepare(
+          `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock'`,
+        )
+        .all() as { object_id: string }[]
+    ).map((r) => r.object_id);
+    const cards = hydrateV4CardsByIds(db, allIds);
+    const countMap = (values: Iterable<string>): { value: string; count: number }[] => {
+      const m = new Map<string, number>();
+      for (const v of values) m.set(v, (m.get(v) ?? 0) + 1);
+      return [...m.entries()]
+        .map(([value, count]) => ({ value, count }))
+        .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+    };
+    return {
+      total: cards.length,
+      markets: countMap(cards.flatMap((c) => c.markets)),
+      contentTypes: countMap(cards.map((c) => c.contentType)),
+      families: countMap(cards.flatMap((c) => c.families)),
+      authTiers: countMap(cards.map((c) => c.authTier)),
+      accessTiers: countMap(cards.map((c) => c.accessTier)),
+      assetClasses: countMap(cards.flatMap((c) => c.assetClasses)),
+    };
+  }
+  const visibleSql = getV3PublicVisibleClause(db);
+  const totalRow = db.prepare(`SELECT count(*) AS c FROM objects o WHERE ${visibleSql}`).get() as { c: number };
   const groupFacet = (facetType: string): { value: string; count: number }[] =>
     db
       .prepare(
-        `SELECT value, count(*) AS count FROM object_facets WHERE facet_type = ? GROUP BY value ORDER BY count DESC`,
+        `SELECT f.value, count(*) AS count
+         FROM object_facets f
+         JOIN objects o ON o.object_id = f.object_id
+         WHERE f.facet_type = ? AND ${visibleSql}
+         GROUP BY f.value
+         ORDER BY count DESC`,
       )
       .all(facetType) as { value: string; count: number }[];
   const groupCol = (col: "content_type" | "auth_tier" | "access_pricing"): { value: string; count: number }[] =>
     db
-      .prepare(`SELECT ${col} AS value, count(*) AS count FROM objects GROUP BY ${col} ORDER BY count DESC`)
+      .prepare(`SELECT o.${col} AS value, count(*) AS count FROM objects o WHERE ${visibleSql} GROUP BY o.${col} ORDER BY count DESC`)
       .all() as { value: string; count: number }[];
 
   return {
@@ -462,11 +696,134 @@ export function getV3Facets(db: DatabaseSync): FacetCounts {
   };
 }
 
+const ALLOWED_CARD_MODES = new Set<string>(SKILL_CARD_MODES);
+const ALLOWED_CARD_DATA_INPUTS = new Set<string>(SKILL_CARD_DATA_INPUTS);
+const ALLOWED_CARD_ACCESS_TIERS = new Set<string>(SKILL_CARD_ACCESS_TIERS);
+const ALLOWED_CARD_SECURITY_STATUSES = new Set<string>(SKILL_CARD_SECURITY_STATUSES);
+
+function sanitizeCardSignalText(raw: string, maxLen: number): string {
+  return raw.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+function parseCardSearchSignals(raw: string | null | undefined): {
+  cardMode?: string;
+  cardDataInput?: string;
+  scriptsCount?: number;
+  securityStatus?: string;
+  implementationQuality?: string;
+  cardCapabilities?: string[];
+  cardLimitations?: string[];
+  dataProviders?: string[];
+  accessTier?: string;
+} {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as {
+      purpose?: {
+        executionMode?: unknown;
+        mode?: unknown;
+        dataInput?: unknown;
+        capabilities?: unknown;
+        limitations?: unknown;
+      };
+      completeness?: {
+        scriptsCount?: unknown;
+        securityStatus?: unknown;
+        implementationQuality?: unknown;
+        docCodeDriftDetected?: unknown;
+      };
+      domain?: {
+        finance?: {
+          dataProviders?: unknown;
+        };
+      };
+      runtime?: {
+        accessTier?: unknown;
+      };
+    };
+    const out: {
+      cardMode?: string;
+      cardDataInput?: string;
+      scriptsCount?: number;
+      securityStatus?: string;
+      implementationQuality?: string;
+      cardCapabilities?: string[];
+      cardLimitations?: string[];
+      dataProviders?: string[];
+      accessTier?: string;
+    } = {};
+    const rawMode = typeof parsed.purpose?.executionMode === "string"
+      ? parsed.purpose.executionMode.trim()
+      : typeof parsed.purpose?.mode === "string"
+        ? parsed.purpose.mode.trim()
+        : "";
+    if (rawMode && ALLOWED_CARD_MODES.has(rawMode)) {
+      out.cardMode = rawMode;
+    }
+    if (typeof parsed.purpose?.dataInput === "string") {
+      const normInput = normalizeDataInput(parsed.purpose.dataInput.trim());
+      if (ALLOWED_CARD_DATA_INPUTS.has(normInput)) {
+        out.cardDataInput = normInput;
+      }
+    }
+    if (typeof parsed.completeness?.scriptsCount === "number" && Number.isFinite(parsed.completeness.scriptsCount) && parsed.completeness.scriptsCount >= 0) {
+      out.scriptsCount = Math.trunc(parsed.completeness.scriptsCount);
+    }
+    if (
+      typeof parsed.completeness?.securityStatus === "string" &&
+      ALLOWED_CARD_SECURITY_STATUSES.has(parsed.completeness.securityStatus.trim())
+    ) {
+      out.securityStatus = parsed.completeness.securityStatus.trim();
+    }
+    if (typeof parsed.completeness?.implementationQuality === "string") {
+      out.implementationQuality = normalizeImplQuality(
+        parsed.completeness.implementationQuality.trim(),
+        parsed.completeness.docCodeDriftDetected === true,
+      );
+    }
+    if (Array.isArray(parsed.purpose?.capabilities)) {
+      const caps = parsed.purpose.capabilities
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => sanitizeCardSignalText(item, 80))
+        .filter((item) => item.length > 0)
+        .slice(0, 3);
+      if (caps.length > 0) out.cardCapabilities = caps;
+    }
+    if (Array.isArray(parsed.purpose?.limitations)) {
+      const lims = parsed.purpose.limitations
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => sanitizeCardSignalText(item, 80))
+        .filter((item) => item.length > 0)
+        .slice(0, 2);
+      if (lims.length > 0) out.cardLimitations = lims;
+    }
+    if (Array.isArray(parsed.domain?.finance?.dataProviders)) {
+      const providers = parsed.domain.finance.dataProviders
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => sanitizeCardSignalText(item, 40))
+        .filter((item) => item.length > 0)
+        .slice(0, 6);
+      if (providers.length > 0) out.dataProviders = providers;
+    }
+    if (typeof parsed.runtime?.accessTier === "string" && ALLOWED_CARD_ACCESS_TIERS.has(parsed.runtime.accessTier.trim())) {
+      out.accessTier = parsed.runtime.accessTier.trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export function loadV3SearchDocuments(db: DatabaseSync): SearchDocumentSummary[] {
+  if (isV4CleanDb(db)) return loadV4SearchDocuments(db);
+  const versionCols = (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name);
+  const cardColExpr = versionCols.includes("skill_card_json") ? "v.skill_card_json" : "NULL AS skill_card_json";
+
   const rows = db
     .prepare(
-      `SELECT o.object_id, o.name, o.summary, o.content_type, o.auth_tier, o.downloads, o.embedding,
-              COALESCE(v.skill_md, '') AS skill_md
+      `SELECT o.object_id, o.name, o.summary, o.content_type, o.auth_tier, o.access_pricing, o.language, o.downloads, o.embedding,
+              COALESCE(v.skill_md, '') AS skill_md,
+              ${cardColExpr}
        FROM objects o
        LEFT JOIN object_versions v ON v.version_id = o.primary_version_id`,
     )
@@ -476,9 +833,12 @@ export function loadV3SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       summary: string;
       content_type: string;
       auth_tier: string;
+      access_pricing: string;
+      language: string;
       downloads: number;
       embedding: Uint8Array;
       skill_md: string;
+      skill_card_json: string | null;
     }[];
 
   const facetRows = db
@@ -505,20 +865,33 @@ export function loadV3SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
     target.set(f.object_id, arr);
   }
 
-  return rows.map((r) => ({
-    objectId: r.object_id,
-    name: r.name,
-    summary: r.summary,
-    contentType: r.content_type,
-    authTier: r.auth_tier,
-    markets: marketsByObj.get(r.object_id) ?? [],
-    assetClasses: assetsByObj.get(r.object_id) ?? [],
-    tags: tagsByObj.get(r.object_id) ?? [],
-    envVars: envByObj.get(r.object_id) ?? [],
-    downloads: r.downloads,
-    skillMdHead: r.skill_md.slice(0, 500),
-    embedding: r.embedding,
-  }));
+  return rows.map((r) => {
+    const cardSignals = parseCardSearchSignals(r.skill_card_json);
+    return {
+      objectId: r.object_id,
+      name: r.name,
+      summary: r.summary,
+      contentType: r.content_type,
+      authTier: r.auth_tier,
+      accessTier: cardSignals.accessTier ?? r.access_pricing,
+      language: r.language,
+      cardMode: cardSignals.cardMode,
+      cardDataInput: cardSignals.cardDataInput,
+      scriptsCount: cardSignals.scriptsCount,
+      securityStatus: cardSignals.securityStatus,
+      implementationQuality: cardSignals.implementationQuality,
+      cardCapabilities: cardSignals.cardCapabilities,
+      cardLimitations: cardSignals.cardLimitations,
+      markets: marketsByObj.get(r.object_id) ?? [],
+      assetClasses: assetsByObj.get(r.object_id) ?? [],
+      dataProviders: cardSignals.dataProviders,
+      tags: tagsByObj.get(r.object_id) ?? [],
+      envVars: envByObj.get(r.object_id) ?? [],
+      downloads: r.downloads,
+      skillMdHead: r.skill_md.slice(0, 500),
+      embedding: r.embedding,
+    };
+  });
 }
 
 const MAX_FTS_SKILL_MD_CHARS = 6_000;

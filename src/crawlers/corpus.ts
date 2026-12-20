@@ -70,7 +70,8 @@ export function recomputeAggregatedStats(skill: CanonicalSkill): void {
 
   let totalDownloads = 0;
   let totalInstalls = 0;
-  let earliest: number | null = null;
+  let earliestCrawled: number | null = null;
+  let earliestCreated: number | null = null;
   let latest: number | null = null;
 
   for (const s of srcs) {
@@ -80,7 +81,9 @@ export function recomputeAggregatedStats(skill: CanonicalSkill): void {
       totalInstalls += num(gm.installs);
 
       const created = toMs(gm.createdAt);
-      if (Number.isFinite(created) && (earliest === null || created < earliest)) earliest = created;
+      if (Number.isFinite(created) && (earliestCreated === null || created < earliestCreated)) {
+        earliestCreated = created;
+      }
 
       const isGithubHosted =
         s.platform === "github" ||
@@ -96,9 +99,9 @@ export function recomputeAggregatedStats(skill: CanonicalSkill): void {
       }
     }
 
-    if (gm?.createdAt == null) {
-      const crawled = toMs(s.crawledAt);
-      if (Number.isFinite(crawled) && (earliest === null || crawled < earliest)) earliest = crawled;
+    const crawled = toMs(s.crawledAt);
+    if (Number.isFinite(crawled) && (earliestCrawled === null || crawled < earliestCrawled)) {
+      earliestCrawled = crawled;
     }
   }
 
@@ -110,9 +113,11 @@ export function recomputeAggregatedStats(skill: CanonicalSkill): void {
   skill.stats.sourceCount = srcs.length;
   skill.stats.totalDownloads = totalDownloads;
   skill.stats.totalInstalls = totalInstalls;
-  if (earliest !== null) skill.stats.firstSeen = new Date(earliest) as unknown as Date;
+  if (earliestCrawled !== null) skill.stats.firstSeen = new Date(earliestCrawled) as unknown as Date;
 
-  skill.stats.lastUpdated = new Date(latest ?? earliest ?? skill.stats.firstSeen ?? Date.now()) as unknown as Date;
+  skill.stats.lastUpdated = new Date(
+    latest ?? earliestCreated ?? earliestCrawled ?? skill.stats.firstSeen ?? Date.now(),
+  ) as unknown as Date;
 }
 
 export function filterMissingSkillMd(

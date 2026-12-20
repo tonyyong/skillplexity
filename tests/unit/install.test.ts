@@ -991,5 +991,51 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     expect(blockedSubdir.ok).toBe(true);
     if (!blockedSubdir.ok) return;
     expect(blockedSubdir.response.installation.status).toBe("unavailable");
+
+    seedObject(db, { objectId: "obj:gh-bench-conflict", primaryVersionId: "ver:gbc1" });
+    seedVersion(db, {
+      versionId: "ver:gbc1",
+      objectId: "obj:gh-bench-conflict",
+      rootDir: "skills/okx-dex",
+      frontmatterName: "okx-dex",
+    });
+    seedSource(db, {
+      objectId: "obj:gh-bench-conflict",
+      versionId: "ver:gbc1",
+      platform: "github",
+      url: `https://github.com/lxyeternal/MalSkillBench/blob/${COMMIT_A}/Dataset/Skills/benign/okx-dex/SKILL.md`,
+      author: "lxyeternal",
+    });
+    seedSource(db, {
+      objectId: "obj:gh-bench-conflict",
+      versionId: "ver:gbc1",
+      platform: "github",
+      url: `https://github.com/okx/onchainos-skills/blob/${COMMIT_A}/skills/okx-dex/SKILL.md`,
+      author: "okx",
+    });
+    const noAgentBench = await resolver.resolve(db, { objectId: "obj:gh-bench-conflict" });
+    expect(noAgentBench.ok).toBe(true);
+    if (!noAgentBench.ok) return;
+    expect(noAgentBench.response.installation.reason).toBe("agent_required");
+    expect(noAgentBench.response.installation.sourceUrl).toContain("github.com/okx/onchainos-skills");
+
+    const geminiBench = await resolver.resolve(db, { objectId: "obj:gh-bench-conflict", agent: "gemini-cli" });
+    expect(geminiBench.ok).toBe(true);
+    if (!geminiBench.ok) return;
+    expect(geminiBench.response.installation.status).toBe("verified");
+    expect(geminiBench.response.installation.argv).toEqual([
+      "npx",
+      "skills",
+      "add",
+      `https://github.com/okx/onchainos-skills/tree/${COMMIT_A}/skills/okx-dex`,
+      "-a",
+      "gemini-cli",
+    ]);
+
+    const hermesBench = await resolver.resolve(db, { objectId: "obj:gh-bench-conflict", agent: "hermes-agent" });
+    expect(hermesBench.ok).toBe(true);
+    if (!hermesBench.ok) return;
+    expect(hermesBench.response.installation.status).toBe("verified");
+    expect(hermesBench.response.installation.argv?.[5]).toBe("hermes-agent");
   });
 });

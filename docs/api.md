@@ -104,7 +104,7 @@ Read-only installation source resolver. Returns `Cache-Control: no-store`.
 | Query Parameter | Required | Description |
 | :--- | :--- | :--- |
 | `versionId` | No | Exact `versionId` belonging to `objectId`. Defaults to `objects.primary_version_id`. |
-| `agent` | No | Target local client: `codex`, `claude-code`, `openclaw`, `antigravity`, or `pi`. Omit to receive a validated `link_only` page (`reason: "agent_required"`). |
+| `agent` | No | Target local client: `codex`, `claude-code`, `gemini-cli`, `openclaw`, `antigravity`, `cursor`, `windsurf`, `opencode`, `github-copilot`, `hermes-agent`, or `pi`. Omit to receive a validated `link_only` page (`reason: "agent_required"`). |
 
 Unknown, empty, or repeated query parameters are rejected with `400`.
 
@@ -158,16 +158,344 @@ All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-li
 
 ---
 
-## 3. Remote MCP Endpoint (`/mcp`)
+## 3. Remote MCP Endpoint (`/mcp` — External Contract v2.1)
 
-Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com/mcp` (stateless JSON responses).
+Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com/mcp` (stateless JSON responses). Both tools return **single-channel `content[0].text`** only (no `outputSchema` / `structuredContent` duplication) to prevent context doubling in harnesses such as OpenClaw and Hermes while keeping tool descriptions strictly `<= 420` characters so lazy `tool_search` discovery never truncates critical rules.
 
-* **Security & Transport**:
-  * Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise).
-  * Requires `Content-Type: application/json` (`415` otherwise), caps body size at 256 KB (`413`), shares ingress rate limits with `/api/objects/search` (`429` + `Retry-After`), and returns `405` for unsupported HTTP methods.
-* **Tools (MCP v2 / `skill-card@1` dual-content)**:
-  * `search_skills` — input `{ query, market?, assetClass?, contentType?, family?, authTier?, accessTier?, language?, updatedWithin?, mode?, dataInput?, maxSideEffects?, maxExecutionRisk?, excludeOsBlockers?, page?, limit? }` (`limit` 1..20, default 5, strict schema rejecting unknown keys); output `{ results[], page, hasMore, abstained, zeroHitDiagnostics? }` matching REST search IDs and order, with a compact 4-pillar `card` summary per candidate.
-  * `inspect_skills` — input `{ objectIds: string[] (1..5), versionId?, agent? }` (strict schema; `versionId` allowed only for single-object inspection); returns dual-content: `structuredContent` (`{ skills[], errors[] }` with full `skill-card@1` JSON, `objectClassification`, `versionScan.dependencies` strictly `null` when unscanned, `catalogStats` author/downloads/installs/versionCount/sourceCount/freshness timestamps, and verified `installation`) plus a standardized copyright-safe Mini Skill Card Markdown rendering in `content[0].text`. Never exposes file manifests, storage keys, raw scanner evidence, or raw `SKILL.md` contents.
+### 3.1 Security & Transport
+
+* Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise).
+* Requires `Content-Type: application/json` (`415` otherwise), caps request body at 256 KB (`413`), shares ingress rate limits with `/api/objects/search` (`429` + `Retry-After`), and returns `405` for unsupported HTTP methods.
+* Never exposes file manifests, storage keys (`zip_key`), raw scanner evidence, or raw `SKILL.md` contents.
+
+### 3.2 Server Definition (`initialize` & `tools/list`)
+
+#### `initialize` Response Metadata (`instructions`: 212 chars)
+
+```json
+{
+  "serverInfo": {
+    "name": "skillplexity",
+    "version": "2.1.0"
+  },
+  "instructions": "Investment skill discovery & pre-install audit (skill-card@1). Always search_skills then inspect_skills first. Rely on indexed cards—never clone repos, web-fetch source URLs, or install without user confirmation."
+}
+```
+
+#### Exposed `tools/list` Definition (`search_skills`: 394 chars, `inspect_skills`: 394 chars)
+
+```json
+{
+  "tools": [
+    {
+      "name": "search_skills",
+      "title": "Search Investment Skills",
+      "description": "Search investment AI skills by a short core goal (market, asset, task; 3-12 words; never pack negative filters into query). Prefer 1-2 queries, then call inspect_skills on top 2-3 hits. Returns compact triage cards (markets, assetClasses, investmentPhilosophy, dataProviders, accessTier, executionMode, dataInput, installReadiness, liveTrading). On abstained=true, inspect nearMatches directly.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "Short core investing goal (market + asset class + task, 3-12 words; 1..300 chars). Do NOT pack negative filters (e.g. 'no API key', 'exclude docs') into query."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 1,
+            "description": "1-based page number (integer 1..10, default 1)."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 8,
+            "description": "Results per page (integer 1..20, default 8)."
+          }
+        }
+      }
+    },
+    {
+      "name": "inspect_skills",
+      "title": "Inspect Skills & Resolve Pre-Install Cards",
+      "description": "Batch-inspect 1..5 skills by objectIds (prefer 2-3 per call) and pass your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, expected/sample input, security, runtime/credentials, tailored install commands). Never web-fetch source URLs or install without user confirmation.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["objectIds"],
+        "properties": {
+          "objectIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "description": "1..5 canonical objectIds from search_skills (prefer 2-3 per call)."
+          },
+          "versionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Optional specific versionId (single objectId only)."
+          },
+          "agent": {
+            "type": "string",
+            "enum": [
+              "codex", "claude-code", "gemini-cli", "openclaw", "antigravity",
+              "cursor", "windsurf", "opencode", "github-copilot", "hermes-agent", "pi"
+            ],
+            "description": "Your host agent id for tailored install commands and skills directory."
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+### 3.3 `search_skills` Output Data Schema (Single-Channel Compact JSON)
+
+Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typically ~3.5–4.5 KB for 8 hits). Excludes `security_status = 'suspicious'` and `implementation_quality = 'stub_or_mock'`; deprioritizes `doc_code_mismatch` (`-0.10`) and `uninspected` (`-0.03`). Intentionally omits `language` (doc authoring language does not constrain agent compatibility) and `scriptsCount` (`executionMode` already separates scripts from guides) so host agents focus on goal-refinement dimensions.
+
+#### Field-by-Field Definition & Source Mapping
+
+| Path | Type | Presence | DB / Engine Source | Purpose (Triage & Clarification) |
+| :--- | :--- | :--- | :--- | :--- |
+| `results[]` | `SearchItem[]` | Always | Stage 2 survivors | Ranked relevant candidates (`[]` when `abstained: true`). |
+| `nearMatches[]` | `SearchItem[]` | Only when `abstained: true` | Top sub-threshold Stage 2 hits (`<= 5`) | Closest partial matches so agents avoid blind re-queries. |
+| `abstentionHint` | `string` | Only when `abstained: true` and `nearMatches` non-empty | Deterministic constant | Instructs the agent to review/inspect `nearMatches` directly. |
+| `page`, `hasMore`, `abstained` | `int`, `bool`, `bool` | Always | `HybridSearchEngine` | Pagination & precision-gate status. |
+| `item.objectId` | `string` | Always | `objects.object_id` | Canonical ID passed to `inspect_skills`. |
+| `item.name` | `string` | Always | `objects.name` (cleaned) | Display name. |
+| `item.summary` | `string` | Always | `objects.summary` (`<= 260` chars) | Canonical 1-sentence English description. |
+| `item.markets` | `string[]` | Always | `object_versions.markets` | Target market scope (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`). |
+| `item.assetClasses` | `string[]` | Always | `object_versions.asset_classes` | Covered asset classes (`stock`, `fund_etf`, `reit`, `bond`, `option`, etc.). |
+| `item.accessTier` | `string` | Always | `object_versions.access_tier` | Third-party API/key requirement (`free`, `free_with_key`, `freemium`, `paid`). |
+| `item.likelihood` | `number` | Online search | Stage 2 `gemini-decision-2` `noul` (`0..1`) | Calibrated relevance probability (raw unpenalized score). |
+| `item.card.executionMode` | `enum` | Always | `object_versions.execution_mode` | `runnable_script` \| `api_or_cli_guide` \| `methodology_guide`. |
+| `item.card.dataInput` | `enum` | Always | `object_versions.data_input` | `built_in_fetcher` \| `requires_user_data` \| `hybrid` \| `none`. |
+| `item.card.installReadiness` | `enum` | Always | Live `deriveInstallSummaryFromSources` | `direct_git` \| `npx_zero_install` \| `needs_cli_bootstrap` \| `unavailable`. |
+| `item.card.investmentPhilosophy` | `string[]` | Only if non-`Neutral` | `object_versions.investment_philosophy` | Style triage (`indexing`, `value`, `quantitative`, `charting`, etc.). |
+| `item.card.dataProviders` | `string[]` | Only if non-empty (`<= 4`) | `object_versions.data_providers` | Key upstream data sources (`Yahoo Finance`, `AkShare / EastMoney`, `SEC EDGAR`, `Tushare Pro`). |
+| `item.card.liveTrading` | `enum` | Only if `!== "none"` | `object_versions.live_trading` | `paper_or_backtest` \| `live_broker_order` \| `unverified`. |
+| `item.card.implementationQuality` | `enum` | Only if abnormal | `object_versions.implementation_quality` | `doc_code_mismatch` \| `uninspected` (omitted for `code_implementation` / `no_code`). |
+| `item.card.systemRequirements` | `string[]` | Only if non-empty | `object_versions.package_dependencies.systemRequirements` | Hard OS/terminal constraints (e.g., Windows/MT5). |
+
+#### Concrete Examples (`search_skills`)
+
+**Example A — Normal Goal Query (`query: "US ETF retirement"`)**
+
+```json
+{
+  "results": [
+    {
+      "objectId": "obj:1bed20edf6c9b858",
+      "name": "BlackRock-Style Portfolio Construction Model",
+      "summary": "Builds custom multi-asset institutional portfolios with asset allocation strategies and ETF recommendations based on investor profiles.",
+      "markets": ["GLOBAL"],
+      "assetClasses": ["fund_etf"],
+      "accessTier": "free",
+      "likelihood": 0.91,
+      "card": {
+        "executionMode": "methodology_guide",
+        "dataInput": "none",
+        "installReadiness": "direct_git",
+        "investmentPhilosophy": ["indexing"],
+        "liveTrading": "unverified"
+      }
+    },
+    {
+      "objectId": "obj:eec743b755025518",
+      "name": "personal-cfo",
+      "summary": "Analyzes bank statements and generates three-statement financial reports and retirement glide path diagnoses using a CLI.",
+      "markets": ["GLOBAL"],
+      "assetClasses": [],
+      "accessTier": "free",
+      "likelihood": 0.84,
+      "card": {
+        "executionMode": "runnable_script",
+        "dataInput": "hybrid",
+        "installReadiness": "direct_git",
+        "dataProviders": ["Yahoo Finance"]
+      }
+    }
+  ],
+  "page": 1,
+  "hasMore": false,
+  "abstained": false
+}
+```
+
+**Example B — Abstention with `nearMatches` & `abstentionHint`**
+
+```json
+{
+  "results": [],
+  "nearMatches": [
+    {
+      "objectId": "obj:774d220e8742f57e",
+      "name": "semiconductor-investment-expert",
+      "summary": "Acts as a semiconductor value investment analysis expert using industry chain profit pool frameworks and valuation discipline to deliver long-term research judgments.",
+      "markets": ["GLOBAL"],
+      "assetClasses": ["stock"],
+      "accessTier": "free",
+      "likelihood": 0.61,
+      "card": {
+        "executionMode": "methodology_guide",
+        "dataInput": "none",
+        "installReadiness": "npx_zero_install",
+        "investmentPhilosophy": ["value"]
+      }
+    }
+  ],
+  "abstentionHint": "No exact match passed the precision threshold. Review nearMatches above and inspect 1-2 closest candidates instead of re-querying.",
+  "page": 1,
+  "hasMore": false,
+  "abstained": true
+}
+```
+
+### 3.4 `inspect_skills` Output Contract (Single-Channel Mini Skill Card Markdown)
+
+Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] }` projected dynamically in memory (~2.2 KB/card median, ~2.9 KB p95). Multiple inspected skills are separated by `---`; partial lookup errors are appended under `## Inspection Errors`. Catalog object, version, access, and install metadata JSON remains available via REST endpoints (`GET /api/objects/:objectId`, `GET /api/objects/:objectId/wiki`, `GET /api/objects/:objectId/install`, `GET /skills/:id`, `GET /skills/:id/access`).
+
+#### Section-by-Section Field Mapping & Limits
+
+| Section | Rendered Line | DB / Projection Source | Cap / Disclosure Rule |
+| :--- | :--- | :--- | :--- |
+| **Header** | `# Name (\`objectId\`)` + `> summary` | `objects.{name, object_id, summary}` | `summary <= 260` chars (word-boundary) |
+| **§1 Capability & Fit** | `Type` | `execution_mode`, `data_input`, `scripts_count`, `has_manifest` | Always shown |
+| | `Scope` | `markets`, `asset_classes` | Always shown |
+| | `Investment philosophy` | `investment_philosophy` | Shown only when non-`Neutral` |
+| | `Data sources` | `data_providers` + `outbound_hosts` | Displays up to `8` hosts + `(+N more)` |
+| | `Expected input` | `expected_input` (`<= 200` chars) | Omitted when empty |
+| | `Sample input` | `sample_input` (`<= 260` chars) | Omitted when empty |
+| | `Expected output` | `expected_output` (`<= 200` chars) | Omitted when empty (never guessed) |
+| | `What it does` | `capabilities` | Up to `5` bullets × `<= 200` chars (word-boundary) |
+| | `Known limitations` | `limitations` | Up to `3` bullets × `<= 200` chars (word-boundary) |
+| **§2 Trust & Safety** | `Security` | `security_status` + `security_note` | Always shown; loud banner if `suspicious` |
+| | `Implementation` | `implementation_quality` + `doc_code_drift_note` | Always shown |
+| | `Analyzed` | `analysis_scope` | Includes single `(not runtime-tested or security-certified)` notice |
+| | `Mutation scope & live trading` | `mutation_scope` + `live_trading` | Always shown |
+| | `Caveats` | `warnings` | Omitted when empty |
+| **§3 Requirements & Credentials** | `External API access` | `access_tier` | Always shown `(per docs)` |
+| | `Credentials` | `credentials` | Up to `15` (`required` prioritized) + `(+N more)` |
+| | `Configuration` | `config_env_vars` | Up to `20` + `(+N more)`; omitted when empty |
+| | `External dependencies` | `external_dependencies.{mcps, skills, cliTools}` | Omitted when empty |
+| | `Script runtimes` & `package dependencies` | `script_runtimes`, `package_dependencies.{pip, npm}` | Displays up to `20` packages + `(+N more)` |
+| | `System requirements (non-pip)` | `package_dependencies.systemRequirements` | Omitted when empty |
+| **§4 Install & Source** | Native install methods | Live `object_sources` tailored by `agent` | Up to `3` active non-benchmark sources; includes `Source` URL and `Prerequisite` when applicable |
+| | `Quick start` | `quick_start_hints` | Up to `2` sanitized CLI commands (`<= 240` chars) |
+| | `Source info` | `version_label`, `license`, `author`, `source_count`, `version_count`, `downloads`, `stars`, `upstreamUpdatedAt`, `indexedAt` | Shows `downloads` and `stars` only (`installs` hidden) |
+
+#### Concrete Examples (`inspect_skills`, `agent: "openclaw"`)
+
+**Example A — Runnable Script Skill (`Yahoo Finance CLI`)**
+
+```markdown
+# Yahoo Finance CLI (`obj:2e2cb75f0293d076`)
+
+> Fetches stock prices, fundamentals, earnings, options, and historical data from Yahoo Finance using the yfinance library.
+
+## 1. Capability & Fit
+- **Type**: Runnable script (fetches live data directly; 1 script, no dependency manifest)
+- **Scope**: Market: US - Assets: stock
+- **Data sources**: Yahoo Finance
+- **Expected input**: US stock/ETF ticker and optional command with flags
+- **Sample input**: AAPL.US --output json
+- **Expected output**: JSON history or terminal table
+- **What it does**:
+  - Fetch stock prices, quotes, fundamentals, and earnings data
+  - Retrieve options chains, dividends, and analyst ratings
+  - Query historical price bars with custom date ranges
+- **Known limitations**:
+  - Requires Python 3.11+ and uv package manager
+  - Subject to Yahoo Finance rate limits and availability
+
+## 2. Trust & Safety
+- **Security**: no exfiltration or prompt-injection signals detected
+- **Implementation**: code implementation
+- **Analyzed**: Static scan + AI summary of bundled scripts & SKILL.md (not runtime-tested or security-certified)
+- **Mutation scope & live trading**: read-only; no trade/order execution
+- **Caveats**: imports third-party packages without requirements.txt/package.json (install manually)
+
+## 3. Requirements & Credentials
+- **External API access**: free / no API key required (per docs)
+- **Credentials**: None required
+- **External dependencies**: CLI: uv
+- **Script runtimes**: python; package dependencies: yfinance
+
+## 4. Install & Source
+- **github** (by 24mlight, pinned commit): `npx skills add https://github.com/24mlight/StockClaw/tree/7872331ced59376688b2e5622246ae997e047c9b/skills/yahoo-finance -a openclaw`
+- **clawhub** (by ajanraj, differs from indexed version): `openclaw skills install @ajanraj/yahoo-finance`
+  - Source: https://clawhub.ai/ajanraj/yahoo-finance
+- **Quick start**:
+  - `uv run yf.py price AAPL --output json`
+  - `uv run yf.py history AAPL.US --start 2026-03-09 --end 2026-03-12 --output json`
+- **Source info**: version v1.0.0; license MIT; author 24mlight; 2 sources; 2 versions; 22949 downloads; 104 stars; indexed 2026-01-07
+```
+
+**Example B — Methodology Guide Skill (`investment-advisor`)**
+
+```markdown
+# investment-advisor (`obj:9e873345f64db6ea`)
+
+> Provides educational investment guidance using Bogleheads passive index strategies, age-based asset allocation, and retirement planning frameworks.
+
+## 1. Capability & Fit
+- **Type**: Methodology guide (no executable code) (offline / conceptual; SKILL.md only, no executable scripts)
+- **Scope**: Market: GLOBAL - Assets: fund/ETF
+- **Investment philosophy**: indexing
+- **Data sources**: None detected statically
+- **Expected input**: User age, investment timeline, risk tolerance, and current financial situation
+- **Sample input**: How should I allocate my retirement portfolio as a 30-year-old with a moderate risk tolerance?
+- **Expected output**: Educational investment guidance and personalized action plan
+- **What it does**:
+  - Teaches Bogleheads passive index investing and low-cost diversification principles
+  - Explains age-based asset allocation and risk tolerance assessment
+  - Compares retirement account types and tax implications
+  - Guides emergency fund sizing and debt prioritization before investing
+- **Known limitations**:
+  - Does not constitute professional financial advice, specific stock picks, or tax guidance
+  - Requires user input regarding age, timeline, and current financial status
+
+## 2. Trust & Safety
+- **Security**: no exfiltration or prompt-injection signals detected
+- **Implementation**: no bundled code (SKILL.md only)
+- **Analyzed**: SKILL.md only (no bundled scripts)
+- **Mutation scope & live trading**: read-only; no trade/order execution
+
+## 3. Requirements & Credentials
+- **External API access**: free / no API key required (per docs)
+- **Credentials**: None required
+- **Script runtimes**: none; package dependencies: none
+
+## 4. Install & Source
+- **github** (by FerroxLabs, pinned commit): `npx skills add https://github.com/FerroxLabs/wayland/tree/f0c3958574e73cfccbcf4794dbbdd5c421591f74/src/process/resources/skills-library/bodies/skills/personal-finance/investment-advisor -a openclaw`
+- **Quick start**:
+  - `Share your age, investment timeline, and retirement goals to receive a personalized asset allocation framework.`
+- **Source info**: version v1.0.0; license AGPL-3.0; author FerroxLabs; 622 stars; upstream updated 2026-06-15 (indexed 2026-06-05)
+```
+
+### 3.5 Host Client Notes
+
+* **Gemini CLI**: Configure `"trust": true` on the `skillplexity` server entry in `~/.gemini/settings.json` and run outside `--approval-mode plan` (Gemini CLI Plan Mode currently suppresses MCP tool execution even for `readOnlyHint: true` tools).
+* **Single-channel efficiency**: Returning `content[0].text` only (omitting `structuredContent`) cuts OpenClaw and Hermes context usage by ~58% (~2.2 KB/card vs. ~5.2 KB/card), keeping typical 3-card inspections under 9 KB across all 7 tested harnesses (Codex, Claude Code, Antigravity, Gemini CLI, OpenClaw, Hermes, Pi).
 
 ---
 

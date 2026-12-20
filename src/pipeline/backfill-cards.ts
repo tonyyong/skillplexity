@@ -1,4 +1,5 @@
 #!/usr/bin/env tsx
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { openV3Db, resolveV3DbPath, upsertFtsRow } from "../core/db.js";
@@ -13,6 +14,7 @@ import {
   isValidSkillCardV1,
   readPackageTextEntriesFromZip,
   resolvePackageZipFile,
+  resolveUpstreamUpdatedAt,
   sanitizeUtf16,
   SKILL_CARD_SCANNER_VERSION,
   SKILL_CARD_SEMANTICS_VERSION,
@@ -33,8 +35,10 @@ interface BackfillRow {
   access_pricing: string;
   downloads: number;
   installs: number;
+  first_seen: string | null;
   last_updated: string;
   primary_version_id: string;
+  published_at: string | null;
   skill_md: string;
   entry_path: string | null;
   frontmatter_name: string | null;
@@ -54,6 +58,7 @@ interface SourceRow {
   platform: string;
   url: string;
   raw_id: string;
+  fetched_at: string | null;
 }
 
 interface FacetRow {
@@ -109,58 +114,62 @@ async function extractWithAnthropicCompat(params: {
       const timer = setTimeout(() => {
         controller.abort();
       }, 45_000);
-      const res = await fetch(url, {
-        method: "POST",
-        redirect: "manual",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": params.apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: params.model,
-          max_tokens: 2048,
-          thinking: { type: "disabled" },
-          messages: [{ role: "user", content: sanitizeUtf16(content) }],
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: "POST",
+          redirect: "manual",
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": params.apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+          body: JSON.stringify({
+            model: params.model,
+            max_tokens: 2048,
+            thinking: { type: "disabled" },
+            messages: [{ role: "user", content: sanitizeUtf16(content) }],
+          }),
+          signal: controller.signal,
+        });
 
-      if (res.status >= 300 && res.status < 400) {
-        throw new Error(`HTTP ${res.status} redirect blocked`);
-      }
+        if (res.status >= 300 && res.status < 400) {
+          throw new Error(`HTTP ${res.status} redirect blocked`);
+        }
 
-      if (!res.ok) {
-        lastErr = `HTTP ${res.status}`;
-        if (res.status === 429 || res.status >= 500) {
-          await sleep(1500 * 2 ** attempt + Math.floor(Math.random() * 400));
+        if (!res.ok) {
+          lastErr = `HTTP ${res.status}`;
+          if (res.status === 429 || res.status >= 500) {
+            await sleep(1500 * 2 ** attempt + Math.floor(Math.random() * 400));
+            continue;
+          }
+          throw new Error(`Anthropic-compatible API ${lastErr}: ${(await res.text()).slice(0, 240)}`);
+        }
+
+        const data = (await res.json()) as {
+          stop_reason?: string;
+          content?: { type?: string; text?: string }[];
+        };
+        const textBlock = (data.content ?? []).find((b) => b.type === "text" && typeof b.text === "string");
+        if (!textBlock?.text) {
+          lastErr = `empty_text(stop=${data.stop_reason ?? "unknown"})`;
+          await sleep(800 * (attempt + 1));
           continue;
         }
-        throw new Error(`Anthropic-compatible API ${lastErr}: ${(await res.text()).slice(0, 240)}`);
-      }
 
-      const data = (await res.json()) as {
-        stop_reason?: string;
-        content?: { type?: string; text?: string }[];
-      };
-      const textBlock = (data.content ?? []).find((b) => b.type === "text" && typeof b.text === "string");
-      if (!textBlock?.text) {
-        lastErr = `empty_text(stop=${data.stop_reason ?? "unknown"})`;
-        await sleep(800 * (attempt + 1));
-        continue;
+        const parsed = extractJsonObject(textBlock.text);
+        const checked = validateSkillCardSemantics(parsed);
+        if (checked.ok) {
+          return {
+            ...checked.semantics,
+            model: params.model,
+            extractedAt: new Date().toISOString(),
+          };
+        }
+        lastErr = checked.issues.join(",");
+      } finally {
+        clearTimeout(timer);
       }
-
-      const parsed = extractJsonObject(textBlock.text);
-      const checked = validateSkillCardSemantics(parsed);
-      if (checked.ok) {
-        return {
-          ...checked.semantics,
-          model: params.model,
-          extractedAt: new Date().toISOString(),
-        };
-      }
-      lastErr = checked.issues.join(",");
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
       await sleep(1200 * (attempt + 1));
@@ -196,6 +205,7 @@ export async function runBackfillCards(opts: {
   tier?: BackfillTier;
   concurrency?: number;
   limit?: number;
+  objectIds?: readonly string[];
   reconcileOnly?: boolean;
   force?: boolean;
 } = {}): Promise<{ processed: number; succeeded: number; skipped: number; failed: number }> {
@@ -233,8 +243,8 @@ export async function runBackfillCards(opts: {
   const allRows = db
     .prepare(
       `SELECT o.object_id, o.name, o.summary, o.language, o.access_pricing,
-              o.downloads, o.installs, o.last_updated, o.primary_version_id,
-              v.skill_md, v.entry_path, v.frontmatter_name, v.root_dir, v.file_tree_json, v.zip_key,
+              o.downloads, o.installs, o.first_seen, o.last_updated, o.primary_version_id,
+              v.published_at, v.skill_md, v.entry_path, v.frontmatter_name, v.root_dir, v.file_tree_json, v.zip_key,
               v.package_sha256, v.skill_md_sha256,
               v.access_profile_json, v.static_facts_json, v.llm_semantics_json, v.skill_card_json
        FROM objects o
@@ -243,14 +253,17 @@ export async function runBackfillCards(opts: {
     )
     .all() as unknown as BackfillRow[];
 
-  let filtered = allRows;
+  const idFilter = opts.objectIds !== undefined ? new Set(opts.objectIds) : null;
+  const scopedRows = idFilter ? allRows.filter((r) => idFilter.has(r.object_id)) : allRows;
+
+  let filtered = scopedRows;
   if (tier === "runnable-only") {
-    filtered = allRows.filter((r) => rowHasScripts(r.file_tree_json));
+    filtered = scopedRows.filter((r) => rowHasScripts(r.file_tree_json));
   } else if (tier === "doc-only") {
-    filtered = allRows.filter((r) => !rowHasScripts(r.file_tree_json));
+    filtered = scopedRows.filter((r) => !rowHasScripts(r.file_tree_json));
   } else if (tier === "runnable-first") {
-    const withScripts = allRows.filter((r) => rowHasScripts(r.file_tree_json));
-    const docOnly = allRows.filter((r) => !rowHasScripts(r.file_tree_json));
+    const withScripts = scopedRows.filter((r) => rowHasScripts(r.file_tree_json));
+    const docOnly = scopedRows.filter((r) => !rowHasScripts(r.file_tree_json));
     filtered = [...withScripts, ...docOnly];
   }
 
@@ -278,7 +291,7 @@ export async function runBackfillCards(opts: {
   }
 
   const selSources = db.prepare(
-    "SELECT version_id, platform, url, raw_id FROM object_sources WHERE object_id = ?",
+    "SELECT version_id, platform, url, raw_id, fetched_at FROM object_sources WHERE object_id = ?",
   );
   const selFacets = db.prepare(
     "SELECT facet_type, value FROM object_facets WHERE object_id = ?",
@@ -421,14 +434,19 @@ export async function runBackfillCards(opts: {
       const tags = facets.filter((f) => f.facet_type === "tag").map((f) => f.value);
       const envVars = facets.filter((f) => f.facet_type === "env_var").map((f) => f.value);
 
+      const primaryFetches = sources
+        .filter((s) => s.version_id === row.primary_version_id)
+        .map((s) => s.fetched_at);
+      const allFetches = sources.map((s) => s.fetched_at).filter((v): v is string => Boolean(v)).sort();
+      const latestFetched = allFetches.at(-1);
       const card = compileSkillCardV1(staticFacts, llmSemantics, {
         objectId: row.object_id,
         versionId: row.primary_version_id,
         name: cleanName,
         language: row.language || "en",
         summaryFallback: row.summary,
-        tagsFallback: tags,
-        indexedAt: (row.last_updated || new Date().toISOString()).slice(0, 10),
+        upstreamUpdatedAt: resolveUpstreamUpdatedAt(row.published_at, primaryFetches),
+        indexedAt: (latestFetched || row.first_seen || "unknown").slice(0, 10),
         accessTier: row.access_pricing || "free",
         markets,
         assetClasses,
@@ -494,6 +512,27 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const limitRaw = readArg("--limit");
   const concurrencyRaw = readArg("--concurrency");
+  const hasObjectIdsFlag = process.argv.some(
+    (a) => a === "--object-ids-file" || a.startsWith("--object-ids-file="),
+  );
+  const objectIdsFile = readArg("--object-ids-file");
+  if (hasObjectIdsFlag && !objectIdsFile) {
+    throw new Error("--object-ids-file requires a non-empty file path");
+  }
+  let objectIds: string[] | undefined;
+  if (objectIdsFile !== undefined) {
+    const raw = fs.readFileSync(objectIdsFile, "utf8").trim();
+    if (!raw) {
+      objectIds = [];
+    } else if (raw.startsWith("[")) {
+      objectIds = (JSON.parse(raw) as unknown[]).filter((x): x is string => typeof x === "string" && x.length > 0);
+    } else {
+      objectIds = raw
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+  }
   const result = await runBackfillCards({
     dbPath: readArg("--db"),
     packagesDir: readArg("--packages-dir"),
@@ -502,6 +541,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     tier: tierRaw as BackfillTier,
     concurrency: concurrencyRaw ? Number(concurrencyRaw) : undefined,
     limit: limitRaw ? Number(limitRaw) : undefined,
+    objectIds,
     reconcileOnly: process.argv.includes("--reconcile-only"),
     force: process.argv.includes("--force"),
   });

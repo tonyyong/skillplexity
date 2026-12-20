@@ -36,7 +36,7 @@ npx skills add tonyyong/skillplexity --skill find-investment-skills
 
 ### 2. 直连远端 Remote MCP（`https://skillplexity.com/mcp`）
 
-只读 Streamable HTTP MCP 服务端点，提供 `search_skills` 和 `inspect_skills`（双轨返回 `skill-card@1` JSON 与标准化 Mini Skill Card Markdown）两个工具，开箱即用：
+只读 Streamable HTTP MCP 服务端点，提供 `search_skills`（精简初筛 JSON）与 `inspect_skills`（基于 `skill-card@1` 实时动态投影的单通道四段式 Mini Skill Card Markdown）两个工具，开箱即用：
 
 ```bash
 # Claude Code（一行命令接入）
@@ -53,6 +53,19 @@ codex mcp add skillplexity --url https://skillplexity.com/mcp
   "mcpServers": {
     "skillplexity": {
       "url": "https://skillplexity.com/mcp"
+    }
+  }
+}
+```
+
+**Gemini CLI**（`~/.gemini/settings.json`）使用 `httpUrl` 并建议配置 `"trust": true`（Skillplexity 的两个 MCP 工具均为严格只读；注意不要在 `--approval-mode plan` 下运行，Gemini CLI 的 Plan Mode 目前会隐藏 MCP 工具）：
+
+```json
+{
+  "mcpServers": {
+    "skillplexity": {
+      "httpUrl": "https://skillplexity.com/mcp",
+      "trust": true
     }
   }
 }
@@ -106,7 +119,7 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
   * **语言**：`English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **更新时间**：`24 小时内` · `7 天内` · `30 天内` · `3 个月内`
 * **6 语言高精度混合搜索（中 / 英 / 日 / 韩 / 西 / 法）**：同时理解跨语种金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声；Web 端提供完整中英双语界面并按浏览器语言自动适配。
-* **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
+* **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install` / `npx -y clawhub@latest install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
 * **主文档预览与目录结构检查**：在网页端直接预览每个 Skill 的主入口文档（`SKILL.md` 或自定义主文件）及完整目录结构，并直达上游原作者出处。
 * **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
 * **详情页一键报错与结构化访问日志**：每个 Skill 详情页内置中英双语**「反馈问题」**面板（覆盖失效链接、安装报错、元数据/使用门槛误差与作者下架申请）并自动预填 GitHub Issue；服务端同时提供零数据库、隐私脱敏的 Cloud Logging 结构化访问日志（全覆盖 Web、CLI、REST 与 MCP）。
@@ -141,7 +154,7 @@ npm test
 npm run typecheck
 npm run lint
 npm run audit-db          # 全库 SQLite 数据一致性门禁
-npm run backfill-cards -- --reconcile-only  # 确定性重算 skill-card@1（支持 --provider=gemini|anthropic-compat、--tier、--concurrency 断点回填）
+npm run backfill-cards -- --reconcile-only  # 确定性重算 skill-card@1（支持 --provider=gemini|anthropic-compat、--tier、--concurrency、--object-ids-file 断点或指定集合回填）
 npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
 npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机，中英双语）
 ```
@@ -161,6 +174,8 @@ npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机
 ## 文档导航
 
 * **[系统架构与原理图](./docs/architecture.md)** — 系统全景、混合搜索流程、多维分类与访问门槛矩阵、跨平台版本归并及数据 Schema。
+* **[AI 模型与静态扫描输入输出规范](./docs/ai-pipeline-and-models.md)** — 全量 ZIP 静态扫描器与全部 5 处离线/在线模型调用（Decision API、生成式大模型、Embedding、以及在线 0-LLM 卡片投影）的完整输入输出契约。
+* **[数据 Schema 规范（Clean-Slate v4）](./docs/data-schema.md)** — SQLite 核心表、字段长度上限、下载/安装/Star 口径、MECE 分类体系与 `distillSkillMd` 算法说明。
 * **[每日增量管道](./docs/pipeline.md)** — 增量抓取、临时库到生产库同步、结构化分类与下架工具。
 * **[HTTP API 与 Remote MCP 文档](./docs/api.md)** — 全量 REST 接口、5 大 Agent 安装解析、远端 `/mcp` 工具及下游服务契约。
 * **[Skill Lab API 规范](./docs/skill-lab-api.md)** — 面向 Agent 的发现、来源核验、本地安装与 MCP 接入设计规范。

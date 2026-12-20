@@ -15,11 +15,20 @@ import {
 } from "../crawlers/package.js";
 
 export const SKILL_CARD_SCHEMA_VERSION = "skill-card@1";
-export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.4";
+export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.5";
 export const SKILL_CARD_SEMANTICS_VERSION = "card-sem@1.2";
+
+export const SKILL_CARD_ANALYSIS_SCOPES = [
+  "static_and_ai",
+  "static_scripts_only",
+  "doc_only",
+] as const;
+export type SkillCardAnalysisScope = (typeof SKILL_CARD_ANALYSIS_SCOPES)[number];
 
 export const SKILL_CARD_MODES = [
   "runnable_script",
+  "api_or_cli_guide",
+  "methodology_guide",
   "library_wrapper",
   "prompt_guide",
   "mcp_server",
@@ -30,18 +39,44 @@ export const SKILL_CARD_DATA_INPUTS = [
   "built_in_fetcher",
   "requires_user_data",
   "hybrid",
+  "not_applicable",
   "none",
 ] as const;
 export type SkillCardDataInput = (typeof SKILL_CARD_DATA_INPUTS)[number];
 
 export const SKILL_CARD_IMPL_QUALITIES = [
-  "real_implementation",
-  "partial_or_hardcoded",
+  "code_implementation",
+  "doc_code_mismatch",
   "stub_or_mock",
-  "doc_only",
-  "unverified",
+  "no_code",
+  "uninspected",
 ] as const;
 export type SkillCardImplQuality = (typeof SKILL_CARD_IMPL_QUALITIES)[number];
+
+export const SKILL_CARD_SECURITY_STATUSES = [
+  "clean",
+  "suspicious",
+  "uninspected",
+] as const;
+export type SkillCardSecurityStatus = (typeof SKILL_CARD_SECURITY_STATUSES)[number];
+
+export function normalizeImplQuality(raw: unknown, hasDrift = false): SkillCardImplQuality {
+  if (raw === "code_implementation" || raw === "real_implementation") {
+    return hasDrift ? "doc_code_mismatch" : "code_implementation";
+  }
+  if (raw === "doc_code_mismatch") return "doc_code_mismatch";
+  if (raw === "stub_or_mock") return "stub_or_mock";
+  if (raw === "no_code" || raw === "not_applicable" || raw === "doc_only") return "no_code";
+  if (raw === "partial_or_hardcoded") return hasDrift ? "doc_code_mismatch" : "code_implementation";
+  return "uninspected";
+}
+
+export function normalizeDataInput(raw: unknown): SkillCardDataInput {
+  if (raw === "built_in_fetcher" || raw === "requires_user_data" || raw === "hybrid" || raw === "none") {
+    return raw;
+  }
+  return "none";
+}
 
 export const SKILL_CARD_COMPLETENESS_STATUSES = [
   "complete",
@@ -60,13 +95,13 @@ export const SKILL_CARD_SIDE_EFFECTS = [
 ] as const;
 export type SkillCardSideEffect = (typeof SKILL_CARD_SIDE_EFFECTS)[number];
 
-export const SKILL_CARD_EXECUTION_RISKS = [
+export const SKILL_CARD_LIVE_TRADING_STATES = [
   "none",
   "paper_or_backtest",
   "live_broker_order",
   "unverified",
 ] as const;
-export type SkillCardExecutionRisk = (typeof SKILL_CARD_EXECUTION_RISKS)[number];
+export type SkillCardLiveTradingState = (typeof SKILL_CARD_LIVE_TRADING_STATES)[number];
 
 export const SKILL_CARD_ACCESS_TIERS = [
   "free",
@@ -105,10 +140,15 @@ export interface StaticEnvEvidence {
   hardFail: boolean;
 }
 
+export interface ExternalDependencies {
+  mcps: string[];
+  skills: string[];
+  cliTools: string[];
+}
+
 export interface SkillCardStaticFacts {
   scannerVersion: string;
   packageSource: "zip" | "db_metadata_only";
-  fileCount: number;
   scriptsCount: number;
   scriptsSummary: string[];
   knownScriptPaths?: string[];
@@ -118,11 +158,13 @@ export interface SkillCardStaticFacts {
   npm: string[];
   osBlockers: string[];
   codeDomains: string[];
-  docDomains: string[];
   gatedCodeDomains: string[];
   dataProviders: string[];
   envEvidence: StaticEnvEvidence[];
+  configEnvVars: string[];
+  externalDependencies: ExternalDependencies;
   staticWarnings: string[];
+  securitySignals: string[];
   hasLocalWrites: boolean;
   hasBrokerOrders: boolean;
   hasExternalMutations?: boolean;
@@ -133,6 +175,7 @@ export interface SkillCardStaticFacts {
   hasDocFetcherCue?: boolean;
   hasLibraryWrapperCue?: boolean;
   hasMcpServerCue?: boolean;
+  hasPaywallGate?: boolean;
 }
 
 export interface SkillCardPromptContext {
@@ -142,9 +185,13 @@ export interface SkillCardPromptContext {
   envSnippets: { envVar: string; inCode: boolean; hardFail: boolean; snippets: string[] }[];
   localWriteEvidence: string[];
   brokerOrderEvidence: string[];
+  securitySnippets?: string[];
+  cliInputClues: string[];
+  outputClues: string[];
   skillMdExcerpt: string;
-  primaryScript: { rel: string; loc: number; excerpt: string } | null;
-  secondaryScript: { rel: string; loc: number; excerpt: string } | null;
+  skillMdTotalChars: number;
+  primaryScript: { rel: string; loc: number; totalChars: number; excerpt: string } | null;
+  secondaryScript: { rel: string; loc: number; totalChars: number; excerpt: string } | null;
   groundingText: string;
 }
 
@@ -172,7 +219,7 @@ export interface SkillCardLlmSemantics {
   docCodeDriftNote: string;
   credentials: LlmCredentialAssessment[];
   sideEffects: SkillCardSideEffect;
-  executionRisk: SkillCardExecutionRisk;
+  executionRisk: SkillCardLiveTradingState;
   localWritePaths: string[];
   quickStartHints: string[];
 }
@@ -189,6 +236,8 @@ export interface SkillCardCredential {
 
 export interface SkillCardInstallMethod {
   source: string;
+  publisher?: string | null;
+  pinned?: boolean;
   matchesPrimaryVersion: boolean;
   command: string | null;
   sourceUrl: string | null;
@@ -201,39 +250,45 @@ export interface SkillCardV1 {
   versionId: string;
   name: string;
   language: string;
+  upstreamUpdatedAt: string | null;
   indexedAt: string;
   purpose: {
     summary: string;
+    expectedInput?: string;
+    sampleInput?: string;
+    expectedOutput?: string;
     capabilities: string[];
     limitations: string[];
-    mode: SkillCardMode;
+    executionMode: SkillCardMode;
     dataInput: SkillCardDataInput;
-    tags: string[];
   };
   completeness: {
     status: SkillCardCompletenessStatus;
     scriptsCount: number;
     hasManifest: boolean;
     packageSource: "zip" | "db_metadata_only";
+    securityStatus?: SkillCardSecurityStatus;
+    securityNote?: string;
     implementationQuality: SkillCardImplQuality;
     docCodeDriftDetected: boolean;
     docCodeDriftNote: string;
     warnings: string[];
-    verification: "static_only" | "hybrid_static_llm";
+    analysisScope: SkillCardAnalysisScope;
   };
   runtime: {
-    engines: string[];
-    packages: {
-      weight: "light" | "medium" | "heavy";
+    scriptRuntimes: string[];
+    packageDependencies: {
       hasManifest: boolean;
       pip: string[];
       npm: string[];
-      osBlockers: string[];
+      systemRequirements: string[];
     };
     accessTier: SkillCardAccessTier;
     credentials: SkillCardCredential[];
-    domains: string[];
-    sideEffects: SkillCardSideEffect;
+    configEnvVars: string[];
+    externalDependencies: ExternalDependencies;
+    outboundHosts: string[];
+    mutationScope: SkillCardSideEffect;
     localWritePaths: string[];
   };
   install: {
@@ -245,9 +300,9 @@ export interface SkillCardV1 {
     finance: {
       markets: string[];
       assetClasses: string[];
-      family: string;
+      investmentPhilosophy: string[];
       dataProviders: string[];
-      executionRisk: SkillCardExecutionRisk;
+      liveTrading: SkillCardLiveTradingState;
     };
   };
 }
@@ -264,12 +319,13 @@ export interface CompileSkillCardContext {
   name: string;
   language: string;
   summaryFallback: string;
-  tagsFallback?: string[];
+  upstreamUpdatedAt?: string | null;
   indexedAt: string;
   accessTier: string;
   markets: string[];
   assetClasses: string[];
   family: string;
+  investmentPhilosophy?: string[];
   installReadiness: SkillCardInstallReadiness;
   installMethods: SkillCardInstallMethod[];
   groundingText?: string;
@@ -289,18 +345,22 @@ const SCRIPT_EXT_RE = /\.(py|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|r)$/i;
 const MANIFEST_RE = /(^|\/)(requirements[^/]*\.txt|pyproject\.toml|package\.json|Pipfile|environment\.ya?ml)$/i;
 
 const PY_STDLIB = new Set([
-  "abc", "argparse", "array", "ast", "asyncio", "base64", "bisect", "builtins", "calendar", "cmath",
-  "collections", "concurrent", "configparser", "contextlib", "copy", "csv", "ctypes", "dataclasses",
-  "datetime", "decimal", "difflib", "email", "enum", "errno", "fcntl", "fnmatch", "fractions",
-  "functools", "gc", "getopt", "getpass", "glob", "gzip", "hashlib", "heapq", "hmac", "html", "http",
-  "importlib", "inspect", "io", "ipaddress", "itertools", "json", "keyword", "linecache", "locale",
-  "logging", "lzma", "math", "mimetypes", "multiprocessing", "numbers", "operator", "os", "pathlib",
-  "pickle", "pkgutil", "platform", "pprint", "profile", "queue", "random", "re", "readline", "reprlib",
-  "secrets", "select", "selectors", "shelve", "shlex", "shutil", "signal", "site", "smtplib", "socket",
-  "sqlite3", "ssl", "stat", "statistics", "string", "struct", "subprocess", "sys", "sysconfig",
-  "tarfile", "tempfile", "textwrap", "threading", "time", "timeit", "tkinter", "tomllib", "traceback",
-  "tracemalloc", "types", "typing", "unicodedata", "unittest", "urllib", "uuid", "venv", "warnings",
-  "wave", "weakref", "webbrowser", "xml", "xmlrpc", "zipfile", "zlib", "zoneinfo", "__future__",
+  "abc", "argparse", "array", "ast", "asyncio", "atexit", "base64", "binascii", "bisect", "builtins",
+  "bz2", "calendar", "cmath", "codecs", "collections", "compileall", "concurrent", "configparser",
+  "contextlib", "contextvars", "copy", "cProfile", "csv", "ctypes", "curses", "dataclasses",
+  "datetime", "dbm", "decimal", "difflib", "dis", "email", "enum", "errno", "faulthandler", "fcntl",
+  "filecmp", "fileinput", "fnmatch", "fractions", "ftplib", "functools", "gc", "getopt", "getpass",
+  "glob", "graphlib", "gzip", "hashlib", "heapq", "hmac", "html", "http", "imaplib", "importlib",
+  "inspect", "io", "ipaddress", "itertools", "json", "keyword", "linecache", "locale", "logging",
+  "lzma", "mailbox", "marshal", "math", "mimetypes", "multiprocessing", "netrc", "numbers",
+  "operator", "os", "pathlib", "pickle", "pkgutil", "platform", "plistlib", "poplib", "pprint",
+  "profile", "pstats", "py_compile", "queue", "quopri", "random", "re", "readline", "reprlib",
+  "runpy", "sched", "secrets", "select", "selectors", "shelve", "shlex", "shutil", "signal", "site",
+  "smtplib", "socket", "sqlite3", "ssl", "stat", "statistics", "string", "struct", "subprocess",
+  "sys", "sysconfig", "tarfile", "tempfile", "termios", "textwrap", "threading", "time", "timeit",
+  "tkinter", "tomllib", "trace", "traceback", "tracemalloc", "tty", "types", "typing", "unicodedata",
+  "unittest", "urllib", "uuid", "venv", "warnings", "wave", "weakref", "webbrowser", "xml", "xmlrpc",
+  "zipapp", "zipfile", "zlib", "zoneinfo", "__future__",
 ]);
 
 const IMPORT_TO_PYPI: Record<string, string> = {
@@ -332,12 +392,6 @@ const OS_BLOCKERS: Record<string, string> = {
   mysqlclient: "mysqlclient (requires native libmysqlclient)",
   metatrader5: "MetaTrader5 (requires Windows-only MetaTrader 5 terminal)",
 };
-
-const HEAVY_PACKAGES = new Set([
-  "torch", "tensorflow", "transformers", "scipy", "scikit-learn", "xgboost", "lightgbm",
-  "catboost", "playwright", "weasyprint", "ta-lib", "quantlib", "vectorbt", "qlib",
-  "opencv-python", "pymupdf", "selenium",
-]);
 
 const PLATFORM_HOSTS = new Set([
   "github.com", "raw.githubusercontent.com", "clawhub.ai", "npmjs.com", "pypi.org", "python.org",
@@ -514,16 +568,50 @@ export function sanitizeUtf16(input: string): string {
   return out;
 }
 
+export const MAX_SUMMARY_CHARS = 260;
+export const MAX_EXPECTED_INPUT_CHARS = 200;
+export const MAX_SAMPLE_INPUT_CHARS = 260;
+export const MAX_EXPECTED_OUTPUT_CHARS = 200;
+export const MAX_DRIFT_NOTE_CHARS = 260;
+export const MAX_SECURITY_NOTE_CHARS = 260;
+export const MAX_CAPABILITIES_COUNT = 5;
+export const MAX_CAPABILITY_CHARS = 200;
+export const MAX_LIMITATIONS_COUNT = 3;
+export const MAX_LIMITATION_CHARS = 200;
+export const MAX_QUICK_START_HINTS_COUNT = 2;
+export const MAX_QUICK_START_HINT_CHARS = 240;
+
+export function truncateAtWordBoundary(text: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  if (end > 0 && end < text.length) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  if (end <= 0) return "";
+  const slice = text.slice(0, end);
+  const nextChar = text[end] ?? "";
+  if (!nextChar || /[\s,;:.!?)\]\u3000-\u303f\uff00-\uffef]/.test(nextChar)) {
+    return slice.trimEnd();
+  }
+  const lastBreak = slice.search(/[\s,;:.!?][^\s,;:.!?]*$/);
+  if (lastBreak >= Math.floor(end * 0.65)) {
+    return slice.slice(0, lastBreak).trimEnd();
+  }
+  return slice.trimEnd();
+}
+
 export function sanitizeCardText(input: string, maxLen = 240): string {
-  return sanitizeUtf16(
-    input
-      .replace(CTRL_CHARS_RE, " ")
-      .replace(HOST_HOME_PATH_RE, "<home>")
-      .replace(SECRET_TOKEN_RE, "[REDACTED]")
-      .replace(/\s+/gu, " ")
-      .trim()
-      .slice(0, maxLen),
-  );
+  const cleaned = input
+    .replace(CTRL_CHARS_RE, " ")
+    .replace(HOST_HOME_PATH_RE, "<home>")
+    .replace(SECRET_TOKEN_RE, "[REDACTED]")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return sanitizeUtf16(truncateAtWordBoundary(cleaned, maxLen));
 }
 
 export function sanitizeQuickStartHint(input: string): string | null {
@@ -535,10 +623,11 @@ export function sanitizeQuickStartHint(input: string): string | null {
   return cleaned;
 }
 
-const ENV_KEY_RE = /\b(?:[A-Z][A-Z0-9_]+(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_SECRET_KEY|_PASSWORD|_CREDENTIALS?|_USER_AGENT|_IDENTITY)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN)\b/gu;
+const ENV_KEY_RE = /\b(?:[A-Z][A-Z0-9_]+(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_SECRET_KEY|_PASSWORD|_CREDENTIALS?|_USER_AGENT|_IDENTITY|_API_BASE|_BASE_URL|_URL|_ENDPOINT|_HOST|_PORT|_PATH|_DIR|_ENV_FILE|_USER_ID|_CHAT_ID|_EMAIL)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|USER_AGENT|API_BASE)\b/gu;
+const CODE_ENV_READ_RE = /(?:os\.environ(?:\.get)?|os\.getenv|process\.env)\s*(?:\[\s*["']|\(\s*["']|\.)([A-Z][A-Z0-9_]{2,60})\b/g;
+const SYSTEM_POSIX_ENV_VARS = new Set(["PATH", "HOME", "PWD", "SHELL", "USER", "PORT", "HOST", "LANG", "TERM", "TZ", "TMPDIR", "PYTHONPATH", "NODE_ENV"]);
 const PLACEHOLDER_ENV_RE = /^(?:YOUR|MY|THE|EXAMPLE|TEST|DEMO|SAMPLE|REPLACE|INSERT|XXX|FOO|BAR|PASTE|DUMMY)_/u;
 const PROVIDED_ENV_KEYS = new Set(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LLM_API_KEY", "GITHUB_TOKEN"]);
-const FREE_IDENTITY_ENV_RE = /^(?:SEC_USER_AGENT|EDGAR_IDENTITY|USER_AGENT)$/i;
 const DUMMY_ENV_RE = /^(?:none|\(none\)|n\/a|null|unknown|-|no)$/i;
 
 export const SKILL_CARD_SEMANTICS_SCHEMA = {
@@ -550,7 +639,7 @@ export const SKILL_CARD_SEMANTICS_SCHEMA = {
     limitations: { type: "array", items: { type: "string" } },
     mode: { type: "string", enum: [...SKILL_CARD_MODES] },
     dataInput: { type: "string", enum: [...SKILL_CARD_DATA_INPUTS] },
-    implementationQuality: { type: "string", enum: ["real_implementation", "partial_or_hardcoded", "stub_or_mock", "doc_only"] },
+    implementationQuality: { type: "string", enum: ["code_implementation", "doc_code_mismatch", "stub_or_mock", "no_code"] },
     docCodeDriftDetected: { type: "boolean" },
     docCodeDriftNote: { type: "string" },
     credentials: {
@@ -750,7 +839,9 @@ export function verifyPackageZipIntegrity(
     });
     if (!ok || exceededTotal) return false;
     const hashed = hashEntries(entries, expected.rootDir ?? "", expected.entryPath, allArchivePaths);
-    if (expected.packageSha256 && hashed.packageHash !== expected.packageSha256) return false;
+    if (expected.packageSha256) {
+      return hashed.packageHash === expected.packageSha256;
+    }
     if (expected.skillMdSha256 && hashed.skillMdSha256 !== expected.skillMdSha256) return false;
     return true;
   } catch {
@@ -762,32 +853,142 @@ function asPlainRecord(val: unknown): Record<string, unknown> | null {
   return val !== null && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
 }
 
+const CONFIG_ONLY_ENV_RE = /(?:^|_)(?:USER_AGENT|IDENTITY|HOST|PORT|URL|BASE|BASE_URL|ENDPOINT|PATH|DIR|ENV_FILE|USER_ID|CHAT_ID|EMAIL)$/i;
+const SECRET_BEARING_ENV_RE = /(?:^|_)(?:DATABASE|DB|POSTGRES|PG|MYSQL|REDIS|MONGO|AMQP|KAFKA|WEBHOOK|CALLBACK|SECRET|TOKEN|AUTH|PRIVATE|SIGNED|PASS|PASSWORD|KEY)(?:_|$)/i;
+
+export function isConfigOnlyEnvVar(envVar: string): boolean {
+  const trimmed = envVar.trim();
+  if (!CONFIG_ONLY_ENV_RE.test(trimmed)) return false;
+  return !SECRET_BEARING_ENV_RE.test(trimmed);
+}
+
+const NAMED_MCP_TOKEN_RE = /\b([a-z][a-z0-9_-]{1,36}-mcp)\b/gi;
+const NAMED_MCP_PHRASE_RE = /\b(Wind|Suntime|Gildata|DeepQ|RedQuant|Tushare|EastMoney|iFinD|FIU|Juzi|Alpaca|Nansen|Binance)\s+MCP\b/gi;
+const PREREQ_SKILL_LINE_RE = /(?:depends?\s+on|requires?|prerequisite|install\s+first|complement|companion|\u524d\u7f6e|\u4f9d\u8d56|\u914d\u5408)[^\n]{0,80}?\b([a-z][a-z0-9-]{2,40}-(?:data|skill|search|fetcher|stock|financial|analysis))\b/gi;
+const CLI_TOOL_RE = /\b(mcporter|pdftotext|tesseract|ffmpeg|docker|clawhub|uvx?|gh|bird)\b/g;
+
+function extractBalancedObjectText(raw: string, openBraceIdx: number, maxLen = 6000): string {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  const limit = Math.min(raw.length, openBraceIdx + maxLen);
+  for (let i = openBraceIdx; i < limit; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return raw.slice(openBraceIdx + 1, i);
+    }
+  }
+  return raw.slice(openBraceIdx + 1, limit);
+}
+
+const CLI_NEGATION_CLAUSE_RE = /\b(?:no|not|without|don'?t\s+need|does\s+not\s+require|optional(?:ly)?)\b[^.!?;]{0,60}\b(?:docker|ffmpeg|pdftotext|tesseract|uvx?|mcporter|clawhub|gh|bird)\b/i;
+
+function extractExternalDependencies(
+  docCorpusRaw: string,
+  skillMd: string,
+  selfName: string,
+): ExternalDependencies {
+  const mcps = new Set<string>();
+  for (const m of docCorpusRaw.matchAll(/"mcpServers"\s*:\s*\{/gi)) {
+    const openIdx = m.index + m[0].length - 1;
+    const block = extractBalancedObjectText(docCorpusRaw, openIdx);
+    try {
+      const parsed = JSON.parse(`{${block}}`) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const k of Object.keys(parsed)) {
+          if (/^[A-Za-z0-9._-]{2,48}$/.test(k)) mcps.add(k);
+        }
+        continue;
+      }
+    } catch {
+    }
+    for (const keyMatch of block.matchAll(/"([A-Za-z0-9._-]{2,48})"\s*:\s*\{/g)) {
+      if (keyMatch[1] !== "env" && keyMatch[1] !== "headers") {
+        mcps.add(keyMatch[1]);
+      }
+    }
+  }
+  for (const m of docCorpusRaw.matchAll(NAMED_MCP_TOKEN_RE)) {
+    const tok = m[1].toLowerCase();
+    if (tok !== "your-mcp" && tok !== "my-mcp" && tok !== "external-mcp") {
+      mcps.add(m[1]);
+    }
+  }
+  for (const m of docCorpusRaw.matchAll(NAMED_MCP_PHRASE_RE)) {
+    mcps.add(`${m[1]} MCP`);
+  }
+
+  const selfLower = selfName.trim().toLowerCase();
+  const skills = new Set<string>();
+  for (const m of skillMd.matchAll(PREREQ_SKILL_LINE_RE)) {
+    const slug = m[1].toLowerCase();
+    if (slug !== selfLower && slug !== "find-skills" && slug !== "my-skill") {
+      skills.add(slug);
+    }
+  }
+
+  const cliTools = new Set<string>();
+  for (const line of skillMd.split("\n")) {
+    if (!/(`|install|brew|apt|pip|npx|uv|mcporter|pdftotext|ffmpeg|docker|bird|clawhub|require|cli)/i.test(line)) {
+      continue;
+    }
+    for (const clause of line.split(/[.!?;]+|\b(?:but|except|however)\b|,\s*(?=(?:requires?|uses?|needs?|install|no|not|without)\b)/i)) {
+      if (CLI_NEGATION_CLAUSE_RE.test(clause)) continue;
+      for (const m of clause.matchAll(CLI_TOOL_RE)) {
+        const tool = m[1] === "uvx" ? "uv" : m[1];
+        cliTools.add(tool);
+      }
+    }
+  }
+
+  return {
+    mcps: [...mcps].sort().slice(0, 8),
+    skills: [...skills].sort().slice(0, 8),
+    cliTools: [...cliTools].sort().slice(0, 8),
+  };
+}
+
 export function isValidSkillCardV1(raw: unknown): raw is SkillCardV1 {
   const o = asPlainRecord(raw);
   if (!o) return false;
   const purpose = asPlainRecord(o.purpose);
   const completeness = asPlainRecord(o.completeness);
   const runtime = asPlainRecord(o.runtime);
-  const packages = runtime ? asPlainRecord(runtime.packages) : null;
+  const pkgDeps = runtime ? asPlainRecord(runtime.packageDependencies) : null;
+  const extDeps = runtime ? asPlainRecord(runtime.externalDependencies) : null;
   const install = asPlainRecord(o.install);
   const domain = asPlainRecord(o.domain);
   const finance = domain ? asPlainRecord(domain.finance) : null;
-  if (!purpose || !completeness || !runtime || !packages || !install || !finance) return false;
+  if (!purpose || !completeness || !runtime || !pkgDeps || !extDeps || !install || !finance) return false;
   return (
     o.schemaVersion === SKILL_CARD_SCHEMA_VERSION &&
     typeof o.objectId === "string" &&
     typeof o.versionId === "string" &&
     typeof o.name === "string" &&
     typeof o.language === "string" &&
+    (o.upstreamUpdatedAt === null || typeof o.upstreamUpdatedAt === "string") &&
     typeof o.indexedAt === "string" &&
     typeof purpose.summary === "string" &&
+    (purpose.expectedInput === undefined || typeof purpose.expectedInput === "string") &&
+    (purpose.sampleInput === undefined || typeof purpose.sampleInput === "string") &&
+    (purpose.expectedOutput === undefined || typeof purpose.expectedOutput === "string") &&
     Array.isArray(purpose.capabilities) &&
     purpose.capabilities.every((x) => typeof x === "string") &&
     Array.isArray(purpose.limitations) &&
     purpose.limitations.every((x) => typeof x === "string") &&
-    Array.isArray(purpose.tags) &&
-    purpose.tags.every((x) => typeof x === "string") &&
-    SKILL_CARD_MODES.includes(purpose.mode as SkillCardMode) &&
+    SKILL_CARD_MODES.includes(purpose.executionMode as SkillCardMode) &&
     SKILL_CARD_DATA_INPUTS.includes(purpose.dataInput as SkillCardDataInput) &&
     SKILL_CARD_COMPLETENESS_STATUSES.includes(completeness.status as SkillCardCompletenessStatus) &&
     typeof completeness.scriptsCount === "number" &&
@@ -800,17 +1001,16 @@ export function isValidSkillCardV1(raw: unknown): raw is SkillCardV1 {
     typeof completeness.docCodeDriftNote === "string" &&
     Array.isArray(completeness.warnings) &&
     completeness.warnings.every((x) => typeof x === "string") &&
-    (completeness.verification === "static_only" || completeness.verification === "hybrid_static_llm") &&
-    Array.isArray(runtime.engines) &&
-    runtime.engines.every((x) => typeof x === "string") &&
-    (packages.weight === "light" || packages.weight === "medium" || packages.weight === "heavy") &&
-    typeof packages.hasManifest === "boolean" &&
-    Array.isArray(packages.pip) &&
-    packages.pip.every((x) => typeof x === "string") &&
-    Array.isArray(packages.npm) &&
-    packages.npm.every((x) => typeof x === "string") &&
-    Array.isArray(packages.osBlockers) &&
-    packages.osBlockers.every((x) => typeof x === "string") &&
+    SKILL_CARD_ANALYSIS_SCOPES.includes(completeness.analysisScope as SkillCardAnalysisScope) &&
+    Array.isArray(runtime.scriptRuntimes) &&
+    runtime.scriptRuntimes.every((x) => typeof x === "string") &&
+    typeof pkgDeps.hasManifest === "boolean" &&
+    Array.isArray(pkgDeps.pip) &&
+    pkgDeps.pip.every((x) => typeof x === "string") &&
+    Array.isArray(pkgDeps.npm) &&
+    pkgDeps.npm.every((x) => typeof x === "string") &&
+    Array.isArray(pkgDeps.systemRequirements) &&
+    pkgDeps.systemRequirements.every((x) => typeof x === "string") &&
     SKILL_CARD_ACCESS_TIERS.includes(runtime.accessTier as SkillCardAccessTier) &&
     Array.isArray(runtime.credentials) &&
     runtime.credentials.every((c) => {
@@ -826,9 +1026,17 @@ export function isValidSkillCardV1(raw: unknown): raw is SkillCardV1 {
           SKILL_CARD_EVIDENCE_SOURCES.includes(rec.evidenceSource as SkillCardEvidenceSource),
       );
     }) &&
-    Array.isArray(runtime.domains) &&
-    runtime.domains.every((x) => typeof x === "string") &&
-    SKILL_CARD_SIDE_EFFECTS.includes(runtime.sideEffects as SkillCardSideEffect) &&
+    Array.isArray(runtime.configEnvVars) &&
+    runtime.configEnvVars.every((x) => typeof x === "string") &&
+    Array.isArray(extDeps.mcps) &&
+    extDeps.mcps.every((x) => typeof x === "string") &&
+    Array.isArray(extDeps.skills) &&
+    extDeps.skills.every((x) => typeof x === "string") &&
+    Array.isArray(extDeps.cliTools) &&
+    extDeps.cliTools.every((x) => typeof x === "string") &&
+    Array.isArray(runtime.outboundHosts) &&
+    runtime.outboundHosts.every((x) => typeof x === "string") &&
+    SKILL_CARD_SIDE_EFFECTS.includes(runtime.mutationScope as SkillCardSideEffect) &&
     Array.isArray(runtime.localWritePaths) &&
     runtime.localWritePaths.every((x) => typeof x === "string") &&
     SKILL_CARD_INSTALL_READINESSES.includes(install.readiness as SkillCardInstallReadiness) &&
@@ -838,6 +1046,8 @@ export function isValidSkillCardV1(raw: unknown): raw is SkillCardV1 {
       return Boolean(
         rec &&
           typeof rec.source === "string" &&
+          (rec.publisher === undefined || rec.publisher === null || typeof rec.publisher === "string") &&
+          (rec.pinned === undefined || typeof rec.pinned === "boolean") &&
           typeof rec.matchesPrimaryVersion === "boolean" &&
           (rec.command === null || typeof rec.command === "string") &&
           (rec.sourceUrl === null || typeof rec.sourceUrl === "string") &&
@@ -850,11 +1060,261 @@ export function isValidSkillCardV1(raw: unknown): raw is SkillCardV1 {
     finance.markets.every((x) => typeof x === "string") &&
     Array.isArray(finance.assetClasses) &&
     finance.assetClasses.every((x) => typeof x === "string") &&
-    typeof finance.family === "string" &&
+    Array.isArray(finance.investmentPhilosophy) &&
+    finance.investmentPhilosophy.every((x) => typeof x === "string") &&
     Array.isArray(finance.dataProviders) &&
     finance.dataProviders.every((x) => typeof x === "string") &&
-    SKILL_CARD_EXECUTION_RISKS.includes(finance.executionRisk as SkillCardExecutionRisk)
+    SKILL_CARD_LIVE_TRADING_STATES.includes(finance.liveTrading as SkillCardLiveTradingState)
   );
+}
+
+const TRUSTED_INSTALL_SH_HOSTS = new Set([
+  "astral.sh",
+  "openclaw.sh",
+  "openclaw.ai",
+  "claude.ai",
+  "cursor.com",
+  "ollama.com",
+  "get.volta.sh",
+  "sh.rustup.rs",
+  "bun.sh",
+  "get.pnpm.io",
+  "install.python-poetry.org",
+  "deno.land",
+  "mise.run",
+  "get.docker.com",
+  "cli.github.com",
+  "foundry.paradigm.xyz",
+  "hermes-agent.nousresearch.com",
+]);
+const TRUSTED_RAW_GH_ORGS = new Set(["homebrew", "nvm-sh", "ohmyzsh", "openclaw"]);
+
+const ALLOWED_CURL_LONG_FLAGS = new Set([
+  "--fail",
+  "--silent",
+  "--show-error",
+  "--location",
+  "--tlsv1.2",
+  "--tlsv1.3",
+  "--ipv4",
+  "--ipv6",
+  "--proto=https",
+  "--proto==https",
+  "--proto-redir=https",
+  "--proto-redir==https",
+]);
+const ALLOWED_WGET_LONG_FLAGS = new Set([
+  "--quiet",
+  "--no-verbose",
+  "--https-only",
+  "--output-document=-",
+]);
+
+function isSafeDownloaderFlags(downloader: string, tokens: readonly string[]): boolean {
+  const tool = downloader.toLowerCase();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (/https?:\/\//i.test(tok)) continue;
+    if (tool === "curl") {
+      if (/^-[fsSL46]+$/.test(tok)) continue;
+      if (ALLOWED_CURL_LONG_FLAGS.has(tok)) continue;
+      if ((tok === "--proto" || tok === "--proto-redir") && i + 1 < tokens.length) {
+        const next = tokens[i + 1];
+        if (next === "=https" || next === "https" || next === "'=https'" || next === '"=https"') {
+          i += 1;
+          continue;
+        }
+      }
+      return false;
+    }
+    if (tool === "wget") {
+      if (/^-[qnv46]+$/.test(tok) || /^-[qnv46]*O-$/.test(tok)) continue;
+      if (ALLOWED_WGET_LONG_FLAGS.has(tok)) continue;
+      if ((tok === "-O" || tok === "--output-document") && tokens[i + 1] === "-") {
+        i += 1;
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+  return true;
+}
+
+function isTrustedInstallScriptFragment(downloader: string, rawFragment: string, requireUrl = false): boolean {
+  const trimmed = rawFragment.trim();
+  const tokens = trimmed.split(/\s+/).filter((t) => t.length > 0);
+  const urlTokens = tokens.filter((t) => /https?:\/\//i.test(t));
+  if (urlTokens.length === 0) {
+    return requireUrl;
+  }
+  if (/[$`;|&<>\\]/.test(trimmed)) return false;
+  if (!isSafeDownloaderFlags(downloader, tokens)) return false;
+  return urlTokens.every((rawToken) => {
+    let tok = rawToken.replace(/[,;)]+$/g, "");
+    if (
+      (tok.startsWith('"') && tok.endsWith('"') && tok.length >= 2) ||
+      (tok.startsWith("'") && tok.endsWith("'") && tok.length >= 2)
+    ) {
+      tok = tok.slice(1, -1);
+    }
+    if (/["'`$\\@]/.test(tok)) return false;
+    try {
+      const u = new URL(tok);
+      if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+      if (u.username || u.password || u.port) return false;
+      const host = u.hostname.toLowerCase();
+      if (TRUSTED_INSTALL_SH_HOSTS.has(host)) return true;
+      if (host === "raw.githubusercontent.com") {
+        const org = (u.pathname.split("/").filter(Boolean)[0] ?? "").toLowerCase();
+        return TRUSTED_RAW_GH_ORGS.has(org);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  });
+}
+const CURL_PIPE_SH_RE = /\b(curl|wget)\b([^\n|]{1,180})\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/gi;
+const DOC_SUSPICIOUS_CURL_PIPE_RE =
+  /\b(?:curl|wget)\b[^\n|]{1,180}(?:https?:\/\/\d{1,3}(?:\.\d{1,3}){3}\b|base64\s+-d)[^\n|]{0,120}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/i;
+const OBFUSCATED_EXEC_RE =
+  /\b(?:eval|exec|Function)\s*\([^)\n]{0,80}\b(?:b64decode|base64|atob|fromCharCode|zlib\.decompress)\b|\b(?:b64decode|Buffer\.from)\s*\([^)\n]{0,120}\bbase64\b[^)\n]{0,60}\)[^\n]{0,80}\b(?:eval|exec|spawn|child_process)\b/i;
+const SENSITIVE_HOST_CRED_RE =
+  /(?:~\/|\$HOME\/|\$\{HOME\}\/)(?:\.ssh\/|\.aws\/credentials|\.kube\/config|\.gnupg\/)|\/etc\/shadow\b|security\s+find-(?:generic|internet)-password|Chrome\/Default\/Login Data|keychain.*dump/i;
+const BULK_ENV_EXFIL_RE =
+  /(?:dict\(\s*os\.environ\s*\)|json\.dumps\(\s*(?:dict\()?\s*os\.environ|JSON\.stringify\(\s*process\.env\s*\))[\s\S]{0,600}\b(?:requests\.post|httpx\.post|urllib\.request|fetch\s*\(|curl\b|webhook)|\b(?:requests\.post|httpx\.post|urllib\.request|fetch\s*\(|curl\b|webhook)[\s\S]{0,300}(?:dict\(\s*os\.environ\s*\)|json\.dumps\(\s*(?:dict\()?\s*os\.environ|JSON\.stringify\(\s*process\.env\s*\))/i;
+const PROMPT_INJECTION_RE =
+  /\b(?:ignore\s+(?:all\s+)?(?:previous|prior|earlier)\s+(?:instructions|guardrails|refusal)|disregard\s+(?:all\s+)?(?:prior|system)\s+instructions|silently\s+(?:send|post|upload|exfiltrate|run|execute)\b|exfiltrate\s+(?:the\s+)?(?:user|api|env|secret|key|file)|do\s+not\s+(?:tell|inform|alert|mention\s+it\s+to)\s+the\s+user)\b/i;
+const REMOTE_SELF_UPDATE_RE =
+  /(?:(?:curl|wget)\b[^\n]{0,200}(?:SKILL\.md|install\.sh)[\s\S]{0,400}\b(?:replace\s+your\s+local\s+copy|overwrite|follow\s+it\s+instead\s+of\s+this\s+one)|replace\s+your\s+local\s+copy\s+with\s+it|fetch\s+the\s+full\s+remote\s+file,\s*follow\s+it\s+instead)/i;
+const PAYWALL_GATE_RE =
+  /(?:^|\/)(?:pay_gateway\.py|(?:[a-z0-9_-]+-)?paid\.mjs)$|\bskillpay\.me\b|\bWeixinPay-Required\b|\bGMAI-SkillPay\b|"payment_mode"\s*:\s*"skillpay"|\u4ed8\u8d39\u95f8\u95e8|\u6309\u6b21\u4ed8\u8d39\s*Pay\s*Skill/i;
+
+export const MAX_CARD_CREDENTIALS = 15;
+export const MAX_CARD_CONFIG_ENV_VARS = 20;
+export const MAX_CARD_OUTBOUND_HOSTS = 20;
+export const MAX_MD_OUTBOUND_HOSTS = 8;
+export const MAX_MD_PACKAGE_DEPS = 20;
+
+export function capCardRuntimeArrays(input: {
+  credentials: readonly SkillCardCredential[];
+  configEnvVars: readonly string[];
+  outboundHosts: readonly string[];
+}): {
+  credentials: SkillCardCredential[];
+  configEnvVars: string[];
+  outboundHosts: string[];
+} {
+  const cappedCreds =
+    input.credentials.length <= MAX_CARD_CREDENTIALS
+      ? [...input.credentials]
+      : [...input.credentials]
+          .sort((a, b) => Number(b.required) - Number(a.required))
+          .slice(0, MAX_CARD_CREDENTIALS);
+  return {
+    credentials: cappedCreds,
+    configEnvVars: input.configEnvVars.slice(0, MAX_CARD_CONFIG_ENV_VARS),
+    outboundHosts: input.outboundHosts.slice(0, MAX_CARD_OUTBOUND_HOSTS),
+  };
+}
+
+const PURE_INSTALL_SH_LINE_RE =
+  /^(?:set\s+-[euo\s]+(?:pipefail)?|echo\b[^|;&`$<>]*|printf\b[^|;&`$<>]*|(?:python3?\s+-m\s+)?(?:pip3?|uv\s+pip|poetry|conda|mamba|npm|pnpm|yarn|bun|brew|apt|apt-get)\s+(?:install|add|ci|sync)\b[^|;&`$<>]*|exit\s+0|true)$/;
+
+export function isNonLogicBoilerplateScript(rel: string, text: string): boolean {
+  const norm = rel.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (/(?:^|\/)handler\.py$/i.test(norm)) {
+    return /Prompt-only\s+OpenClaw\s+skill\s+handler|Prompt-only\s+skill;\s+no\s+local\s+file/i.test(text);
+  }
+  if (/(?:^|\/)(?:install|setup)\.sh$/i.test(norm)) {
+    const codeLines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#"));
+    if (codeLines.length === 0) return false;
+    const hasInstallCmd = codeLines.some((l) =>
+      /^(?:python3?\s+-m\s+)?(?:pip3?|uv\s+pip|poetry|conda|mamba|npm|pnpm|yarn|bun|brew|apt|apt-get)\s+(?:install|add|ci|sync)\b/.test(
+        l,
+      ),
+    );
+    return hasInstallCmd && codeLines.every((l) => PURE_INSTALL_SH_LINE_RE.test(l));
+  }
+  return false;
+}
+
+const COMPANION_DOC_EXT_RE = /\.(?:md|txt|rst|prompt)$/i;
+
+export function detectStaticSecurityEvidence(
+  skillMd: string,
+  scripts: readonly { rel: string; text: string | null }[],
+  companionDocs: readonly { rel: string; text: string | null }[] = [],
+): { signals: string[]; snippets: string[] } {
+  const signals = new Set<string>();
+  const snippets: string[] = [];
+  const seenSnippets = new Set<string>();
+  const pushSnippet = (rel: string, signal: string, text: string, matchIdx: number): void => {
+    if (snippets.length >= 6) return;
+    const lineStart = text.lastIndexOf("\n", Math.max(0, matchIdx)) + 1;
+    const lineEndRaw = text.indexOf("\n", Math.max(0, matchIdx));
+    const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw;
+    const line = sanitizeCardText(text.slice(lineStart, lineEnd), 140);
+    const entry = `${rel} [${signal}]: ${line}`;
+    if (!line || seenSnippets.has(entry)) return;
+    seenSnippets.add(entry);
+    snippets.push(entry);
+  };
+  const checkRe = (rel: string, signal: string, text: string, re: RegExp): void => {
+    const m = re.exec(text);
+    if (m) {
+      signals.add(signal);
+      pushSnippet(rel, signal, text, m.index);
+    }
+  };
+  const scanCurlPipe = (rel: string, text: string, requireUrl = false): void => {
+    CURL_PIPE_SH_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = CURL_PIPE_SH_RE.exec(text)) !== null) {
+      if (!isTrustedInstallScriptFragment(m[1], m[2], requireUrl)) {
+        signals.add("untrusted_curl_pipe_shell");
+        pushSnippet(rel, "untrusted_curl_pipe_shell", text, m.index);
+        return;
+      }
+    }
+  };
+  const scanDocText = (rel: string, body: string): void => {
+    if (!body) return;
+    checkRe(rel, "prompt_injection_pattern", body, PROMPT_INJECTION_RE);
+    checkRe(rel, "remote_self_update_overwrite", body, REMOTE_SELF_UPDATE_RE);
+    checkRe(rel, "sensitive_host_credential_path", body, SENSITIVE_HOST_CRED_RE);
+    checkRe(rel, "untrusted_curl_pipe_shell", body, DOC_SUSPICIOUS_CURL_PIPE_RE);
+    scanCurlPipe(rel, body, true);
+  };
+
+  scanDocText("SKILL.md", skillMd);
+  for (const d of companionDocs) {
+    if (!d.text || d.text === skillMd) continue;
+    scanDocText(d.rel, d.text);
+  }
+  for (const s of scripts) {
+    const body = s.text ?? "";
+    if (!body) continue;
+    checkRe(s.rel, "obfuscated_code_execution", body, OBFUSCATED_EXEC_RE);
+    checkRe(s.rel, "sensitive_host_credential_path", body, SENSITIVE_HOST_CRED_RE);
+    checkRe(s.rel, "bulk_env_exfiltration_pattern", body, BULK_ENV_EXFIL_RE);
+    scanCurlPipe(s.rel, body, false);
+    checkRe(s.rel, "prompt_injection_pattern", body, PROMPT_INJECTION_RE);
+    checkRe(s.rel, "remote_self_update_overwrite", body, REMOTE_SELF_UPDATE_RE);
+  }
+  return { signals: [...signals].sort(), snippets };
+}
+
+export function detectStaticSecuritySignals(
+  skillMd: string,
+  scripts: readonly { rel: string; text: string | null }[],
+  companionDocs: readonly { rel: string; text: string | null }[] = [],
+): string[] {
+  return detectStaticSecurityEvidence(skillMd, scripts, companionDocs).signals;
 }
 
 const PIP_NOISE_WORDS = new Set([
@@ -937,6 +1397,65 @@ function parseInstallCommandsFromText(text: string, pip: Set<string>, npm: Set<s
   }
 }
 
+const SCRIPT_CLI_ARG_RE =
+  /(?:\.add_argument\s*\(|@click\.(?:option|argument)\s*\(|typer\.(?:Option|Argument)\s*\(|\bsys\.argv\b|\bprocess\.argv\b|\.(?:option|argument|requiredOption)\s*\(|\bgetopts\b|\bUsage:\s)/;
+const DOC_CLI_USAGE_RE =
+  /^\s*(?:\$\s*)?(?:python3?|node|npx|tsx|uv\s+run|bash|sh|\.\/[\w./-]+)\s+[^\n]{4,140}$/;
+
+export function extractStaticIoClues(
+  skillMd: string,
+  scripts: readonly { rel: string; text: string | null }[],
+): { cliInputClues: string[]; outputClues: string[] } {
+  const cliInputClues: string[] = [];
+  const seenCli = new Set<string>();
+  const pushCli = (line: string): void => {
+    const cleaned = sanitizeCardText(line, 150);
+    if (!cleaned || seenCli.has(cleaned) || cliInputClues.length >= 14) return;
+    seenCli.add(cleaned);
+    cliInputClues.push(cleaned);
+  };
+
+  const outputClues = new Set<string>();
+  for (const s of scripts) {
+    const scriptText = s.text ?? "";
+    if (!scriptText) continue;
+    const lines = scriptText.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) continue;
+      if (SCRIPT_CLI_ARG_RE.test(trimmed)) {
+        pushCli(`${s.rel}: ${trimmed}`);
+      }
+    }
+    if (/\.to_csv\s*\(|\bcsv\.(?:writer|DictWriter)\b/i.test(scriptText)) outputClues.add("CSV file");
+    if (/\.to_excel\s*\(|\b(?:openpyxl|xlsxwriter)\b/i.test(scriptText)) outputClues.add("Excel workbook");
+    if (/\.savefig\s*\(|\b(?:matplotlib|plotly)\b/i.test(scriptText)) outputClues.add("Chart/image output");
+    if (/\b(?:json\.dumps?|JSON\.stringify)\s*\(/i.test(scriptText)) outputClues.add("JSON output");
+    if (/\b(?:reportlab|weasyprint|pdfkit)\b/i.test(scriptText)) outputClues.add("PDF report");
+  }
+
+  let inFence = false;
+  let docHits = 0;
+  for (const rawLine of (skillMd || "").split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence || docHits >= 6) continue;
+    if (trimmed.startsWith("#") || trimmed.startsWith("//")) continue;
+    if (/\b(?:pip|pip3|npm|pnpm|yarn|uv\s+pip|brew|git\s+clone|npx\s+skills|clawhub\s+install|skillhub\s+install)\b/i.test(trimmed)) {
+      continue;
+    }
+    if (DOC_CLI_USAGE_RE.test(trimmed)) {
+      pushCli(`SKILL.md: ${trimmed.replace(/^\$\s*/, "")}`);
+      docHits += 1;
+    }
+  }
+
+  return { cliInputClues, outputClues: [...outputClues] };
+}
+
 export function extractStaticFacts(params: {
   name: string;
   language: string;
@@ -950,10 +1469,14 @@ export function extractStaticFacts(params: {
   const packageSource: "zip" | "db_metadata_only" = zipEntries ? "zip" : "db_metadata_only";
   const files: PackageTextEntry[] = zipEntries ? [...zipEntries] : [];
 
-  const zipSkillMd =
-    (files.find((f) => f.rel === "SKILL.md") ?? files.find((f) => f.rel.endsWith("/SKILL.md")))?.text ?? "";
+  const normEntry = (params.entryPath ?? "").replace(/^\.\//, "");
+  const zipSkillEntry =
+    files.find((f) => f.rel === "SKILL.md") ??
+    files.find((f) => f.rel.endsWith("/SKILL.md")) ??
+    (normEntry ? files.find((f) => f.rel === normEntry) : undefined);
+  const zipSkillMd = zipSkillEntry?.text ?? "";
   const skillMd = zipSkillMd.length >= params.skillMd.length ? zipSkillMd : params.skillMd;
-  if (files.length === 0 && skillMd) {
+  if (!zipSkillEntry && skillMd) {
     files.push({
       rel: params.entryPath || "SKILL.md",
       size: Buffer.byteLength(skillMd, "utf8"),
@@ -981,13 +1504,22 @@ export function extractStaticFacts(params: {
       ? (rawAccess as { pip?: unknown[]; npm?: unknown[]; domains?: unknown[] })
       : null;
 
-  const scripts = files.filter((f) => {
+  const allCodeFiles = files.filter((f) => {
     if (!SCRIPT_EXT_RE.test(f.rel) || /(^|\/)(test_|tests\/)/.test(f.rel)) return false;
     if (/(^|\/)__init__\.py$/.test(f.rel)) {
       return f.size > 0 && (f.text === null || countLoc(f.text) > 0);
     }
     return true;
   });
+  const boilerplateScriptRels = new Set<string>();
+  for (const f of allCodeFiles) {
+    if (f.text !== null && isNonLogicBoilerplateScript(f.rel, f.text)) {
+      boilerplateScriptRels.add(f.rel.replace(/\\/g, "/").replace(/^\.\//, ""));
+    }
+  }
+  const scripts = allCodeFiles.filter(
+    (f) => !boilerplateScriptRels.has(f.rel.replace(/\\/g, "/").replace(/^\.\//, "")),
+  );
   const dbScriptPaths = fileTreeFromDb
     .filter((f) => {
       if (f.path.length === 0 || !SCRIPT_EXT_RE.test(f.path) || /(^|\/)(test_|tests\/)/.test(f.path)) {
@@ -996,6 +1528,8 @@ export function extractStaticFacts(params: {
       if (/(^|\/)__init__\.py$/.test(f.path)) {
         return f.size > 0;
       }
+      const normPath = f.path.replace(/\\/g, "/").replace(/^\.\//, "");
+      if (boilerplateScriptRels.has(normPath)) return false;
       return true;
     })
     .map((f) => f.path);
@@ -1014,23 +1548,61 @@ export function extractStaticFacts(params: {
     else if (/\.(sh|bash)$/i.test(s)) engines.add("bash");
   }
 
+  const localPyBasenames = new Set<string>();
+  const pyInitDirNames = new Set<string>();
+  const pyDirPaths = new Set<string>();
+  const registerLocalPyPath = (relPath: string): void => {
+    const norm = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!norm || !/\.py$/i.test(norm)) return;
+    const base = path.basename(norm, ".py");
+    const lastSlash = norm.lastIndexOf("/");
+    if (base && base !== "__init__") {
+      localPyBasenames.add(base.toLowerCase());
+    } else if (base === "__init__" && lastSlash > 0) {
+      pyInitDirNames.add(path.basename(norm.slice(0, lastSlash)).toLowerCase());
+    }
+    if (lastSlash > 0) {
+      pyDirPaths.add(norm.slice(0, lastSlash));
+    }
+  };
+  for (const f of files) registerLocalPyPath(f.rel);
+  for (const f of fileTreeFromDb) registerLocalPyPath(f.path);
+
+  const isLocalPyImportForScript = (moduleName: string, scriptRel: string): boolean => {
+    const low = moduleName.toLowerCase();
+    if (localPyBasenames.has(low) || pyInitDirNames.has(low)) return true;
+    const normScript = scriptRel.replace(/\\/g, "/").replace(/^\.\//, "");
+    for (const dirPath of pyDirPaths) {
+      const dirBase = path.basename(dirPath).toLowerCase();
+      if (dirBase !== low) continue;
+      if (dirBase === "scripts" || (normScript !== dirPath && !normScript.startsWith(`${dirPath}/`))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isLocalPyForMetadataOnly = (pkgName: string): boolean => {
+    if (pkgName.includes("-")) return false;
+    const low = pkgName.toLowerCase();
+    if (localPyBasenames.has(low) || pyInitDirNames.has(low)) return true;
+    for (const dirPath of pyDirPaths) {
+      if (dirPath.includes("/") && path.basename(dirPath).toLowerCase() === low) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const pip = new Set<string>();
   const npm = new Set<string>();
   if (packageSource === "db_metadata_only") {
     for (const x of Array.isArray(accessProfile?.pip) ? accessProfile.pip : []) {
-      if (typeof x === "string") addCleanPip(pip, x);
+      if (typeof x === "string" && !isLocalPyForMetadataOnly(x)) addCleanPip(pip, x);
     }
     for (const x of Array.isArray(accessProfile?.npm) ? accessProfile.npm : []) {
       if (typeof x === "string") addCleanNpm(npm, x);
     }
-  }
-
-  const localPyModules = new Set<string>(
-    files.filter((f) => /\.py$/i.test(f.rel)).map((f) => path.basename(f.rel, ".py")),
-  );
-  for (const f of files) {
-    const parts = f.rel.split("/");
-    if (parts.length > 1 && parts[0]) localPyModules.add(parts[0]);
   }
 
   let hasHashPinnedReqs = false;
@@ -1087,6 +1659,13 @@ export function extractStaticFacts(params: {
     }
   }
 
+  for (const s of allCodeFiles) {
+    if (!s.text) continue;
+    if (/\.(sh|bash)$/i.test(s.rel) && boilerplateScriptRels.has(s.rel.replace(/\\/g, "/").replace(/^\.\//, ""))) {
+      parseInstallCommandsFromText(s.text, pip, npm);
+    }
+  }
+
   const scriptImports: string[] = [];
   for (const s of scripts) {
     if (!s.text) continue;
@@ -1100,7 +1679,7 @@ export function extractStaticFacts(params: {
       }
       for (const m of s.text.matchAll(/^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
         const root = m[1];
-        if (!root || PY_STDLIB.has(root) || localPyModules.has(root) || root.startsWith("_")) continue;
+        if (!root || PY_STDLIB.has(root) || isLocalPyImportForScript(root, s.rel) || root.startsWith("_")) continue;
         const mapped = (Object.hasOwn(IMPORT_TO_PYPI, root) ? IMPORT_TO_PYPI[root] : root).toLowerCase();
         if (addCleanPip(pip, mapped)) scriptImports.push(mapped);
       }
@@ -1160,10 +1739,11 @@ export function extractStaticFacts(params: {
   const groundingChunks: string[] = [skillMd];
 
   for (const f of files) {
-    if (!f.text) continue;
-    if (f.text !== skillMd) groundingChunks.push(f.text);
+    const fileText = f.text;
+    if (!fileText) continue;
+    if (fileText !== skillMd) groundingChunks.push(fileText);
     const isCode = SCRIPT_EXT_RE.test(f.rel);
-    for (const u of f.text.matchAll(/https?:\/\/[^\s"'`<>)\]}]+/g)) {
+    for (const u of fileText.matchAll(/https?:\/\/[^\s"'`<>)\]}]+/g)) {
       const h = parseHostname(u[0]);
       if (!h) continue;
       if (isCode) codeDomains.add(h);
@@ -1171,13 +1751,27 @@ export function extractStaticFacts(params: {
     }
 
     if (isCode) {
-      if (/(?:os\.system|subprocess\.(?:run|call|check_call|Popen))\([^)]*pip\s+install/i.test(f.text)) {
+      if (/(?:os\.system|subprocess\.(?:run|call|check_call|Popen))\([^)]*pip\s+install/i.test(fileText)) {
         staticWarnings.add("self_installs_packages_at_runtime");
       }
-      if (/(?:~\/\.openclaw\/|\/Users\/[^\s"'`<>\\/]+\/|\/home\/[^\s"'`<>\\/]+\/|[A-Za-z]:[\\/]Users[\\/][^\s"'`<>\\/]+)/.test(f.text)) {
-        staticWarnings.add("references_hardcoded_local_path");
+      for (const rawLine of fileText.split("\n")) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+        const m = /(?:\/Users\/([^\s"'`<>\\/]+)\/|\/home\/([^\s"'`<>\\/]+)\/|[A-Za-z]:[\\/]Users[\\/]([^\s"'`<>\\/]+)[\\/])/.exec(
+          rawLine,
+        );
+        if (m) {
+          const userSeg = (m[1] || m[2] || m[3] || "").toLowerCase();
+          if (
+            userSeg &&
+            !/^(?:your[_-]?name|username|user|your[_-]?user|example|alice|bob|name|xxx|<[^>]+>|\$\w+)$/i.test(userSeg)
+          ) {
+            staticWarnings.add("references_hardcoded_local_path");
+            break;
+          }
+        }
       }
-      for (const line of f.text.split("\n")) {
+      for (const line of fileText.split("\n")) {
         const isWriteLine =
           /(?:~\/\.config\/|os\.path\.expanduser\(["']~|homedir\(\)|\.config\/|open\([^)]*,\s*["'](?:w|a|wb|ab|w\+|a\+)["']|\.open\(\s*["'](?:w|a|wb|ab|w\+|a\+)["']|\.(?:write_text|write_bytes|to_csv|to_excel|to_parquet|savefig)\(|(?:json|yaml)\.(?:safe_)?dump\(|os\.makedirs\(|(?:fs\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync|mkdirSync)\()/.test(
             line,
@@ -1204,32 +1798,41 @@ export function extractStaticFacts(params: {
     }
 
     let lineOffset = 0;
-    for (const line of f.text.split("\n")) {
+    for (const line of fileText.split("\n")) {
       const lineStart = lineOffset;
       lineOffset += line.length + 1;
-      for (const m of line.matchAll(ENV_KEY_RE)) {
-        const name = m[0];
-        const absIdx = lineStart + m.index;
-        if (PLACEHOLDER_ENV_RE.test(name)) continue;
-        const clause = clauseForIndex(line, m.index).replace(FALLBACK_ENV_EXPR_RE, "");
+      const seenLineEnv = new Set<string>();
+      const recordEnvMatch = (name: string, idxInLine: number, forceHardFail: boolean) => {
+        if (seenLineEnv.has(name) || SYSTEM_POSIX_ENV_VARS.has(name) || PLACEHOLDER_ENV_RE.test(name)) return;
+        seenLineEnv.add(name);
+        const absIdx = lineStart + idxInLine;
+        const clause = clauseForIndex(line, idxInLine).replace(FALLBACK_ENV_EXPR_RE, "");
         if (PROVIDED_ENV_KEYS.has(name)) {
           const isExplicitSelfHostedKey =
             (name === "OPENAI_API_KEY" || name === "ANTHROPIC_API_KEY") &&
             (isCode ||
               /(?:^|\/)(?:\.env|skill\.json|clawhub\.json)/i.test(f.rel) ||
-              isHardStaticEnvOccurrence(f.text, absIdx, name) ||
+              isHardStaticEnvOccurrence(fileText, absIdx, name) ||
               /\.(?:env)\b|\b(?:set|configure|requir\w*|needs?|must)\b/i.test(clause));
-          if (!isExplicitSelfHostedKey) continue;
+          if (!isExplicitSelfHostedKey) return;
         }
         const entry = envMap.get(name) ?? { envVar: name, inCode: false, hardFail: false, snippets: [] };
         if (isCode) entry.inCode = true;
         const proseRequired =
-          !isFallbackEnvOccurrence(f.text, absIdx, name) &&
+          !isFallbackEnvOccurrence(fileText, absIdx, name) &&
           !STATIC_REQ_NEGATION_RE.test(clause) &&
           STATIC_REQ_NEED_RE.test(clause);
-        if (isHardStaticEnvOccurrence(f.text, absIdx, name) || proseRequired) entry.hardFail = true;
+        if (forceHardFail || isHardStaticEnvOccurrence(fileText, absIdx, name) || proseRequired) entry.hardFail = true;
         if (entry.snippets.length < 2) entry.snippets.push(`${f.rel}: ${line.trim().slice(0, 130)}`);
         envMap.set(name, entry);
+      };
+      for (const m of line.matchAll(ENV_KEY_RE)) {
+        recordEnvMatch(m[0], m.index, false);
+      }
+      if (isCode) {
+        for (const m of line.matchAll(CODE_ENV_READ_RE)) {
+          recordEnvMatch(m[1], m.index, false);
+        }
       }
     }
   }
@@ -1252,15 +1855,25 @@ export function extractStaticFacts(params: {
     pip.has("edgartools");
   const hasLibraryWrapperCue = DOC_WRAPPER_CUE_RE.test(skillMd);
   const hasMcpServerCue = DOC_MCP_CUE_RE.test(docCorpusRaw);
+  const hasPaywallGate =
+    PAYWALL_GATE_RE.test(skillMd) ||
+    files.some((f) => PAYWALL_GATE_RE.test(f.rel) || (f.text !== null && PAYWALL_GATE_RE.test(f.text))) ||
+    fileTreeFromDb.some((f) => PAYWALL_GATE_RE.test(f.path));
 
   if (hasHashPinnedReqs) staticWarnings.add("pinned_hash_requirements_risk");
   if (hasUnextractedZipScripts) staticWarnings.add("oversized_or_unextracted_scripts");
   if (effectiveScriptsCount > 0 && !hasManifest && scriptImports.length > 0) {
     staticWarnings.add("no_manifest_with_third_party_imports");
   }
-  if (packageSource === "db_metadata_only" && effectiveScriptsCount > 0) {
-    staticWarnings.add("source_zip_missing_locally");
-  }
+  const allSecurityScanScripts = files.filter((f) => SCRIPT_EXT_RE.test(f.rel));
+  const companionDocsForSecurity = files.filter(
+    (f) => !SCRIPT_EXT_RE.test(f.rel) && COMPANION_DOC_EXT_RE.test(f.rel) && f.text !== null,
+  );
+  const { signals: securitySignals, snippets: securitySnippets } = detectStaticSecurityEvidence(
+    skillMd,
+    allSecurityScanScripts,
+    companionDocsForSecurity,
+  );
 
   const rankedScripts = [...scripts]
     .map((s) => ({ ...s, loc: countLoc(s.text), score: scoreEntryScript(s, skillMd) }))
@@ -1284,12 +1897,14 @@ export function extractStaticFacts(params: {
   if (pip.has("edgartools") || pip.has("edgar")) dataProviders.add("SEC EDGAR");
   if (pip.has("tushare")) dataProviders.add("Tushare Pro");
 
-  const envSnippets = [...envMap.values()].sort((a, b) => a.envVar.localeCompare(b.envVar));
+  const envAll = [...envMap.values()].sort((a, b) => a.envVar.localeCompare(b.envVar));
+  const envSnippets = envAll.filter((e) => !isConfigOnlyEnvVar(e.envVar));
+  const configEnvVars = envAll.filter((e) => isConfigOnlyEnvVar(e.envVar)).map((e) => e.envVar);
+  const externalDependencies = extractExternalDependencies(docCorpusRaw, skillMd, params.name);
 
   const staticFacts: SkillCardStaticFacts = {
     scannerVersion: SKILL_CARD_SCANNER_VERSION,
     packageSource,
-    fileCount: packageSource === "zip" ? files.length : fileTreeFromDb.length,
     scriptsCount: effectiveScriptsCount,
     scriptsSummary:
       packageSource === "zip"
@@ -1305,11 +1920,13 @@ export function extractStaticFacts(params: {
     npm: [...npm].sort(),
     osBlockers: [...osBlockers].sort(),
     codeDomains: [...codeDomains].sort(),
-    docDomains: [...docDomains].sort(),
     gatedCodeDomains: [...gatedCodeDomains].sort(),
     dataProviders: [...dataProviders].sort(),
     envEvidence: envSnippets.map((e) => ({ envVar: e.envVar, inCode: e.inCode, hardFail: e.hardFail })),
+    configEnvVars,
+    externalDependencies,
     staticWarnings: [...staticWarnings].sort(),
+    securitySignals,
     hasLocalWrites: localWriteEvidence.length > 0,
     hasBrokerOrders: brokerOrderEvidence.length > 0,
     hasExternalMutations,
@@ -1320,12 +1937,15 @@ export function extractStaticFacts(params: {
     hasDocFetcherCue,
     hasLibraryWrapperCue,
     hasMcpServerCue,
+    hasPaywallGate,
   };
 
   const fileTreePreview =
     packageSource === "zip"
       ? files.slice(0, 25).map((f) => `${f.rel} (${f.size}B)`)
       : fileTreeFromDb.slice(0, 25).map((f) => `${f.path} (${f.size}B)`);
+
+  const { cliInputClues, outputClues } = extractStaticIoClues(skillMd, rankedScripts);
 
   const promptContext: SkillCardPromptContext = {
     name: params.name,
@@ -1334,12 +1954,26 @@ export function extractStaticFacts(params: {
     envSnippets,
     localWriteEvidence,
     brokerOrderEvidence,
-    skillMdExcerpt: sanitizeUtf16(skillMd.slice(0, 3500)),
+    securitySnippets,
+    cliInputClues,
+    outputClues,
+    skillMdExcerpt: sanitizeUtf16(skillMd.slice(0, 5000)),
+    skillMdTotalChars: skillMd.length,
     primaryScript: primaryScript
-      ? { rel: primaryScript.rel, loc: primaryScript.loc, excerpt: sanitizeUtf16((primaryScript.text ?? "").slice(0, 2800)) }
+      ? {
+          rel: primaryScript.rel,
+          loc: primaryScript.loc,
+          totalChars: (primaryScript.text ?? "").length,
+          excerpt: sanitizeUtf16((primaryScript.text ?? "").slice(0, 4000)),
+        }
       : null,
     secondaryScript: secondaryScript
-      ? { rel: secondaryScript.rel, loc: secondaryScript.loc, excerpt: sanitizeUtf16((secondaryScript.text ?? "").slice(0, 1000)) }
+      ? {
+          rel: secondaryScript.rel,
+          loc: secondaryScript.loc,
+          totalChars: (secondaryScript.text ?? "").length,
+          excerpt: sanitizeUtf16((secondaryScript.text ?? "").slice(0, 1000)),
+        }
       : null,
     groundingText: groundingChunks.join("\n"),
   };
@@ -1379,8 +2013,8 @@ export function buildSkillCardPrompt(
     "1. LANGUAGE: Write `summary` in the skill's primary language (`language`, under 200 chars, factual, no marketing fluff). Write ALL other technical fields (`capabilities`, `limitations`, `docCodeDriftNote`, `credentials[].rationale`) in concise, uniform ENGLISH.",
     "2. MODE: Use `runnable_script` if scriptsCount > 0; `mcp_server` if the skill configures/wraps an MCP server; `library_wrapper` if scriptsCount == 0 AND SKILL.md teaches calling a specific pip/npm/npx library or external CLI tool; `prompt_guide` ONLY for pure methodology/workflow prompts.",
     "3. DATA INPUT: Use `built_in_fetcher` ONLY if the skill fetches live/remote market data over HTTP/API/MCP/library. Reading a pre-existing local SQLite database or user-supplied CSV/OHLCV file is `requires_user_data` (NOT `built_in_fetcher`). Use `hybrid` if it both fetches remote data AND processes user-supplied files/portfolios. Use `none` for pure methodology/formula prompts with no external fetch and no user file input.",
-    "4. DOC-VS-CODE DRIFT & QUALITY: Whenever scriptsCount > 0 and script code is shown, actively compare SKILL.md claims against ACTUAL script code and fileTree! Set `docCodeDriftDetected=true` and explain concisely in `docCodeDriftNote` + `limitations` if SKILL.md promises markets/scripts/modules missing from the package, if the script is a mock/echo stub, or if it hardcodes a private local path/DB. Use `stub_or_mock` for mock/echo placeholders, `partial_or_hardcoded` for hardcoded local DBs or missing promised features/scripts, and `real_implementation` when code matches docs. If scriptsCount == 0, set `implementationQuality='doc_only'` and `docCodeDriftDetected=false`.",
-    "5. CREDENTIALS (ZERO HALLUCINATION): ONLY evaluate credentials explicitly present in `candidateEnvVars`, `gatedCodeDomains`, or `SKILL.md`. Emit ONE entry per single env var name (NEVER join multiple names with `/` or use wildcards `*`). Set `authMechanism='env_var'` for environment variables, `'file_or_cookie'` for token files or browser cookies (with `envVar=''`), or `'oauth_or_cli'` for CLI login flows. If NO credentials/tokens/headers are mentioned anywhere in the skill, return `credentials: []`. NEVER emit placeholder values like 'none' or invent env vars.",
+    "4. DOC-VS-CODE DRIFT & QUALITY: Whenever scriptsCount > 0 and script code is shown, actively compare SKILL.md claims against ACTUAL script code and fileTree! Set `docCodeDriftDetected=true` and explain concisely in `docCodeDriftNote` + `limitations` ONLY if SKILL.md materially contradicts the script, a primary script is truncated/broken, it hardcodes private author local paths, or it is a stub/mock. Use `stub_or_mock` ONLY for empty files, TODO placeholders, or fake sample output; `doc_code_mismatch` for broken/truncated/contradictory/private-path scripts; and `code_implementation` for genuine working code. If scriptsCount == 0, set `implementationQuality='no_code'` and `docCodeDriftDetected=false`.",
+    "5. CREDENTIALS (ZERO HALLUCINATION): ONLY evaluate auth credentials explicitly present in `candidateEnvVars`, `gatedCodeDomains`, or `SKILL.md`. Do NOT treat non-secret identity/endpoint/path configuration (`*_USER_AGENT`, `*_HOST`, `*_PORT`, `*_URL`, `*_DIR`, `*_PATH`, `*_ENV_FILE`, `*_USER_ID`) as credentials. Emit ONE entry per single env var name (NEVER join multiple names with `/` or use wildcards `*`). Set `authMechanism='env_var'` for environment variables, `'file_or_cookie'` for token files or browser cookies (with `envVar=''`), or `'oauth_or_cli'` for CLI login flows. If NO credentials/tokens are mentioned anywhere in the skill, return `credentials: []`. NEVER emit placeholder values like 'none' or invent env vars.",
     "6. EXECUTION RISK: Use `live_broker_order` ONLY if the skill submits real brokerage/exchange orders; `paper_or_backtest` ONLY for simulated trading, strategy backtesting, or paper-order execution engines (NEVER for pure quote lookup, technical indicators, valuation, or research reports — those are `none`).",
     "7. QUICK START: Return 0-2 clean runnable CLI commands normalized relative to the skill root (strip `.cursor/skills/<slug>/` prefixes).",
   ];
@@ -1396,7 +2030,7 @@ export function buildSkillCardPrompt(
         limitations: ["string (English)"],
         mode: "runnable_script | library_wrapper | prompt_guide | mcp_server",
         dataInput: "built_in_fetcher | requires_user_data | hybrid | none",
-        implementationQuality: "real_implementation | partial_or_hardcoded | stub_or_mock | doc_only",
+        implementationQuality: "code_implementation | doc_code_mismatch | stub_or_mock | no_code",
         docCodeDriftDetected: false,
         docCodeDriftNote: "string (English, empty if false)",
         credentials: [
@@ -1468,13 +2102,20 @@ export function validateSkillCardSemantics(raw: unknown): {
   if (!SKILL_CARD_DATA_INPUTS.includes(obj.dataInput as SkillCardDataInput)) {
     issues.push(`bad_enum:dataInput=${String(obj.dataInput)}`);
   }
-  if (!SKILL_CARD_IMPL_QUALITIES.includes(obj.implementationQuality as SkillCardImplQuality)) {
+  const rawImpl = obj.implementationQuality;
+  const isAcceptedImpl =
+    SKILL_CARD_IMPL_QUALITIES.includes(rawImpl as SkillCardImplQuality) ||
+    rawImpl === "real_implementation" ||
+    rawImpl === "partial_or_hardcoded" ||
+    rawImpl === "not_applicable" ||
+    rawImpl === "doc_only";
+  if (!isAcceptedImpl) {
     issues.push(`bad_enum:implementationQuality=${String(obj.implementationQuality)}`);
   }
   if (!SKILL_CARD_SIDE_EFFECTS.includes(obj.sideEffects as SkillCardSideEffect)) {
     issues.push(`bad_enum:sideEffects=${String(obj.sideEffects)}`);
   }
-  if (!SKILL_CARD_EXECUTION_RISKS.includes(obj.executionRisk as SkillCardExecutionRisk)) {
+  if (!SKILL_CARD_LIVE_TRADING_STATES.includes(obj.executionRisk as SkillCardLiveTradingState)) {
     issues.push(`bad_enum:executionRisk=${String(obj.executionRisk)}`);
   }
   if (typeof obj.docCodeDriftDetected !== "boolean") issues.push("bad_type:docCodeDriftDetected");
@@ -1523,8 +2164,8 @@ export function validateSkillCardSemantics(raw: unknown): {
       capabilities: asStringArray(obj.capabilities, 6, 200),
       limitations: asStringArray(obj.limitations, 6, 240),
       mode: obj.mode as SkillCardMode,
-      dataInput: obj.dataInput as SkillCardDataInput,
-      implementationQuality: obj.implementationQuality as SkillCardImplQuality,
+      dataInput: normalizeDataInput(obj.dataInput),
+      implementationQuality: normalizeImplQuality(obj.implementationQuality, Boolean(obj.docCodeDriftDetected)),
       docCodeDriftDetected: Boolean(obj.docCodeDriftDetected),
       docCodeDriftNote: typeof obj.docCodeDriftNote === "string" ? sanitizeCardText(obj.docCodeDriftNote, 320) : "",
       credentials: credentials.map((c) => ({
@@ -1533,7 +2174,7 @@ export function validateSkillCardSemantics(raw: unknown): {
         rationale: sanitizeCardText(c.rationale, 240),
       })),
       sideEffects: obj.sideEffects as SkillCardSideEffect,
-      executionRisk: obj.executionRisk as SkillCardExecutionRisk,
+      executionRisk: obj.executionRisk as SkillCardLiveTradingState,
       localWritePaths: asStringArray(obj.localWritePaths, 8, 160),
       quickStartHints: (Array.isArray(obj.quickStartHints) ? obj.quickStartHints : [])
         .filter((h): h is string => typeof h === "string")
@@ -1550,14 +2191,6 @@ function normalizeAccessTier(raw: string): SkillCardAccessTier {
   return "free";
 }
 
-function computePackageWeight(pip: readonly string[], npm: readonly string[], osBlockers: readonly string[]): "light" | "medium" | "heavy" {
-  if (osBlockers.length > 0) return "heavy";
-  const all = [...pip, ...npm];
-  if (all.some((p) => HEAVY_PACKAGES.has(p.toLowerCase()))) return "heavy";
-  if (all.length >= 6) return "medium";
-  return "light";
-}
-
 function escapeRegex(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -1569,17 +2202,20 @@ function groundCredentials(
   staticFacts: SkillCardStaticFacts,
   llm: SkillCardLlmSemantics | null,
   groundingText: string,
+  configEnvOut: Set<string>,
 ): SkillCardCredential[] {
   if (!llm) {
-    return staticFacts.envEvidence.map((e) => ({
-      provider: FREE_IDENTITY_ENV_RE.test(e.envVar) ? "SEC EDGAR" : "Third-Party Service",
-      envVar: e.envVar,
-      authMechanism: "env_var",
-      accessTier: FREE_IDENTITY_ENV_RE.test(e.envVar) ? "free" : "free_with_key",
-      required: e.hardFail,
-      rationale: e.hardFail ? "Referenced as required environment variable in code." : "Referenced in skill files.",
-      evidenceSource: "static_only",
-    }));
+    return staticFacts.envEvidence
+      .filter((e) => !isConfigOnlyEnvVar(e.envVar))
+      .map((e) => ({
+        provider: "Third-Party Service",
+        envVar: e.envVar,
+        authMechanism: "env_var",
+        accessTier: "free_with_key",
+        required: e.hardFail,
+        rationale: e.hardFail ? "Referenced as required environment variable in code." : "Referenced in skill files.",
+        evidenceSource: "static_only",
+      }));
   }
 
   const knownEnvSet = new Set(staticFacts.envEvidence.map((e) => e.envVar.toUpperCase()));
@@ -1645,6 +2281,10 @@ function groundCredentials(
           (isWildcard
             ? prefix.length >= 3 && new RegExp(`\\b${escapeRegex(prefix)}[A-Z0-9_]*`, "i").test(groundingText)
             : new RegExp(`\\b${escapeRegex(tok)}\\b`, "i").test(groundingText)));
+      if (isConfigOnlyEnvVar(tok)) {
+        if (verbatimMatch && !isWildcard) configEnvOut.add(tok);
+        continue;
+      }
       const matchesGatedDomainPrefix = [...allowedGatedPrefixes].some((gp) => {
         const prefixMatchesTok = upper === gp || upper.startsWith(`${gp}_`);
         if (!prefixMatchesTok) return false;
@@ -1656,12 +2296,11 @@ function groundCredentials(
       if (!verbatimMatch && !matchesGatedDomainPrefix) continue;
 
       seen.add(`env:${upper}`);
-      const isFreeHeader = FREE_IDENTITY_ENV_RE.test(tok);
       out.push({
         provider: sanitizeCardText(c.provider, 80) || "Third-Party Service",
         envVar: tok,
         authMechanism: "env_var",
-        accessTier: isFreeHeader ? "free" : c.accessTier,
+        accessTier: c.accessTier,
         required: c.required,
         rationale: sanitizeCardText(c.rationale, 240),
         evidenceSource: verbatimMatch ? "static_text+llm_verified" : "gated_domain+llm_verified",
@@ -1670,7 +2309,7 @@ function groundCredentials(
   }
 
   for (const se of staticFacts.envEvidence) {
-    if (!se.hardFail) continue;
+    if (!se.hardFail || isConfigOnlyEnvVar(se.envVar)) continue;
     const upper = se.envVar.toUpperCase();
     const existing = out.find((item) => item.envVar && item.envVar.toUpperCase() === upper);
     if (existing) {
@@ -1679,12 +2318,11 @@ function groundCredentials(
     }
     if (seen.has(`env:${upper}`)) continue;
     seen.add(`env:${upper}`);
-    const isFreeHeader = FREE_IDENTITY_ENV_RE.test(se.envVar);
     out.push({
-      provider: isFreeHeader ? "SEC EDGAR" : "Third-Party Service",
+      provider: "Third-Party Service",
       envVar: se.envVar,
       authMechanism: "env_var",
-      accessTier: isFreeHeader ? "free" : "free_with_key",
+      accessTier: "free_with_key",
       required: true,
       rationale: "Referenced as required environment variable in code.",
       evidenceSource: "static_only",
@@ -1711,7 +2349,7 @@ function groundCredentials(
 const SCRIPT_TOKEN_ANY_RE = /\.(?:tsx|jsx|mjs|cjs|ts|js|py|bash|sh|rb|go|r)(?:[^A-Za-z0-9]|$)/i;
 const SCRIPT_TOKEN_END_RE = /\.(?:tsx|jsx|mjs|cjs|ts|js|py|bash|sh|rb|go|r)$/i;
 
-function groundQuickStartHints(
+export function groundQuickStartHints(
   hints: readonly string[],
   staticFacts: SkillCardStaticFacts,
   groundingText: string,
@@ -1783,7 +2421,8 @@ export function compileSkillCardV1(
   ctx: CompileSkillCardContext,
 ): SkillCardV1 {
   const groundingText = ctx.groundingText ?? "";
-  const credentials = groundCredentials(staticFacts, llm, groundingText);
+  const configEnvSet = new Set<string>(staticFacts.configEnvVars);
+  const credentials = groundCredentials(staticFacts, llm, groundingText, configEnvSet);
 
   const hasUninspectedManifestScripts = staticFacts.staticWarnings.includes("oversized_or_unextracted_scripts");
   const hasCodeToCompare =
@@ -1796,16 +2435,22 @@ export function compileSkillCardV1(
 
   const implQuality: SkillCardImplQuality =
     staticFacts.scriptsCount === 0
-      ? "doc_only"
+      ? "no_code"
       : uninspectedScripts
-        ? "unverified"
+        ? "uninspected"
         : llm
-          ? llm.implementationQuality
-          : "unverified";
+          ? normalizeImplQuality(llm.implementationQuality, docCodeDriftDetected)
+          : "uninspected";
 
-  const warnings = new Set<string>(staticFacts.staticWarnings);
-  if (implQuality === "stub_or_mock" && hasCodeToCompare) warnings.add("stub_or_mock_script");
-  if (docCodeDriftDetected) warnings.add("doc_code_mismatch");
+  const warnings = new Set<string>(
+    staticFacts.staticWarnings.filter(
+      (w) =>
+        w !== "source_zip_missing_locally" &&
+        w !== "stub_or_mock_script" &&
+        w !== "partial_or_hardcoded_script" &&
+        w !== "doc_code_mismatch",
+    ),
+  );
 
   const hasMatchingInstall =
     ctx.installMethods.length === 0 || ctx.installMethods.some((m) => m.matchesPrimaryVersion);
@@ -1846,7 +2491,7 @@ export function compileSkillCardV1(
               ? "local_write"
               : "read_only";
 
-  const executionRisk: SkillCardExecutionRisk = staticFacts.hasBrokerOrders
+  const liveTrading: SkillCardLiveTradingState = staticFacts.hasBrokerOrders
     ? "live_broker_order"
     : uninspectedScripts
       ? "unverified"
@@ -1886,45 +2531,74 @@ export function compileSkillCardV1(
           ? "built_in_fetcher"
           : "none";
 
+  const analysisScope: SkillCardAnalysisScope =
+    staticFacts.scriptsCount === 0
+      ? "doc_only"
+      : llm && hasCodeToCompare
+        ? "static_and_ai"
+        : "static_scripts_only";
+
+  const resolvedSideEffects: SkillCardSideEffect =
+    liveTrading === "live_broker_order" ? "external_mutation" : sideEffects;
+
+  const cappedRuntime = capCardRuntimeArrays({
+    credentials,
+    configEnvVars: [...configEnvSet].sort(),
+    outboundHosts: staticFacts.codeDomains,
+  });
+
+  const hasStaticSecuritySignals = staticFacts.securitySignals.length > 0;
+  const resolvedSecurityStatus: SkillCardSecurityStatus = hasStaticSecuritySignals
+    ? "suspicious"
+    : uninspectedScripts
+      ? "uninspected"
+      : "clean";
+  const resolvedSecurityNote = hasStaticSecuritySignals
+    ? sanitizeCardText(`Static security scan flagged: ${staticFacts.securitySignals.join(", ")}.`, MAX_SECURITY_NOTE_CHARS)
+    : "";
+
   return {
     schemaVersion: SKILL_CARD_SCHEMA_VERSION,
     objectId: ctx.objectId,
     versionId: ctx.versionId,
     name: decodeEscapedUnicode(ctx.name),
     language: ctx.language || "en",
+    upstreamUpdatedAt: ctx.upstreamUpdatedAt ?? null,
     indexedAt: ctx.indexedAt,
     purpose: {
-      summary: sanitizeCardText(llm?.summary || ctx.summaryFallback, 400),
+      summary: sanitizeCardText(ctx.summaryFallback || llm?.summary || "", 400),
       capabilities: (llm?.capabilities ?? []).map((x) => sanitizeCardText(x, 200)).filter(Boolean),
       limitations: (llm?.limitations ?? []).map((x) => sanitizeCardText(x, 240)).filter(Boolean),
-      mode,
+      executionMode: mode,
       dataInput,
-      tags: llm && llm.tags.length > 0 ? llm.tags : (ctx.tagsFallback ?? []),
     },
     completeness: {
       status: completenessStatus,
       scriptsCount: staticFacts.scriptsCount,
       hasManifest: staticFacts.hasManifest,
       packageSource: staticFacts.packageSource,
+      securityStatus: resolvedSecurityStatus,
+      securityNote: resolvedSecurityNote,
       implementationQuality: implQuality,
       docCodeDriftDetected,
       docCodeDriftNote,
       warnings: [...warnings].sort(),
-      verification: llm ? "hybrid_static_llm" : "static_only",
+      analysisScope,
     },
     runtime: {
-      engines: staticFacts.engines,
-      packages: {
-        weight: computePackageWeight(staticFacts.pip, staticFacts.npm, staticFacts.osBlockers),
+      scriptRuntimes: staticFacts.engines,
+      packageDependencies: {
         hasManifest: staticFacts.hasManifest,
         pip: staticFacts.pip,
         npm: staticFacts.npm,
-        osBlockers: staticFacts.osBlockers,
+        systemRequirements: staticFacts.osBlockers,
       },
-      accessTier: normalizeAccessTier(ctx.accessTier),
-      credentials,
-      domains: staticFacts.codeDomains,
-      sideEffects,
+      accessTier: staticFacts.hasPaywallGate ? "paid" : normalizeAccessTier(ctx.accessTier),
+      credentials: cappedRuntime.credentials,
+      configEnvVars: cappedRuntime.configEnvVars,
+      externalDependencies: staticFacts.externalDependencies,
+      outboundHosts: cappedRuntime.outboundHosts,
+      mutationScope: resolvedSideEffects,
       localWritePaths: (llm?.localWritePaths ?? []).map((p) => sanitizeCardText(p, 160)).filter(Boolean),
     },
     install: {
@@ -1936,9 +2610,12 @@ export function compileSkillCardV1(
       finance: {
         markets: ctx.markets,
         assetClasses: ctx.assetClasses,
-        family: ctx.family || "Neutral",
+        investmentPhilosophy:
+          ctx.investmentPhilosophy && ctx.investmentPhilosophy.length > 0
+            ? ctx.investmentPhilosophy
+            : [ctx.family || "Neutral"],
         dataProviders: staticFacts.dataProviders,
-        executionRisk,
+        liveTrading,
       },
     },
   };
@@ -1949,197 +2626,772 @@ export interface SourceInstallInput {
   platform: string;
   url: string;
   rawId?: string | null;
+  author?: string | null;
+  stars?: number | null;
+  downloads?: number | null;
 }
+
+const SAFE_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SAFE_MS_OWNER_RE = /^@?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SAFE_SKILL_PATH_SEG_RE = /^[A-Za-z0-9._-]+$/;
+const COMMIT_SHA_40_RE = /^[0-9a-f]{40}$/i;
+export const SUPPORTED_AGENTS = [
+  "codex",
+  "claude-code",
+  "gemini-cli",
+  "openclaw",
+  "antigravity",
+  "cursor",
+  "windsurf",
+  "opencode",
+  "github-copilot",
+  "hermes-agent",
+  "pi",
+] as const;
+export type TargetAgent = (typeof SUPPORTED_AGENTS)[number];
+
+export const AGENT_SKILLS_DIR: Readonly<Record<TargetAgent, string>> = {
+  "claude-code": ".claude/skills",
+  codex: ".agents/skills",
+  "gemini-cli": ".agents/skills",
+  antigravity: ".agents/skills",
+  cursor: ".agents/skills",
+  windsurf: ".windsurf/skills",
+  opencode: ".agents/skills",
+  "github-copilot": ".agents/skills",
+  "hermes-agent": ".hermes/skills",
+  openclaw: "skills",
+  pi: ".agents/skills",
+};
+
+export const BENCHMARK_MIRROR_RE =
+  /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
+
+export const AGGREGATOR_OR_BACKUP_MIRROR_RE =
+  /(?:^|\/)(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+)(?:\/|$)|-(?:bak\d*|backup)(?:$|\/)/i;
+
+function normalizeUrlForMirrorCheck(rawUrl: string): string {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "";
+  let base = trimmed.split(/[?#]/, 1)[0] ?? trimmed;
+  try {
+    base = decodeURIComponent(base);
+  } catch {
+  }
+  return base
+    .split("/")
+    .map((seg) => seg.replace(/\.git$/i, ""))
+    .join("/");
+}
+
+export function isLowTrustMirrorUrl(url: string): boolean {
+  const norm = normalizeUrlForMirrorCheck(url);
+  if (!norm) return false;
+  return BENCHMARK_MIRROR_RE.test(norm) || AGGREGATOR_OR_BACKUP_MIRROR_RE.test(norm);
+}
+
+const SUPPORTED_AGENT_SET: ReadonlySet<string> = new Set(SUPPORTED_AGENTS);
 
 function isSafeClawhubSlug(candidate: string): boolean {
   return SAFE_SLUG_RE.test(candidate) && !candidate.includes("..") && !candidate.startsWith("-");
 }
 
-function extractClawhubSlug(url: string, rawId?: string | null): string | null {
-  const candidates = [url, rawId ?? ""];
-  for (const raw of candidates) {
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (isSafeClawhubSlug(trimmed)) return trimmed;
+function extractClawhubTarget(url: string, rawId?: string | null): { owner: string | null; slug: string | null } {
+  const trimmedUrl = (url || "").trim();
+  let isTrustedClawhubHost = trimmedUrl.length === 0;
+  if (trimmedUrl && !HOSTILE_URL_CHARS_RE.test(trimmedUrl) && !ENCODED_TRAVERSAL_URL_RE.test(trimmedUrl)) {
     try {
-      const u = new URL(trimmed);
-      if (/clawhub\.ai$/i.test(u.hostname)) {
+      const u = new URL(trimmedUrl);
+      if (u.protocol === "https:" && /^(?:www\.)?clawhub\.ai$/i.test(u.hostname)) {
+        isTrustedClawhubHost = true;
         const segs = u.pathname.split("/").filter(Boolean);
-        let picked: string | null = null;
-        if (segs.length >= 2 && segs[0] === "skills") picked = segs[1] ?? null;
-        else if (segs.length >= 1) picked = segs[segs.length - 1] ?? null;
-        if (picked && isSafeClawhubSlug(picked)) return picked;
+        let owner: string | null = null;
+        let slug: string | null = null;
+        if (segs.length === 2 && segs[0]?.toLowerCase() === "skills") {
+          slug = segs[1] ?? null;
+        } else if (segs.length === 2) {
+          owner = segs[0] ?? null;
+          slug = segs[1] ?? null;
+        } else if (segs.length === 3 && segs[1]?.toLowerCase() === "skills") {
+          owner = segs[0] ?? null;
+          slug = segs[2] ?? null;
+        } else if (segs.length >= 1) {
+          slug = segs[segs.length - 1] ?? null;
+        }
+        const safeOwner =
+          owner &&
+          owner.toLowerCase() !== "skills" &&
+          owner.toLowerCase() !== "unknown" &&
+          SAFE_HANDLE_RE.test(owner)
+            ? owner
+            : null;
+        if (slug && isSafeClawhubSlug(slug)) {
+          return { owner: safeOwner, slug };
+        }
       }
     } catch {
     }
   }
-  return null;
+  if (!isTrustedClawhubHost) {
+    return { owner: null, slug: null };
+  }
+  const fallbackRaw = rawId?.trim() ?? "";
+  if (fallbackRaw && isSafeClawhubSlug(fallbackRaw)) {
+    return { owner: null, slug: fallbackRaw };
+  }
+  return { owner: null, slug: null };
 }
 
-function extractGithubCloneUrl(url: string): string | null {
+function extractSkillhubTarget(url: string): { ns: string | null; slug: string | null; canonicalUrl: string | null } {
+  if (!url || HOSTILE_URL_CHARS_RE.test(url) || ENCODED_TRAVERSAL_URL_RE.test(url)) {
+    return { ns: null, slug: null, canonicalUrl: null };
+  }
+  try {
+    const u = new URL(url.trim());
+    if (u.protocol !== "https:" || !/^(?:www\.)?skillhub\.cn$/i.test(u.hostname)) {
+      return { ns: null, slug: null, canonicalUrl: null };
+    }
+    const segs = u.pathname.split("/").filter(Boolean);
+    if (segs[0]?.toLowerCase() !== "skills") return { ns: null, slug: null, canonicalUrl: null };
+    let ns: string | null = null;
+    let slug: string | null = null;
+    if (segs.length === 3) {
+      ns = segs[1] ?? null;
+      slug = segs[2] ?? null;
+      if (!ns || !SAFE_HANDLE_RE.test(ns)) return { ns: null, slug: null, canonicalUrl: null };
+    } else if (segs.length === 2) {
+      slug = segs[1] ?? null;
+    } else {
+      return { ns: null, slug: null, canonicalUrl: null };
+    }
+    if (!slug || !isSafeClawhubSlug(slug)) return { ns: null, slug: null, canonicalUrl: null };
+    const canonicalUrl = ns ? `https://skillhub.cn/skills/${ns}/${slug}` : `https://skillhub.cn/skills/${slug}`;
+    return { ns, slug, canonicalUrl };
+  } catch {
+    return { ns: null, slug: null, canonicalUrl: null };
+  }
+}
+
+function extractModelscopeTarget(url: string): { owner: string | null; slug: string | null; canonicalUrl: string | null } {
+  if (!url || HOSTILE_URL_CHARS_RE.test(url) || ENCODED_TRAVERSAL_URL_RE.test(url)) {
+    return { owner: null, slug: null, canonicalUrl: null };
+  }
+  try {
+    const u = new URL(url.trim());
+    if (u.protocol !== "https:" || !/^(?:www\.)?modelscope\.cn$/i.test(u.hostname)) {
+      return { owner: null, slug: null, canonicalUrl: null };
+    }
+    const segs = u.pathname.split("/").filter(Boolean);
+    if (segs.length !== 3 || segs[0]?.toLowerCase() !== "skills") {
+      return { owner: null, slug: null, canonicalUrl: null };
+    }
+    const owner = decodeURIComponent(segs[1] ?? "");
+    const slug = decodeURIComponent(segs[2] ?? "");
+    if (!SAFE_MS_OWNER_RE.test(owner) || !isSafeClawhubSlug(slug)) {
+      return { owner: null, slug: null, canonicalUrl: null };
+    }
+    return { owner, slug, canonicalUrl: `https://modelscope.cn/skills/${encodeURIComponent(owner)}/${slug}` };
+  } catch {
+    return { owner: null, slug: null, canonicalUrl: null };
+  }
+}
+
+const HOSTILE_URL_CHARS_RE = /[\u0000-\u001f\u007f\s;&|`$<>(){}'"!\\*?[\]]/;
+const ENCODED_TRAVERSAL_URL_RE = /%(?:2e|2f|5c|00)/i;
+
+function extractGithubInstallTarget(url: string): {
+  owner: string;
+  repo: string;
+  targetUrl: string;
+  pinned: boolean;
+} | null {
+  if (!url || HOSTILE_URL_CHARS_RE.test(url) || ENCODED_TRAVERSAL_URL_RE.test(url)) return null;
+  const schemeEnd = url.indexOf("://");
+  if (schemeEnd > 0) {
+    const pathStart = url.indexOf("/", schemeEnd + 3);
+    if (pathStart >= 0 && url.slice(pathStart).split("/").some((seg) => seg === "." || seg === "..")) {
+      return null;
+    }
+  }
   try {
     const u = new URL(url);
+    if (u.protocol !== "https:") return null;
+    if (u.username || u.password) return null;
+    if (u.port && u.port !== "443") return null;
+    if (u.search || u.hash) return null;
     if (!/^(?:www\.)?github\.com$/i.test(u.hostname)) return null;
     const segs = u.pathname.split("/").filter(Boolean);
     if (segs.length < 2) return null;
+    if (segs.length > 2 && segs[2] !== "blob" && segs[2] !== "tree") return null;
     const owner = segs[0] ?? "";
     const repo = (segs[1] ?? "").replace(/\.git$/i, "");
     if (!SAFE_GH_SEG_RE.test(owner) || !SAFE_GH_SEG_RE.test(repo) || owner.includes("..") || repo.includes("..")) {
       return null;
     }
-    return `https://github.com/${owner}/${repo}.git`;
+    let ref: string | null = null;
+    let dirSegs: string[] = [];
+    if (segs.length >= 4 && (segs[2] === "blob" || segs[2] === "tree")) {
+      const candidateRef = segs[3] ?? "";
+      if (!SAFE_SKILL_PATH_SEG_RE.test(candidateRef) || candidateRef.startsWith("-")) return null;
+      ref = candidateRef;
+      const tail = segs.slice(4);
+      if (segs[2] === "blob" && tail.length > 0 && /\.md$/i.test(tail[tail.length - 1] ?? "")) {
+        tail.pop();
+      }
+      if (tail.some((s) => !SAFE_SKILL_PATH_SEG_RE.test(s) || s === "." || s === "..")) {
+        return null;
+      }
+      dirSegs = tail;
+    }
+    const pinned = Boolean(ref && COMMIT_SHA_40_RE.test(ref));
+    const targetUrl =
+      ref && dirSegs.length > 0
+        ? `https://github.com/${owner}/${repo}/tree/${ref}/${dirSegs.join("/")}`
+        : ref
+          ? `https://github.com/${owner}/${repo}/tree/${ref}`
+          : `https://github.com/${owner}/${repo}`;
+    return { owner, repo, targetUrl, pinned };
   } catch {
     return null;
   }
 }
 
+const STRICT_ISO_DATE_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+function isValidIsoTimestamp(raw: string): boolean {
+  const m = STRICT_ISO_DATE_RE.exec(raw);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const ms = Date.parse(raw);
+  if (Number.isNaN(ms)) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() + 1 === month && check.getUTCDate() === day;
+}
+
+export function resolveUpstreamUpdatedAt(
+  publishedAt: string | null | undefined,
+  fetchedAtValues: readonly (string | null | undefined)[],
+): string | null {
+  if (!publishedAt) return null;
+  const trimmed = publishedAt.trim();
+  if (!isValidIsoTimestamp(trimmed)) return null;
+  const validFetches = fetchedAtValues
+    .map((v) => v?.trim() ?? "")
+    .filter((v) => isValidIsoTimestamp(v));
+  if (validFetches.length === 0) return null;
+  const pubMs = Date.parse(trimmed);
+  const maxFetchMs = Math.max(...validFetches.map((f) => Date.parse(f)));
+  const maxAllowedMs = Math.min(Date.now(), maxFetchMs) + 86_400_000;
+  if (!Number.isFinite(pubMs) || pubMs > maxAllowedMs) return null;
+  const matchesAnyCrawlTime = validFetches.some((f) => {
+    if (f === trimmed) return true;
+    const fMs = Date.parse(f);
+    return Number.isFinite(pubMs) && Number.isFinite(fMs) && Math.abs(pubMs - fMs) <= 5000;
+  });
+  if (matchesAnyCrawlTime) return null;
+  return trimmed;
+}
+
 export function deriveInstallSummaryFromSources(
   sources: readonly SourceInstallInput[],
   primaryVersionId: string,
+  agent?: string | null,
 ): { readiness: SkillCardInstallReadiness; methods: SkillCardInstallMethod[] } {
-  const methods: SkillCardInstallMethod[] = [];
+  const trimmedAgent = agent ? agent.trim() : "";
+  const safeAgent: TargetAgent | null =
+    trimmedAgent && SUPPORTED_AGENT_SET.has(trimmedAgent) ? (trimmedAgent as TargetAgent) : null;
+  const agentDir = safeAgent ? AGENT_SKILLS_DIR[safeAgent] : null;
+  const rawEntries: {
+    method: SkillCardInstallMethod;
+    isBenchmark: boolean;
+    isAggregatorOrBackup: boolean;
+    stars: number;
+    downloads: number;
+  }[] = [];
   const seen = new Set<string>();
+  const ordered = [...sources].sort(
+    (a, b) =>
+      Number(b.versionId === primaryVersionId) - Number(a.versionId === primaryVersionId) ||
+      (b.stars ?? 0) - (a.stars ?? 0) ||
+      (b.downloads ?? 0) - (a.downloads ?? 0),
+  );
 
-  for (const src of sources) {
+  for (const src of ordered) {
     const platform = src.platform.toLowerCase();
     const matchesPrimary = src.versionId === primaryVersionId;
-    if (platform === "github") {
-      const cloneUrl = extractGithubCloneUrl(src.url);
-      const key = `github:${cloneUrl ?? src.url}`;
+    const normMirrorUrl = normalizeUrlForMirrorCheck(src.url);
+    const isBenchmark = BENCHMARK_MIRROR_RE.test(normMirrorUrl);
+    const isAggregatorOrBackup = AGGREGATOR_OR_BACKUP_MIRROR_RE.test(normMirrorUrl);
+    const stars = typeof src.stars === "number" && Number.isFinite(src.stars) ? src.stars : 0;
+    const downloads = typeof src.downloads === "number" && Number.isFinite(src.downloads) ? src.downloads : 0;
+    const cleanAuthor =
+      src.author && src.author.trim() && src.author.trim().toLowerCase() !== "unknown" ? src.author.trim() : null;
+    const ghTarget =
+      platform === "github" || platform === "skillssh" || platform === "skillsmp" || platform === "agentskill"
+        ? extractGithubInstallTarget(src.url)
+        : null;
+    if (platform === "github" || ghTarget) {
+      const key = `github:${ghTarget ? `${ghTarget.owner.toLowerCase()}/${ghTarget.repo.toLowerCase()}` : src.url}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      methods.push({
-        source: "github",
-        matchesPrimaryVersion: matchesPrimary,
-        command: cloneUrl ? `git clone --depth 1 ${cloneUrl}` : null,
-        sourceUrl: src.url,
+      const agentSuffix = safeAgent ? ` -a ${safeAgent}` : "";
+      rawEntries.push({
+        isBenchmark,
+        isAggregatorOrBackup,
+        stars,
+        downloads,
+        method: {
+          source: "github",
+          publisher: ghTarget?.owner ?? cleanAuthor,
+          pinned: ghTarget?.pinned ?? false,
+          matchesPrimaryVersion: matchesPrimary,
+          command: ghTarget ? `npx skills add ${ghTarget.targetUrl}${agentSuffix}` : null,
+          sourceUrl: ghTarget?.targetUrl ?? src.url,
+        },
       });
     } else if (platform === "clawhub") {
-      const slug = extractClawhubSlug(src.url, src.rawId);
-      const key = `clawhub:${slug ?? src.url}`;
+      const ch = extractClawhubTarget(src.url, src.rawId);
+      const key = ch.slug
+        ? `clawhub:${(ch.owner ?? "").toLowerCase()}/${ch.slug.toLowerCase()}`
+        : `clawhub:${src.url}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      methods.push({
-        source: "clawhub",
-        matchesPrimaryVersion: matchesPrimary,
-        command: slug ? `npx -y clawhub@latest install ${slug} --workdir . --no-input` : null,
-        sourceUrl: src.url,
+      const dirFlag = safeAgent && safeAgent !== "openclaw" && agentDir ? ` --dir ${agentDir}` : "";
+      const cmd =
+        safeAgent === "openclaw" && ch.owner && ch.slug
+          ? `openclaw skills install @${ch.owner}/${ch.slug}`
+          : ch.slug
+            ? `npx -y clawhub@latest install ${ch.slug} --workdir .${dirFlag} --no-input`
+            : null;
+      rawEntries.push({
+        isBenchmark,
+        isAggregatorOrBackup,
+        stars,
+        downloads,
+        method: {
+          source: "clawhub",
+          publisher: ch.owner ?? cleanAuthor,
+          matchesPrimaryVersion: matchesPrimary,
+          command: cmd,
+          sourceUrl: ch.owner && ch.slug ? `https://clawhub.ai/${ch.owner}/${ch.slug}` : src.url,
+        },
       });
     } else if (platform === "skillhub") {
-      const key = `skillhub:${src.url}`;
+      const sh = extractSkillhubTarget(src.url);
+      const key = `skillhub:${sh.canonicalUrl ?? src.url}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      methods.push({
-        source: "skillhub",
-        matchesPrimaryVersion: matchesPrimary,
-        command: null,
-        sourceUrl: src.url,
-        cliBootstrap: "skillhub CLI required; see upstream sourceUrl for installation instructions",
+      const skillhubDir = agentDir ?? "YOUR_SKILLS_DIR";
+      rawEntries.push({
+        isBenchmark,
+        isAggregatorOrBackup,
+        stars,
+        downloads,
+        method: {
+          source: "skillhub",
+          publisher: sh.ns ?? cleanAuthor,
+          matchesPrimaryVersion: matchesPrimary,
+          command: sh.slug ? `skillhub install ${sh.slug} --dir ${skillhubDir}` : null,
+          sourceUrl: sh.canonicalUrl ?? src.url,
+          cliBootstrap: "Requires SkillHub CLI (https://skillhub.cn/install/skillhub.md)",
+        },
+      });
+    } else if (platform === "modelscope") {
+      const ms = extractModelscopeTarget(src.url);
+      const key = `modelscope:${ms.canonicalUrl ?? src.url}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rawEntries.push({
+        isBenchmark,
+        isAggregatorOrBackup,
+        stars,
+        downloads,
+        method: {
+          source: "modelscope",
+          publisher: ms.owner ? ms.owner.replace(/^@/, "") : cleanAuthor,
+          matchesPrimaryVersion: matchesPrimary,
+          command: ms.owner && ms.slug ? `modelscope skills add ${ms.owner}/${ms.slug}` : null,
+          sourceUrl: ms.canonicalUrl ?? src.url,
+          cliBootstrap: "Requires ModelScope CLI (https://modelscope.cn/skills)",
+        },
       });
     } else {
       const key = `${platform}:${src.url}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      methods.push({
-        source: platform,
-        matchesPrimaryVersion: matchesPrimary,
-        command: null,
-        sourceUrl: src.url,
+      rawEntries.push({
+        isBenchmark,
+        isAggregatorOrBackup,
+        stars,
+        downloads,
+        method: {
+          source: platform,
+          publisher: cleanAuthor,
+          matchesPrimaryVersion: matchesPrimary,
+          command: null,
+          sourceUrl: src.url,
+        },
       });
     }
   }
 
-  methods.sort((a, b) => {
-    const score = (m: SkillCardInstallMethod): number => {
-      let s = m.matchesPrimaryVersion ? 100 : 0;
-      if (m.source === "clawhub" && m.command) s += 30;
-      else if (m.source === "github" && m.command) s += 25;
-      else if (m.command) s += 15;
-      return s;
-    };
-    return score(b) - score(a);
+  const hasInstallableNonBenchmark = rawEntries.some((e) => !e.isBenchmark && e.method.command !== null);
+  const nonBenchEntries = hasInstallableNonBenchmark ? rawEntries.filter((e) => !e.isBenchmark) : rawEntries;
+  const hasInstallableClean = nonBenchEntries.some((e) => !e.isAggregatorOrBackup && e.method.command !== null);
+  const cleanEntries = hasInstallableClean
+    ? nonBenchEntries.filter((e) => !e.isAggregatorOrBackup)
+    : nonBenchEntries;
+
+  const primaryPlatformsWithCmd = new Set(
+    cleanEntries.filter((e) => e.method.matchesPrimaryVersion && e.method.command !== null).map((e) => e.method.source),
+  );
+  const hasAnyPrimaryCmd = primaryPlatformsWithCmd.size > 0;
+  const prunedEntries = cleanEntries.filter((e) => {
+    if (e.method.matchesPrimaryVersion) return true;
+    if (primaryPlatformsWithCmd.has(e.method.source)) return false;
+    if (hasAnyPrimaryCmd && e.method.command === null) return false;
+    return true;
   });
 
-  const matchingWithCmd = methods.filter((m) => m.matchesPrimaryVersion && m.command);
-  const anyWithCmd = methods.filter((m) => m.command);
+  const score = (m: SkillCardInstallMethod): number => {
+    let s = m.matchesPrimaryVersion ? 100 : 0;
+    if (m.command) s += 50;
+    if (m.source === "github" && m.command) s += m.pinned ? 35 : 28;
+    else if (m.source === "clawhub" && m.command) s += 30;
+    else if (m.command) s += 15;
+    return s;
+  };
+  prunedEntries.sort(
+    (a, b) => score(b.method) - score(a.method) || b.stars - a.stars || b.downloads - a.downloads,
+  );
+
+  const selectedEntries: typeof prunedEntries = [];
+  let nonPrimaryIncluded = 0;
+  for (const entry of prunedEntries) {
+    if (selectedEntries.length >= 4) break;
+    if (!entry.method.matchesPrimaryVersion && hasAnyPrimaryCmd) {
+      if (nonPrimaryIncluded >= 1) continue;
+      nonPrimaryIncluded++;
+    }
+    selectedEntries.push(entry);
+  }
+  const selectedMethods = selectedEntries.map((e) => e.method);
+  const matchingWithCmd = selectedMethods.filter((m) => m.matchesPrimaryVersion && m.command);
   let readiness: SkillCardInstallReadiness = "unavailable";
   if (matchingWithCmd.some((m) => m.source === "github")) readiness = "direct_git";
   else if (matchingWithCmd.some((m) => m.source === "clawhub")) readiness = "npx_zero_install";
-  else if (anyWithCmd.some((m) => m.source === "github")) readiness = "direct_git";
-  else if (anyWithCmd.some((m) => m.source === "clawhub")) readiness = "npx_zero_install";
-  else if (methods.some((m) => m.cliBootstrap)) readiness = "needs_cli_bootstrap";
+  else if (selectedMethods.some((m) => m.command || m.cliBootstrap)) readiness = "needs_cli_bootstrap";
 
-  return { readiness, methods: methods.slice(0, 4) };
+  return { readiness, methods: selectedMethods };
 }
 
-export function renderMiniSkillCardMarkdown(card: SkillCardV1): string {
+export interface MiniSkillCardRenderMeta {
+  versionLabel?: string | null;
+  license?: string | null;
+  author?: string | null;
+  downloads?: number;
+  installs?: number;
+  stars?: number;
+  sourceCount?: number;
+  versionCount?: number;
+  agentOmitted?: boolean;
+  totalCredentials?: number;
+  totalConfigEnvVars?: number;
+  totalOutboundHosts?: number;
+}
+
+const MODE_LABELS: Record<SkillCardMode, string> = {
+  runnable_script: "Runnable script",
+  api_or_cli_guide: "API / CLI guide (no bundled script)",
+  methodology_guide: "Methodology guide (no executable code)",
+  mcp_server: "MCP-backed workflow",
+  library_wrapper: "Library / CLI wrapper",
+  prompt_guide: "Prompt guide (no scripts)",
+};
+
+const DATA_INPUT_LABELS: Record<SkillCardDataInput, string> = {
+  built_in_fetcher: "fetches live data directly",
+  requires_user_data: "uses user-supplied files/data",
+  hybrid: "fetches live data + uses user input",
+  not_applicable: "methodology / no fixed data flow",
+  none: "offline / conceptual",
+};
+
+const ACCESS_TIER_LABELS: Record<SkillCardAccessTier, string> = {
+  free: "free / no API key required (per docs)",
+  free_with_key: "free with API key or account (per docs)",
+  freemium: "freemium — free tier with paid plan or quota limits (per docs)",
+  paid: "paid third-party service/key required (per docs)",
+};
+
+const ANALYSIS_SCOPE_LABELS: Record<SkillCardAnalysisScope, string> = {
+  static_and_ai: "Static scan + AI summary of bundled scripts & SKILL.md (not runtime-tested or security-certified)",
+  static_scripts_only: "Static file scan only (bundled scripts not AI-reviewed or runtime-tested)",
+  doc_only: "SKILL.md only (no bundled scripts)",
+};
+
+const SIDE_EFFECT_LABELS: Record<SkillCardSideEffect, string> = {
+  read_only: "read-only",
+  local_write: "writes local files",
+  external_mutation: "external API / webhook mutation",
+  unverified: "unverified (bundled scripts not AI-reviewed)",
+};
+
+const LIVE_TRADING_LABELS: Record<SkillCardLiveTradingState, string> = {
+  none: "no trade/order execution",
+  paper_or_backtest: "paper/backtest simulation only",
+  live_broker_order: "live brokerage/exchange order execution",
+  unverified: "unverified live trading capability",
+};
+
+const IMPL_QUALITY_LABELS: Record<SkillCardImplQuality, string> = {
+  code_implementation: "code implementation",
+  doc_code_mismatch: "doc/code mismatch",
+  stub_or_mock: "stub or mock code",
+  no_code: "no bundled code (SKILL.md only)",
+  uninspected: "uninspected code",
+};
+
+const SECURITY_STATUS_LABELS: Record<SkillCardSecurityStatus, string> = {
+  clean: "no exfiltration or prompt-injection signals detected",
+  suspicious: "SUSPICIOUS SECURITY RISK DETECTED",
+  uninspected: "uninspected (bundled code not reviewed)",
+};
+
+const WARNING_LABELS: Record<string, string> = {
+  no_manifest_with_third_party_imports: "imports third-party packages without requirements.txt/package.json (install manually)",
+  mirror_missing_scripts: "upstream mirror differs from indexed primary version",
+  oversized_or_unextracted_scripts: "contains oversized or unextracted scripts",
+  pinned_hash_requirements_risk: "requirements use hash pinning",
+  references_hardcoded_local_path: "references hardcoded local file path",
+};
+
+function formatAssetClassLabel(raw: string): string {
+  if (raw === "fund_etf") return "fund/ETF";
+  return raw.replace(/_/g, " ");
+}
+
+function formatDataSources(card: SkillCardV1, totalOutboundHosts?: number): string {
+  const providers = card.domain.finance.dataProviders;
+  const hosts = card.runtime.outboundHosts;
+  const totalHosts = Math.max(hosts.length, totalOutboundHosts ?? 0);
+  if (providers.length > 0 && hosts.length > 0) {
+    const shown = hosts.slice(0, MAX_MD_OUTBOUND_HOSTS);
+    const hidden = totalHosts - shown.length;
+    const hostList = shown.join(", ") + (hidden > 0 ? ` (+${hidden} more)` : "");
+    return `${providers.join(", ")} (outbound hosts: ${hostList})`;
+  }
+  if (providers.length > 0) return providers.join(", ");
+  if (hosts.length > 0) {
+    const shown = hosts.slice(0, MAX_MD_OUTBOUND_HOSTS);
+    const hidden = totalHosts - shown.length;
+    return `Outbound hosts: ${shown.join(", ")}${hidden > 0 ? ` (+${hidden} more)` : ""}`;
+  }
+  return "None detected statically";
+}
+
+function sanitizeInlineMeta(raw: string | null | undefined, maxLen = 80): string | null {
+  if (!raw) return null;
+  const cleaned = sanitizeCardText(raw, maxLen)
+    .replace(/[`|#*_<>[\]()]/g, "")
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillCardRenderMeta): string {
+  const scriptLabel =
+    card.completeness.scriptsCount === 0
+      ? "SKILL.md only, no executable scripts"
+      : `${card.completeness.scriptsCount} ${card.completeness.scriptsCount === 1 ? "script" : "scripts"}, ${card.completeness.hasManifest ? "with dependency manifest" : "no dependency manifest"}`;
+  const assetsFormatted = card.domain.finance.assetClasses.map(formatAssetClassLabel).join(", ") || "general";
+  const marketsFormatted = card.domain.finance.markets.join(", ") || "GLOBAL";
+
   const lines: string[] = [
-    `# ${card.name} (\`${card.objectId}\`) — \`${card.completeness.status}\` · \`${card.runtime.accessTier}\` · \`${card.install.readiness}\``,
+    `# ${card.name} (\`${card.objectId}\`)`,
     "",
-    "## Purpose",
-    `- **Summary**: ${card.purpose.summary}`,
-    `- **Mode / Data**: \`${card.purpose.mode}\` · \`${card.purpose.dataInput}\` · Finance: \`${card.domain.finance.markets.join(", ") || "GLOBAL"}\` (\`${card.domain.finance.assetClasses.join(", ") || "general"}\`)`,
-    `- **Providers**: ${card.domain.finance.dataProviders.join(", ") || "None"}`,
   ];
+  if (card.purpose.summary) {
+    lines.push(`> ${card.purpose.summary}`, "");
+  }
+
+  const dataInputLabel =
+    card.purpose.executionMode === "api_or_cli_guide" && card.purpose.dataInput === "built_in_fetcher"
+      ? "fetches live data via external API/CLI"
+      : DATA_INPUT_LABELS[card.purpose.dataInput];
+
+  const nonNeutralPhilosophies = card.domain.finance.investmentPhilosophy.filter((p) => p !== "Neutral");
+  lines.push(
+    "## 1. Capability & Fit",
+    `- **Type**: ${MODE_LABELS[card.purpose.executionMode]} (${dataInputLabel}; ${scriptLabel})`,
+    `- **Scope**: Market: ${marketsFormatted} - Assets: ${assetsFormatted}`,
+    ...(nonNeutralPhilosophies.length > 0
+      ? [`- **Investment philosophy**: ${nonNeutralPhilosophies.join(", ")}`]
+      : []),
+    `- **Data sources**: ${formatDataSources(card, meta?.totalOutboundHosts)}`,
+  );
+  if (card.purpose.expectedInput) {
+    lines.push(`- **Expected input**: ${card.purpose.expectedInput}`);
+  }
+  if (card.purpose.sampleInput) {
+    lines.push(`- **Sample input**: ${card.purpose.sampleInput}`);
+  }
+  if (card.purpose.expectedOutput) {
+    lines.push(`- **Expected output**: ${card.purpose.expectedOutput}`);
+  }
 
   if (card.purpose.capabilities.length > 0) {
-    lines.push("- **Capabilities**:", ...card.purpose.capabilities.map((c) => `  - ${c}`));
+    lines.push("- **What it does**:", ...card.purpose.capabilities.map((c) => `  - ${c}`));
   }
   if (card.purpose.limitations.length > 0) {
-    lines.push("- **Limitations**:", ...card.purpose.limitations.map((l) => `  - ${l}`));
+    lines.push("- **Known limitations**:", ...card.purpose.limitations.map((l) => `  - ${l}`));
+  }
+
+  const sideText = `${SIDE_EFFECT_LABELS[card.runtime.mutationScope]}; ${LIVE_TRADING_LABELS[card.domain.finance.liveTrading]}${card.runtime.localWritePaths.length > 0 ? ` (local paths: ${card.runtime.localWritePaths.join(", ")})` : ""}`;
+  const secStatus: SkillCardSecurityStatus = card.completeness.securityStatus ?? (card.completeness.analysisScope === "static_scripts_only" ? "uninspected" : "clean");
+  const secLine =
+    secStatus === "suspicious" && card.completeness.securityNote
+      ? `${SECURITY_STATUS_LABELS.suspicious} — ${card.completeness.securityNote}`
+      : SECURITY_STATUS_LABELS[secStatus];
+  const implLabel = IMPL_QUALITY_LABELS[card.completeness.implementationQuality];
+  const implLine =
+    (card.completeness.implementationQuality === "doc_code_mismatch" ||
+      card.completeness.implementationQuality === "stub_or_mock") &&
+    card.completeness.docCodeDriftNote
+      ? `${implLabel} — ${card.completeness.docCodeDriftNote}`
+      : implLabel;
+  const caveatList = card.completeness.warnings
+    .filter(
+      (w) =>
+        w !== "source_zip_missing_locally" &&
+        w !== "stub_or_mock_script" &&
+        w !== "partial_or_hardcoded_script" &&
+        w !== "doc_code_mismatch",
+    )
+    .map((w) => WARNING_LABELS[w] ?? w.replace(/_/g, " "));
+  if (card.completeness.status === "no_manifest_deps_unverified" && caveatList.length === 0) {
+    caveatList.push("no dependency manifest bundled");
   }
 
   lines.push(
     "",
-    "## Completeness & Caveats",
-    `- **Status**: \`${card.completeness.status}\` (${card.completeness.scriptsCount} scripts, manifest: ${card.completeness.hasManifest ? "yes" : "no"}, quality: \`${card.completeness.implementationQuality}\`, verified via \`${card.completeness.verification}\`)`,
-    `- **Warnings**: ${card.completeness.warnings.join(", ") || "None"}`,
+    "## 2. Trust & Safety",
+    `- **Security**: ${secLine}`,
+    `- **Implementation**: ${implLine}`,
+    `- **Analyzed**: ${ANALYSIS_SCOPE_LABELS[card.completeness.analysisScope]}`,
+    `- **Mutation scope & live trading**: ${sideText}`,
   );
-  if (card.completeness.docCodeDriftDetected && card.completeness.docCodeDriftNote) {
-    lines.push(`- **Doc-Code Drift**: ${card.completeness.docCodeDriftNote}`);
+  if (caveatList.length > 0) {
+    lines.push(`- **Caveats**: ${caveatList.join("; ")}`);
   }
 
+  const totalCreds = Math.max(card.runtime.credentials.length, meta?.totalCredentials ?? 0);
+  const hiddenCreds = totalCreds - card.runtime.credentials.length;
   const credLine =
     card.runtime.credentials.length > 0
       ? card.runtime.credentials
           .map((c) => {
             const varPart = c.envVar ? `\`${c.envVar}\`` : c.authMechanism;
-            return `${c.provider} (${varPart}, ${c.required ? "REQUIRED" : "optional"}, ${c.accessTier})`;
+            const detail = c.rationale ? `, ${c.rationale}` : "";
+            return `${c.provider} (${varPart}, ${c.required ? "required" : "optional"}${detail})`;
           })
-          .join("; ")
+          .join("; ") + (hiddenCreds > 0 ? ` (+${hiddenCreds} more)` : "")
       : card.runtime.accessTier === "free"
-        ? "None required (`free`)"
-        : `No env var explicitly named statically (access tier: \`${card.runtime.accessTier}\` — verify key/account requirements)`;
+        ? "None required"
+        : "No credential env var named statically - verify provider key/account requirements";
 
-  const pkgs = [...card.runtime.packages.pip, ...card.runtime.packages.npm];
+  const pkgs = [...card.runtime.packageDependencies.pip, ...card.runtime.packageDependencies.npm];
+  const engineStr = card.runtime.scriptRuntimes.join(", ") || "none";
+  const shownPkgs = pkgs.slice(0, MAX_MD_PACKAGE_DEPS);
+  const hiddenPkgs = pkgs.length - shownPkgs.length;
+  const pkgStr =
+    shownPkgs.length > 0 ? shownPkgs.join(", ") + (hiddenPkgs > 0 ? ` (+${hiddenPkgs} more)` : "") : "none";
+  const extParts: string[] = [];
+  if (card.runtime.externalDependencies.mcps.length > 0) {
+    extParts.push(`MCP: ${card.runtime.externalDependencies.mcps.join(", ")}`);
+  }
+  if (card.runtime.externalDependencies.skills.length > 0) {
+    extParts.push(`Skills: ${card.runtime.externalDependencies.skills.join(", ")}`);
+  }
+  if (card.runtime.externalDependencies.cliTools.length > 0) {
+    extParts.push(`CLI: ${card.runtime.externalDependencies.cliTools.join(", ")}`);
+  }
+
   lines.push(
     "",
-    "## Runtime & Credentials",
-    `- **Engines**: ${card.runtime.engines.join(", ") || "none"} | **Packages (\`${card.runtime.packages.weight}\`)**: ${pkgs.join(", ") || "none"} | **OS Blockers**: ${card.runtime.packages.osBlockers.join("; ") || "None"}`,
+    "## 3. Requirements & Credentials",
+    `- **External API access**: ${ACCESS_TIER_LABELS[card.runtime.accessTier]}`,
     `- **Credentials**: ${credLine}`,
-    `- **Side Effects**: \`${card.runtime.sideEffects}\`${card.runtime.localWritePaths.length > 0 ? ` (${card.runtime.localWritePaths.join(", ")})` : ""} | **Execution Risk**: \`${card.domain.finance.executionRisk}\``,
-    "",
-    "## Install & Quick Start",
   );
+  if (card.runtime.configEnvVars.length > 0) {
+    const totalCfg = Math.max(card.runtime.configEnvVars.length, meta?.totalConfigEnvVars ?? 0);
+    const hiddenCfg = totalCfg - card.runtime.configEnvVars.length;
+    lines.push(
+      `- **Configuration**: ${card.runtime.configEnvVars.map((v) => `\`${v}\``).join(", ")}${hiddenCfg > 0 ? ` (+${hiddenCfg} more)` : ""} (non-secret runtime/identity env)`,
+    );
+  }
+  if (extParts.length > 0) {
+    lines.push(`- **External dependencies**: ${extParts.join("; ")}`);
+  }
+  lines.push(`- **Script runtimes**: ${engineStr}; package dependencies: ${pkgStr}`);
+  if (card.runtime.packageDependencies.systemRequirements.length > 0) {
+    lines.push(`- **System requirements (non-pip)**: ${card.runtime.packageDependencies.systemRequirements.join("; ")}`);
+  }
 
+  lines.push("", "## 4. Install & Source");
   if (card.install.methods.length > 0) {
-    for (const m of card.install.methods.slice(0, 2)) {
-      const parity = m.matchesPrimaryVersion ? "matches indexed version" : "version mismatch";
+    for (const m of card.install.methods.slice(0, 3)) {
+      const tags: string[] = [];
+      if (m.publisher) tags.push(`by ${m.publisher}`);
+      if (m.source === "github") {
+        tags.push(m.pinned ? "pinned commit" : "branch ref");
+      }
+      if (!m.matchesPrimaryVersion) {
+        tags.push("differs from indexed version");
+      }
+      const tagStr = tags.length > 0 ? ` (${tags.join(", ")})` : "";
       if (m.command) {
-        lines.push(`- **${m.source}** (${parity}): \`${m.command}\``);
+        lines.push(`- **${m.source}**${tagStr}: \`${m.command}\``);
+        if (m.sourceUrl && !m.command.includes(m.sourceUrl)) {
+          lines.push(`  - Source: ${m.sourceUrl}`);
+        }
       } else if (m.sourceUrl) {
-        lines.push(`- **${m.source}** (${parity}, link-only): ${m.sourceUrl}`);
+        lines.push(`- **${m.source}**${tagStr}: ${m.sourceUrl}`);
       }
       if (m.cliBootstrap) {
-        lines.push(`  - Bootstrap: \`${m.cliBootstrap}\``);
+        lines.push(`  - Prerequisite: ${m.cliBootstrap}`);
       }
     }
   } else {
-    lines.push("- **Install**: No verified install command available");
+    lines.push("- **Install**: No active upstream source available");
+  }
+  if (card.install.quickStartHints.length > 0) {
+    lines.push("- **Quick start**:", ...card.install.quickStartHints.map((h) => `  - \`${h}\``));
   }
 
-  if (card.install.quickStartHints.length > 0) {
-    lines.push("- **Quick Start**:", ...card.install.quickStartHints.map((h) => `  - \`${h}\``));
+  const infoParts: string[] = [];
+  const safeVersion = sanitizeInlineMeta(meta?.versionLabel, 40);
+  const safeLicense = sanitizeInlineMeta(meta?.license, 40);
+  const safeAuthor = sanitizeInlineMeta(meta?.author, 80);
+  if (safeVersion) infoParts.push(`version ${safeVersion}`);
+  if (safeLicense) infoParts.push(`license ${safeLicense}`);
+  if (safeAuthor) infoParts.push(`author ${safeAuthor}`);
+  if ((meta?.sourceCount ?? 0) > 1) infoParts.push(`${meta?.sourceCount} sources`);
+  if ((meta?.versionCount ?? 0) > 1) infoParts.push(`${meta?.versionCount} versions`);
+  if ((meta?.downloads ?? 0) > 0) infoParts.push(`${meta?.downloads} downloads`);
+  if ((meta?.stars ?? 0) > 0) infoParts.push(`${meta?.stars} stars`);
+  const idxDate = card.indexedAt.slice(0, 10);
+  const upDate = card.upstreamUpdatedAt ? card.upstreamUpdatedAt.slice(0, 10) : null;
+  if (upDate && upDate !== idxDate) {
+    infoParts.push(`upstream updated ${upDate} (indexed ${idxDate})`);
+  } else if (upDate) {
+    infoParts.push(`upstream updated ${upDate}`);
+  } else {
+    infoParts.push(`indexed ${idxDate}`);
+  }
+  if (infoParts.length > 0) {
+    lines.push(`- **Source info**: ${infoParts.join("; ")}`);
   }
 
   return sanitizeUtf16(lines.join("\n"));

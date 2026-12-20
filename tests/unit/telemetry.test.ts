@@ -28,6 +28,7 @@ describe("structured access telemetry and event logging", () => {
     expect(classifyClient("curl/8.7.1")).toEqual({ client: "curl" });
     expect(classifyClient("Googlebot/2.1")).toEqual({ client: "bot" });
     expect(classifyClient("Claude-Code-MCP/1.0")).toEqual({ client: "mcp-client" });
+    expect(classifyClient("GeminiCLI/0.1.0")).toEqual({ client: "mcp-client" });
 
     const webHeaders = new Headers({ "x-skillplexity-channel": "web", "user-agent": "Mozilla/5.0" });
     expect(detectChannel(webHeaders)).toBe("web");

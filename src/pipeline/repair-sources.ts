@@ -7,6 +7,7 @@ import { resolveV3DbPath, upsertFtsRow } from "../core/db.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import { normalizeForChecksum, sha256Hex } from "../crawlers/package.js";
 import { comparePrimaryVersion, isPlatformWrapperFile } from "../core/version-resolver.js";
+import { isLowTrustMirrorUrl } from "../core/skill-card.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -220,6 +221,7 @@ interface SourceRow {
   author: string;
   raw_id: string | null;
   downloads: number;
+  stars: number | null;
   fetched_at: string;
 }
 
@@ -305,7 +307,7 @@ export function repairV3Sources(
     const takedownUrls = loadTakedownUrls(db);
     const rows = db
       .prepare(
-        "SELECT id, object_id, version_id, platform, url, author, raw_id, downloads, fetched_at FROM object_sources ORDER BY id ASC",
+        "SELECT id, object_id, version_id, platform, url, author, raw_id, downloads, stars, fetched_at FROM object_sources ORDER BY id ASC",
       )
       .all() as unknown as SourceRow[];
 
@@ -347,6 +349,7 @@ export function repairV3Sources(
       platform: string;
       url: string;
       downloads: number;
+      stars: number;
       fetchedAt: string;
     }[] = [];
 
@@ -456,6 +459,7 @@ export function repairV3Sources(
         platform: plat,
         url: nextUrl,
         downloads: row.downloads || 0,
+        stars: typeof row.stars === "number" && Number.isFinite(row.stars) && row.stars > 0 ? row.stars : 0,
         fetchedAt: row.fetched_at || "",
       });
     }
@@ -513,6 +517,7 @@ export function repairV3Sources(
     const finalSurviving = survivingRows.filter((sr) => !deleteIds.has(sr.id));
     const sourcedVersionsByObj = new Map<string, Set<string>>();
     const distinctSourcesByObj = new Map<string, Set<string>>();
+    const maxStarsByObjVer = new Map<string, number>();
     for (const sr of finalSurviving) {
       let distinctSet = distinctSourcesByObj.get(sr.objectId);
       if (!distinctSet) {
@@ -527,6 +532,11 @@ export function repairV3Sources(
           sourcedVersionsByObj.set(sr.objectId, set);
         }
         set.add(sr.versionId);
+        if (sr.stars > 0 && !isLowTrustMirrorUrl(sr.url)) {
+          const key = `${sr.objectId}|${sr.versionId}`;
+          const prev = maxStarsByObjVer.get(key) ?? 0;
+          if (sr.stars > prev) maxStarsByObjVer.set(key, sr.stars);
+        }
       }
     }
 
@@ -573,12 +583,14 @@ export function repairV3Sources(
                 versionLabel: a.version_label,
                 authorFileCount: countAuthorFiles(a.file_tree_json),
                 downloads: a.downloads,
+                stars: maxStarsByObjVer.get(`${obj.object_id}|${a.version_id}`) ?? 0,
                 publishedAt: a.published_at,
               },
               {
                 versionLabel: b.version_label,
                 authorFileCount: countAuthorFiles(b.file_tree_json),
                 downloads: b.downloads,
+                stars: maxStarsByObjVer.get(`${obj.object_id}|${b.version_id}`) ?? 0,
                 publishedAt: b.published_at,
               },
             ),

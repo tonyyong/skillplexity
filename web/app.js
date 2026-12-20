@@ -357,6 +357,9 @@ const EN_DICT = {
     CN_A: "CN_A",
     HK: "HK",
     US: "US",
+    JP: "JP",
+    EU: "EU",
+    UK: "UK",
     CA: "CA",
     GLOBAL: "Global",
   },
@@ -364,18 +367,21 @@ const EN_DICT = {
     "": "Any asset class",
     stock: "Stock",
     fund_etf: "Fund / ETF",
+    reit: "REIT",
     bond: "Bond",
     option: "Option",
     futures: "Futures",
     commodity: "Commodity",
     crypto: "Crypto",
     fx: "FX",
+    macro: "Macro",
   },
   families: {
     "": "Any investment philosophy",
     value: "Value",
     growth: "Growth",
     indexing: "Indexing",
+    quantitative: "Quantitative",
     arbitrage: "Arbitrage",
     "market-timing": "Timing",
     charting: "Charting",
@@ -439,8 +445,8 @@ const EN_DICT = {
       json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
       opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
     },
-    toolSearchDesc: "Hybrid multilingual search with 7 investing filters plus pre-install card filters (mode, data input, side effects, execution risk, OS blockers).",
-    toolGetDesc: "Batch-inspect 1-5 skills, returning structured skill-card@1 JSON plus a standardized Mini Skill Card Markdown summary and verified install handoff.",
+    toolSearchDesc: "Goal-first multilingual investment skill search returning compact JSON triage cards (markets, asset classes, investment philosophy, data providers, access tier, execution mode, data input, install readiness, live trading, and OS dependencies).",
+    toolGetDesc: "Batch-inspect 1-5 skills, returning single-channel Mini Skill Card Markdown with startup inputs/outputs, security audit, runtime/credential requirements, and agent-tailored install commands.",
     opt3Step: "Option 3 · Custom Workflows & Evals",
     opt3Title: "Direct REST API",
     opt3Link: "Full API Reference →",
@@ -602,10 +608,10 @@ const lib = {
   page: 1,
 };
 
-const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "CA", "GLOBAL"];
-const LIB_ASSET_KEYS = ["", "stock", "fund_etf", "bond", "option", "futures", "commodity", "crypto", "fx"];
+const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL"];
+const LIB_ASSET_KEYS = ["", "stock", "fund_etf", "reit", "bond", "option", "futures", "commodity", "crypto", "fx", "macro"];
 const LIB_TYPE_KEYS = ["", "tool", "knowledge", "hybrid"];
-const LIB_FAMILY_KEYS = ["", "value", "growth", "indexing", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
+const LIB_FAMILY_KEYS = ["", "value", "growth", "indexing", "quantitative", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
 const LIB_ACCESS_TIER_KEYS = ["", "free", "free_with_key", "freemium", "paid"];
 const LIB_LANGUAGE_KEYS = ["", "en", "zh", "es", "fr", "ja", "ko", "other"];
 const LIB_UPDATED_KEYS = ["", "1d", "7d", "30d", "90d"];
@@ -1176,7 +1182,7 @@ function githubRepoUrl(repoOrUrl) {
 function objectSourceCard(os) {
   const sm = L().sourceMetaKeys || EN_DICT.sourceMetaKeys;
   const safe = safeUrl(os.url);
-  const ghRepo = os.platform === "github" || os.platform === "agentskill" || os.platform === "skillssh" ? githubRepoUrl(os.url) : null;
+  const ghRepo = os.platform === "github" || os.platform === "agentskill" || os.platform === "skillssh" || os.platform === "skillsmp" ? githubRepoUrl(os.url) : null;
   const metaRows = [
     [sm.platform, os.platform],
     [sm.url, os.url, safe],
@@ -1757,7 +1763,7 @@ function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
         continue;
       }
       if (!slug || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
-      const command = `${formatArgv(["skillhub", "install", slug])} --dir <skills-dir>`;
+      const command = `${formatArgv(["skillhub", "install", slug])} --dir YOUR_SKILLS_DIR`;
       if (seenCmd.has(command)) continue;
       seenCmd.add(command);
       options.push({
@@ -1800,9 +1806,16 @@ function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
     }
   }
 
+  const BENCHMARK_MIRROR_RE =
+    /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
+  const hasNonBenchmarkOption = options.some((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")));
+  const preferredOptions = hasNonBenchmarkOption
+    ? options.filter((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")))
+    : options;
+
   const deduped = [];
   const bestGhByRepo = new Map();
-  for (const opt of options) {
+  for (const opt of preferredOptions) {
     if (opt.isGitHub && opt.repoLabel) {
       const repoKey = opt.repoLabel.toLowerCase();
       const prev = bestGhByRepo.get(repoKey);

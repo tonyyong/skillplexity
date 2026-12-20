@@ -26,7 +26,7 @@ import {
 } from "../../src/crawlers/exclusions.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
 import { partitionStages } from "../../src/pipeline/daily-crawl.js";
-import { isInvestmentRelevant, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
+import { isInvestmentRelevant, isPureMcpServerWrapper, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
 import type { CanonicalSkill } from "../../src/identity/types.js";
 import {
   buildSkillhubKeywordUrl,
@@ -917,5 +917,51 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
       expect(spoofedScan.external_api.required).toBe(true);
       expect(spoofedScan.external_api.evidence.some((e) => e.detail.includes("ALPACA_API_KEY"))).toBe(true);
     }
+
+    expect(
+      isPureMcpServerWrapper(
+        "alpaca-mcp",
+        "# Alpaca MCP Server\nConfigure mcpServers in claude_desktop_config.json to connect.",
+        0,
+      ),
+    ).toBe(true);
+    expect(
+      isPureMcpServerWrapper(
+        "BOJ Statistical Data",
+        "---\nname: boj-mcp\n---\n# BOJ Data",
+        0,
+      ),
+    ).toBe(true);
+    expect(
+      isPureMcpServerWrapper(
+        "alpaca-mcp-helper",
+        "# Alpaca Workflow\nConfigure mcpServers in claude_desktop_config.json.",
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      isPureMcpServerWrapper(
+        "a-share-peer-comparison",
+        "# Peer Comparison\n```json\n{\"mcpServers\":{\"wind\":{}}}\n```\nBuilds peer valuation tables.",
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      isPureMcpServerWrapper(
+        "portfolio-mcp-workflow",
+        "# Portfolio Workflow\nUses MCP tools for portfolio attribution.",
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      isPureMcpServerWrapper(
+        "mcp-portfolio-workflow",
+        "# Portfolio Workflow\nUses MCP tools for portfolio attribution.",
+        0,
+      ),
+    ).toBe(false);
+    const tStart = Date.now();
+    expect(isPureMcpServerWrapper("regular-skill", `\n`.repeat(30_000), 0)).toBe(false);
+    expect(Date.now() - tStart).toBeLessThan(200);
   });
 });

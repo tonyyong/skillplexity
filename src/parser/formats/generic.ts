@@ -33,7 +33,7 @@ export function parseGenericSkill(raw: RawSkill): ParsedSkill {
   };
 }
 
-const DECORATIVE_HEADING_RE = /^[\u2500-\u257f=*_~#-]{4,}$/;
+const DECORATIVE_HEADING_RE = /^(?:[\u2500-\u257f=*_~#-]{4,}|#?\s*-\*-\s*coding\s*:.*-\*-|#!\/usr\/bin\/env\b.*)$/i;
 
 export function decodeEscapedUnicode(raw: string): string {
   if (!raw.includes("\\u")) return raw;
@@ -108,6 +108,16 @@ export function repairCorruptedSkillName(
   const decodedCurrent = decodeEscapedUnicode(currentName).trim();
   const baseName = decodedCurrent || currentName.trim();
   if (!skillMd) return baseName;
+  if (/^(?:skill|readme|index|unnamed skill)$/i.test(baseName) || DECORATIVE_HEADING_RE.test(baseName)) {
+    const cleanFm = frontmatterName ? cleanHeadingCandidate(frontmatterName) : null;
+    const extracted = extractCleanSkillTitle(skillMd, cleanFm);
+    if (extracted && !/^(?:skill|readme|index|unnamed skill)$/i.test(extracted) && !DECORATIVE_HEADING_RE.test(extracted)) {
+      return extracted;
+    }
+    if (cleanFm && !/^(?:skill|readme|index|unnamed skill)$/i.test(cleanFm) && !DECORATIVE_HEADING_RE.test(cleanFm)) {
+      return cleanFm;
+    }
+  }
   const rawMatch = skillMd.match(/^#\s+(.+)$/m);
   if (!rawMatch) return baseName;
   const rawHeading = rawMatch[1].trim();

@@ -230,17 +230,15 @@ export async function verifyCorpusMatrix(
           error?: unknown;
           result?: {
             isError?: boolean;
-            structuredContent?: { skills?: { card?: { schemaVersion?: string } }[] };
             content?: { type?: string; text?: string }[];
           };
         };
-        const firstCard = mcpJson.result?.structuredContent?.skills?.[0]?.card;
         const firstText = mcpJson.result?.content?.[0]?.text ?? "";
         if (
           mcpJson.error ||
           mcpJson.result?.isError ||
-          firstCard?.schemaVersion !== "skill-card@1" ||
-          !firstText.includes("## Purpose")
+          !firstText.includes("## 1. Capability & Fit") ||
+          !firstText.includes("## 4. Install & Source")
         ) {
           failures.push({ objectId, stage: "POST /mcp inspect_skills", detail: JSON.stringify(mcpJson) });
         }

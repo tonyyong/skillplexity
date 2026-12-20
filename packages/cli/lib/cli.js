@@ -9,22 +9,25 @@ export const DEFAULT_API_BASE = "https://skillplexity.com";
 export const REQUEST_TIMEOUT_MS = 15000;
 const MAX_REDIRECTS = 3;
 
-const VALID_MARKETS = new Set(["CN_A", "HK", "US", "CA", "GLOBAL"]);
+const VALID_MARKETS = new Set(["CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL"]);
 const VALID_ASSETS = new Set([
   "stock",
   "fund_etf",
+  "reit",
   "bond",
   "option",
   "futures",
   "commodity",
   "crypto",
   "fx",
+  "macro",
 ]);
 const VALID_TYPES = new Set(["tool", "knowledge", "hybrid"]);
 const VALID_FAMILIES = new Set([
   "value",
   "growth",
   "indexing",
+  "quantitative",
   "arbitrage",
   "market-timing",
   "charting",
@@ -305,9 +308,16 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
     }
   }
 
+  const BENCHMARK_MIRROR_RE =
+    /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
+  const hasNonBenchmarkOption = options.some((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")));
+  const preferredOptions = hasNonBenchmarkOption
+    ? options.filter((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")))
+    : options;
+
   const deduped = [];
   const bestGhByRepo = new Map();
-  for (const opt of options) {
+  for (const opt of preferredOptions) {
     if (opt.isGitHub) {
       const repoKey = opt.label.toLowerCase();
       const prev = bestGhByRepo.get(repoKey);
@@ -334,10 +344,10 @@ export function helpText(subcommand) {
       "Search or browse verified investment AI agent skills on Skillplexity.",
       "",
       "Options:",
-      "  --market <value>      CN_A | HK | US | CA | GLOBAL",
-      "  --asset <value>       stock | fund_etf | bond | option | futures | commodity | crypto | fx",
+      "  --market <value>      CN_A | HK | US | JP | EU | UK | CA | GLOBAL",
+      "  --asset <value>       stock | fund_etf | reit | bond | option | futures | commodity | crypto | fx | macro",
       "  --type <value>        tool | knowledge | hybrid",
-      "  --family <value>      value | growth | indexing | arbitrage | market-timing | charting | information | alternatives | Neutral",
+      "  --family <value>      value | growth | indexing | quantitative | arbitrage | market-timing | charting | information | alternatives | Neutral",
       "  --access-tier <value> free | free_with_key | freemium | paid",
       "  --lang <value>        en | zh | es | fr | ja | ko | other",
       "  --updated <value>     1d | 7d | 30d | 90d",

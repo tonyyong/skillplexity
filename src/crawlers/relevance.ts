@@ -84,6 +84,21 @@ export function loadDiscoveryQueries(dir = CURATION_DIR): DiscoveryQueries {
   }
 }
 
+const PURE_MCP_NAME_RE = /(?:^mcp[-_\s]?server\b|\bmcp\s+server\b|(?:^|[-_\s]|[^\x00-\x7F])mcp(?:[-_\s]+(?:server|tools?|skills?|connectors?|services?|setup))?(?:\s*\([^)]*\))?$)/i;
+const YAML_FRONTMATTER_RE = /^---\r?\n([\s\S]{0,1500}?)\r?\n---/;
+const FRONTMATTER_NAME_LINE_RE = /^[ \t]*name:[ \t]*["']?([^\n"']+)/m;
+
+export function isPureMcpServerWrapper(name: string, skillMd: string, scriptsCount = 0): boolean {
+  if (scriptsCount > 0) return false;
+  if (PURE_MCP_NAME_RE.test((name || "").trim())) return true;
+  const fm = YAML_FRONTMATTER_RE.exec(skillMd || "");
+  if (fm) {
+    const nm = FRONTMATTER_NAME_LINE_RE.exec(fm[1]);
+    if (nm && PURE_MCP_NAME_RE.test(nm[1].trim())) return true;
+  }
+  return false;
+}
+
 export function isInvestmentRelevant(text: string): boolean {
   const t = (text || "").normalize("NFC").toLowerCase();
   if (!t) return false;

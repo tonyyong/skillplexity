@@ -4,27 +4,44 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import type { SearchFilters } from "../core/search-engine.js";
 import {
+  computeObjectStars,
+  isV4CleanDb,
+  parseStringArray,
+  parseV4Credentials,
+  projectSkillCardFromV4,
+  type V4ObjectRow,
+  type V4SourceRow,
+  type V4VersionRow,
+} from "../core/schema-v4.js";
+import {
+  capCardRuntimeArrays,
   compileSkillCardV1,
   deriveInstallSummaryFromSources,
   detectDocSafetySignals,
   extractStaticFacts,
+  isConfigOnlyEnvVar,
   isValidSkillCardV1,
+  normalizeDataInput,
+  normalizeImplQuality,
   renderMiniSkillCardMarkdown,
+  resolveUpstreamUpdatedAt,
   sanitizeQuickStartHint,
   SKILL_CARD_ACCESS_TIERS,
+  SKILL_CARD_ANALYSIS_SCOPES,
   SKILL_CARD_AUTH_MECHANISMS,
   SKILL_CARD_COMPLETENESS_STATUSES,
   SKILL_CARD_DATA_INPUTS,
   SKILL_CARD_EVIDENCE_SOURCES,
-  SKILL_CARD_EXECUTION_RISKS,
   SKILL_CARD_IMPL_QUALITIES,
   SKILL_CARD_INSTALL_READINESSES,
+  SKILL_CARD_LIVE_TRADING_STATES,
   SKILL_CARD_MODES,
   SKILL_CARD_SCHEMA_VERSION,
+  SKILL_CARD_SECURITY_STATUSES,
   SKILL_CARD_SIDE_EFFECTS,
-  type SkillCardExecutionRisk,
-  type SkillCardSideEffect,
+  type SkillCardLlmSemantics,
   type SkillCardV1,
+  validateSkillCardSemantics,
 } from "../core/skill-card.js";
 import {
   SUPPORTED_AGENTS,
@@ -32,68 +49,22 @@ import {
   type TargetAgent,
 } from "./install.js";
 import { extractClientKey, type SlidingWindowRateLimiter } from "./rate-limit.js";
-import { compactFilters, type TelemetryLogger } from "./telemetry.js";
+import { type TelemetryLogger } from "./telemetry.js";
 import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 const ALLOWED_METHODS = new Set(["POST", "GET", "DELETE", "OPTIONS"]);
 
-const MARKETS = ["CN_A", "HK", "US", "CA", "GLOBAL"] as const;
-const ASSET_CLASSES = [
-  "stock",
-  "fund_etf",
-  "bond",
-  "option",
-  "futures",
-  "commodity",
-  "crypto",
-  "fx",
-] as const;
-const CONTENT_TYPES = ["tool", "knowledge", "hybrid"] as const;
-const FAMILIES = [
-  "value",
-  "growth",
-  "indexing",
-  "arbitrage",
-  "market-timing",
-  "charting",
-  "information",
-  "alternatives",
-  "Neutral",
-] as const;
-const AUTH_TIERS = ["no", "optional", "yes"] as const;
-const ACCESS_TIERS = ["free", "free_with_key", "freemium", "paid"] as const;
-const LANGUAGES = ["en", "zh", "es", "fr", "ja", "ko", "other"] as const;
-const UPDATED_WITHINS = ["1d", "7d", "30d", "90d"] as const;
-
-const SIDE_EFFECT_ORDER: Record<SkillCardSideEffect, number> = {
-  read_only: 0,
-  local_write: 1,
-  unverified: 2,
-  external_mutation: 3,
-};
-
-const EXECUTION_RISK_ORDER: Record<SkillCardExecutionRisk, number> = {
-  none: 0,
-  paper_or_backtest: 1,
-  unverified: 2,
-  live_broker_order: 3,
-};
-
-const COMPACT_CARD_SCHEMA = z
-  .object({
-    mode: z.enum(SKILL_CARD_MODES),
-    dataInput: z.enum(SKILL_CARD_DATA_INPUTS),
-    completenessStatus: z.enum(SKILL_CARD_COMPLETENESS_STATUSES),
-    engines: z.array(z.string()),
-    osBlockers: z.array(z.string()),
-    sideEffects: z.enum(SKILL_CARD_SIDE_EFFECTS),
-    executionRisk: z.enum(SKILL_CARD_EXECUTION_RISKS),
-    credentialsCount: z.number().int(),
-    installReadiness: z.enum(SKILL_CARD_INSTALL_READINESSES),
-    verification: z.enum(["static_only", "hybrid_static_llm"]),
-  })
-  .strict();
+interface CompactCard {
+  executionMode: SkillCardV1["purpose"]["executionMode"];
+  dataInput: SkillCardV1["purpose"]["dataInput"];
+  installReadiness: SkillCardV1["install"]["readiness"];
+  investmentPhilosophy?: string[];
+  dataProviders?: string[];
+  liveTrading?: SkillCardV1["domain"]["finance"]["liveTrading"];
+  implementationQuality?: "doc_code_mismatch" | "uninspected";
+  systemRequirements?: string[];
+}
 
 const SEARCH_INPUT_SCHEMA = z
   .object({
@@ -101,93 +72,18 @@ const SEARCH_INPUT_SCHEMA = z
       .string()
       .trim()
       .min(1)
-      .max(500)
-      .describe("Search query in English or Chinese describing the investment task or tool (1..500 chars)."),
-    market: z.enum(MARKETS).optional().describe("Filter by target market (CN_A, HK, US, CA, GLOBAL)."),
-    assetClass: z
-      .enum(ASSET_CLASSES)
-      .optional()
-      .describe("Filter by asset class (stock, fund_etf, bond, option, futures, commodity, crypto, fx)."),
-    contentType: z
-      .enum(CONTENT_TYPES)
-      .optional()
-      .describe("Filter by content type: tool (executable scripts), knowledge (guides/prompts), or hybrid."),
-    family: z.enum(FAMILIES).optional().describe("Filter by investment strategy family."),
-    authTier: z
-      .enum(AUTH_TIERS)
-      .optional()
-      .describe("Filter by authentication requirement: no, optional, or yes."),
-    accessTier: z
-      .enum(ACCESS_TIERS)
-      .optional()
-      .describe("Filter by third-party API/data access tier: free, free_with_key, freemium, or paid."),
-    language: z
-      .enum(LANGUAGES)
-      .optional()
-      .describe("Filter by primary skill documentation language (en, zh, es, fr, ja, ko, other)."),
-    updatedWithin: z
-      .enum(UPDATED_WITHINS)
-      .optional()
-      .describe("Filter by recency window (1d, 7d, 30d, 90d)."),
-    mode: z
-      .enum(SKILL_CARD_MODES)
-      .optional()
-      .describe("Filter by execution mode: runnable_script, library_wrapper, prompt_guide, or mcp_server."),
-    dataInput: z
-      .enum(SKILL_CARD_DATA_INPUTS)
-      .optional()
-      .describe("Filter by data input pattern: built_in_fetcher, requires_user_data, hybrid, or none."),
-    maxSideEffects: z
-      .enum(SKILL_CARD_SIDE_EFFECTS)
-      .optional()
-      .describe("Upper bound on side effects: read_only <= local_write <= unverified <= external_mutation."),
-    maxExecutionRisk: z
-      .enum(SKILL_CARD_EXECUTION_RISKS)
-      .optional()
-      .describe("Upper bound on trading risk: none <= paper_or_backtest <= unverified <= live_broker_order."),
-    excludeOsBlockers: z
-      .boolean()
-      .optional()
-      .describe("When true, exclude skills with OS-level binary or system library blockers."),
-    page: z.number().int().min(1).default(1).describe("1-based page number (integer >= 1, default 1)."),
+      .max(300)
+      .describe(
+        "Short core investing goal (market + asset class + task, 3-12 words; 1..300 chars). Do NOT pack negative filters (e.g. 'no API key', 'exclude docs') into query.",
+      ),
+    page: z.number().int().min(1).max(10).default(1).describe("1-based page number (integer 1..10, default 1)."),
     limit: z
       .number()
       .int()
       .min(1)
       .max(20)
-      .default(5)
-      .describe("Results per page (integer 1..20, default 5)."),
-  })
-  .strict();
-
-const SEARCH_OUTPUT_SCHEMA = z
-  .object({
-    results: z.array(
-      z
-        .object({
-          objectId: z.string(),
-          versionId: z.string(),
-          name: z.string(),
-          summary: z.string(),
-          versionLabel: z.string().nullable(),
-          accessTier: z.string(),
-          authTier: z.string(),
-          language: z.string(),
-          likelihood: z.number().optional(),
-          card: COMPACT_CARD_SCHEMA,
-        })
-        .strict(),
-    ),
-    page: z.number().int(),
-    hasMore: z.boolean(),
-    abstained: z.boolean(),
-    zeroHitDiagnostics: z
-      .object({
-        unfilteredMatchCount: z.number().int(),
-        filteredOutByCardConstraints: z.number().int(),
-      })
-      .strict()
-      .optional(),
+      .default(8)
+      .describe("Results per page (integer 1..20, default 8)."),
   })
   .strict();
 
@@ -198,15 +94,18 @@ const SKILL_CARD_V1_SCHEMA = z
     versionId: z.string(),
     name: z.string(),
     language: z.string(),
+    upstreamUpdatedAt: z.string().nullable(),
     indexedAt: z.string(),
     purpose: z
       .object({
         summary: z.string(),
+        expectedInput: z.string().optional(),
+        sampleInput: z.string().optional(),
+        expectedOutput: z.string().optional(),
         capabilities: z.array(z.string()),
         limitations: z.array(z.string()),
-        mode: z.enum(SKILL_CARD_MODES),
+        executionMode: z.enum(SKILL_CARD_MODES),
         dataInput: z.enum(SKILL_CARD_DATA_INPUTS),
-        tags: z.array(z.string()),
       })
       .strict(),
     completeness: z
@@ -218,20 +117,21 @@ const SKILL_CARD_V1_SCHEMA = z
         implementationQuality: z.enum(SKILL_CARD_IMPL_QUALITIES),
         docCodeDriftDetected: z.boolean(),
         docCodeDriftNote: z.string(),
+        securityStatus: z.enum(SKILL_CARD_SECURITY_STATUSES),
+        securityNote: z.string(),
         warnings: z.array(z.string()),
-        verification: z.enum(["static_only", "hybrid_static_llm"]),
+        analysisScope: z.enum(SKILL_CARD_ANALYSIS_SCOPES),
       })
       .strict(),
     runtime: z
       .object({
-        engines: z.array(z.string()),
-        packages: z
+        scriptRuntimes: z.array(z.string()),
+        packageDependencies: z
           .object({
-            weight: z.enum(["light", "medium", "heavy"]),
             hasManifest: z.boolean(),
             pip: z.array(z.string()),
             npm: z.array(z.string()),
-            osBlockers: z.array(z.string()),
+            systemRequirements: z.array(z.string()),
           })
           .strict(),
         accessTier: z.enum(SKILL_CARD_ACCESS_TIERS),
@@ -248,8 +148,16 @@ const SKILL_CARD_V1_SCHEMA = z
             })
             .strict(),
         ),
-        domains: z.array(z.string()),
-        sideEffects: z.enum(SKILL_CARD_SIDE_EFFECTS),
+        configEnvVars: z.array(z.string()),
+        externalDependencies: z
+          .object({
+            mcps: z.array(z.string()),
+            skills: z.array(z.string()),
+            cliTools: z.array(z.string()),
+          })
+          .strict(),
+        outboundHosts: z.array(z.string()),
+        mutationScope: z.enum(SKILL_CARD_SIDE_EFFECTS),
         localWritePaths: z.array(z.string()),
       })
       .strict(),
@@ -260,6 +168,8 @@ const SKILL_CARD_V1_SCHEMA = z
           z
             .object({
               source: z.string(),
+              publisher: z.string().nullable().optional(),
+              pinned: z.boolean().optional(),
               matchesPrimaryVersion: z.boolean(),
               command: z.string().nullable(),
               sourceUrl: z.string().nullable(),
@@ -276,9 +186,9 @@ const SKILL_CARD_V1_SCHEMA = z
           .object({
             markets: z.array(z.string()),
             assetClasses: z.array(z.string()),
-            family: z.string(),
+            investmentPhilosophy: z.array(z.string()),
             dataProviders: z.array(z.string()),
-            executionRisk: z.enum(SKILL_CARD_EXECUTION_RISKS),
+            liveTrading: z.enum(SKILL_CARD_LIVE_TRADING_STATES),
           })
           .strict(),
       })
@@ -292,87 +202,20 @@ const INSPECT_SKILLS_INPUT_SCHEMA = z
       .array(z.string().trim().min(1).max(200))
       .min(1)
       .max(5)
-      .describe("1 to 5 canonical objectIds returned by search_skills."),
+      .describe("1..5 canonical objectIds from search_skills (prefer 2-3 per call)."),
     versionId: z
       .string()
       .trim()
       .min(1)
       .max(200)
       .optional()
-      .describe("Optional specific versionId (allowed only when inspecting a single objectId)."),
+      .describe("Optional specific versionId (single objectId only)."),
     agent: z
       .enum(SUPPORTED_AGENTS)
       .optional()
-      .describe("Optional target agent for tailored install command (codex, claude-code, openclaw, antigravity, pi)."),
-  })
-  .strict();
-
-const INSPECT_SKILL_ITEM_SCHEMA = z
-  .object({
-    objectId: z.string(),
-    versionId: z.string(),
-    versionLabel: z.string().nullable(),
-    agent: z.enum(SUPPORTED_AGENTS).nullable(),
-    name: z.string(),
-    summary: z.string(),
-    objectClassification: z
-      .object({
-        accessTier: z.string(),
-        authTier: z.string(),
-        envVars: z.array(z.string()),
-      })
-      .strict(),
-    versionScan: z
-      .object({
-        dependencies: z
-          .object({
-            pip: z.array(z.string()),
-            npm: z.array(z.string()),
-          })
-          .strict()
-          .nullable(),
-      })
-      .strict(),
-    catalogStats: z
-      .object({
-        author: z.string().nullable(),
-        downloads: z.number().int(),
-        installs: z.number().int(),
-        sourceCount: z.number().int(),
-        versionCount: z.number().int(),
-        firstSeen: z.string().nullable(),
-        lastUpdated: z.string().nullable(),
-        publishedAt: z.string().nullable(),
-      })
-      .strict(),
-    installation: z
-      .object({
-        status: z.enum(["verified", "link_only", "unavailable"]),
-        reason: z.string().nullable(),
-        provider: z.string().nullable(),
-        publisher: z.string().nullable(),
-        sourceUrl: z.string().nullable(),
-        license: z.string().nullable(),
-        checkedAt: z.string().nullable(),
-        argv: z.array(z.string()).nullable(),
-      })
-      .strict(),
-    card: SKILL_CARD_V1_SCHEMA,
-  })
-  .strict();
-
-const INSPECT_SKILLS_OUTPUT_SCHEMA = z
-  .object({
-    skills: z.array(INSPECT_SKILL_ITEM_SCHEMA),
-    errors: z.array(
-      z
-        .object({
-          objectId: z.string(),
-          code: z.string(),
-          message: z.string(),
-        })
-        .strict(),
-    ),
+      .describe(
+        `Your host agent id (${SUPPORTED_AGENTS.join(", ")}) for tailored install commands and skills directory.`,
+      ),
   })
   .strict();
 
@@ -381,15 +224,16 @@ export interface SearchSkillItem {
   versionId: string;
   name: string;
   summary: string;
-  versionLabel: string | null;
+  markets: string[];
+  assetClasses: string[];
   accessTier: string;
-  authTier: string;
   language: string;
   likelihood?: number;
 }
 
 export interface SearchExecutionResult {
   results: SearchSkillItem[];
+  nearMatches?: SearchSkillItem[];
   page: number;
   hasMore: boolean;
   abstained: boolean;
@@ -444,42 +288,241 @@ export function isAllowedMcpOrigin(origin: string, extraAllowed?: readonly strin
   return parseConfiguredOrigins(extraAllowed).has(parsed.origin);
 }
 
-function extractDependenciesFromAccessProfile(
-  rawJson: string | null,
-): { pip: string[]; npm: string[] } | null {
-  if (!rawJson) return null;
-  try {
-    const parsed = JSON.parse(rawJson) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return null;
-    }
-    const obj = parsed as Record<string, unknown>;
-    const pip = Array.isArray(obj.pip)
-      ? obj.pip.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-      : [];
-    const npm = Array.isArray(obj.npm)
-      ? obj.npm.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-      : [];
-    return { pip, npm };
-  } catch {
-    return null;
-  }
+function dbHasVersionColumn(db: DatabaseSync, columnName: string): boolean {
+  const cols = db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[];
+  return cols.some((c) => c.name === columnName);
 }
 
-function dbHasSkillCardColumn(db: DatabaseSync): boolean {
-  const cols = db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[];
-  return cols.some((c) => c.name === "skill_card_json");
+function migrateLegacySkillCard(parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed;
+  const obj = parsed as Record<string, unknown>;
+  if (obj.schemaVersion !== SKILL_CARD_SCHEMA_VERSION) return parsed;
+  const purpose = obj.purpose && typeof obj.purpose === "object" && !Array.isArray(obj.purpose)
+    ? (obj.purpose as Record<string, unknown>)
+    : null;
+  const comp = obj.completeness && typeof obj.completeness === "object" && !Array.isArray(obj.completeness)
+    ? (obj.completeness as Record<string, unknown>)
+    : null;
+  const rt = obj.runtime && typeof obj.runtime === "object" && !Array.isArray(obj.runtime)
+    ? (obj.runtime as Record<string, unknown>)
+    : null;
+  if (!purpose || !comp || !rt) return parsed;
+  const rawPkg =
+    rt.packageDependencies && typeof rt.packageDependencies === "object" && !Array.isArray(rt.packageDependencies)
+      ? (rt.packageDependencies as Record<string, unknown>)
+      : rt.packages && typeof rt.packages === "object" && !Array.isArray(rt.packages)
+        ? (rt.packages as Record<string, unknown>)
+        : null;
+  if (!rawPkg) return parsed;
+
+  const restPurpose: Record<string, unknown> = { ...purpose };
+  delete restPurpose.tags;
+  if (
+    restPurpose.expectedInput === undefined &&
+    typeof restPurpose.inputsOutputs === "string" &&
+    restPurpose.inputsOutputs.trim()
+  ) {
+    restPurpose.expectedInput = restPurpose.inputsOutputs.trim();
+  }
+  delete restPurpose.inputsOutputs;
+  if (restPurpose.executionMode === undefined && restPurpose.mode !== undefined) {
+    restPurpose.executionMode = restPurpose.mode;
+  }
+  delete restPurpose.mode;
+  if (typeof restPurpose.dataInput === "string") {
+    restPurpose.dataInput = normalizeDataInput(restPurpose.dataInput);
+  }
+
+  const scriptsCount = typeof comp.scriptsCount === "number" ? comp.scriptsCount : 0;
+  const legacyVerif = comp.verification;
+  const pkgSource = typeof comp.packageSource === "string" ? comp.packageSource : "db_metadata_only";
+  const compWarnings = Array.isArray(comp.warnings)
+    ? comp.warnings.filter((w): w is string => typeof w === "string")
+    : [];
+  const hasUninspectedScripts =
+    pkgSource !== "zip" ||
+    compWarnings.includes("oversized_or_unextracted_scripts") ||
+    compWarnings.includes("oversized_archive_uninspected_scripts") ||
+    compWarnings.includes("source_zip_missing_locally");
+  const derivedScope =
+    typeof comp.analysisScope === "string"
+      ? comp.analysisScope
+      : scriptsCount === 0
+        ? "doc_only"
+        : legacyVerif === "hybrid_static_llm" && !hasUninspectedScripts
+          ? "static_and_ai"
+          : "static_scripts_only";
+  const cleanedWarnings = compWarnings.filter(
+    (w) =>
+      w !== "source_zip_missing_locally" &&
+      w !== "stub_or_mock_script" &&
+      w !== "partial_or_hardcoded_script" &&
+      w !== "doc_code_mismatch",
+  );
+  const driftNote = typeof comp.docCodeDriftNote === "string" ? comp.docCodeDriftNote.trim() : "";
+  const rawImplQuality = typeof comp.implementationQuality === "string" ? comp.implementationQuality : "no_code";
+  const normalizedImplQuality =
+    scriptsCount === 0
+      ? "no_code"
+      : hasUninspectedScripts
+        ? "uninspected"
+        : normalizeImplQuality(rawImplQuality, comp.docCodeDriftDetected === true || driftNote.length > 0);
+  const derivedSecurityStatus =
+    typeof comp.securityStatus === "string" &&
+    (SKILL_CARD_SECURITY_STATUSES as readonly string[]).includes(comp.securityStatus)
+      ? comp.securityStatus
+      : scriptsCount > 0 && hasUninspectedScripts
+        ? "uninspected"
+        : "clean";
+  const derivedSecurityNote = typeof comp.securityNote === "string" ? comp.securityNote : "";
+  const restComp: Record<string, unknown> = {
+    ...comp,
+    analysisScope: derivedScope,
+    implementationQuality: normalizedImplQuality,
+    docCodeDriftDetected: normalizedImplQuality === "doc_code_mismatch" || driftNote.length > 0,
+    securityStatus: derivedSecurityStatus,
+    securityNote: derivedSecurityNote,
+    warnings: cleanedWarnings,
+  };
+  delete restComp.verification;
+
+  const restPkg: Record<string, unknown> = { ...rawPkg };
+  delete restPkg.weight;
+  if (restPkg.systemRequirements === undefined && restPkg.osBlockers !== undefined) {
+    restPkg.systemRequirements = restPkg.osBlockers;
+  }
+  delete restPkg.osBlockers;
+
+  const rawCreds = Array.isArray(rt.credentials) ? rt.credentials : [];
+  const configVars = new Set<string>(
+    Array.isArray(rt.configEnvVars) ? rt.configEnvVars.filter((x): x is string => typeof x === "string") : [],
+  );
+  const filteredCreds = rawCreds.filter((c) => {
+    if (!c || typeof c !== "object" || Array.isArray(c)) return true;
+    const ev = (c as { envVar?: unknown }).envVar;
+    if (typeof ev === "string" && isConfigOnlyEnvVar(ev)) {
+      configVars.add(ev);
+      return false;
+    }
+    return true;
+  });
+
+  const cappedRt = capCardRuntimeArrays({
+    credentials: filteredCreds as SkillCardV1["runtime"]["credentials"],
+    configEnvVars: [...configVars].sort(),
+    outboundHosts: Array.isArray(rt.outboundHosts ?? rt.domains)
+      ? ((rt.outboundHosts ?? rt.domains) as string[]).filter((x): x is string => typeof x === "string")
+      : [],
+  });
+  const restRt: Record<string, unknown> = {
+    ...rt,
+    scriptRuntimes: rt.scriptRuntimes ?? rt.engines ?? [],
+    packageDependencies: restPkg,
+    credentials: cappedRt.credentials,
+    configEnvVars: cappedRt.configEnvVars,
+    externalDependencies: rt.externalDependencies ?? { mcps: [], skills: [], cliTools: [] },
+    outboundHosts: cappedRt.outboundHosts,
+    mutationScope: rt.mutationScope ?? rt.sideEffects ?? "read_only",
+  };
+  delete restRt.engines;
+  delete restRt.packages;
+  delete restRt.domains;
+  delete restRt.sideEffects;
+
+  const domainObj =
+    obj.domain && typeof obj.domain === "object" && !Array.isArray(obj.domain)
+      ? (obj.domain as Record<string, unknown>)
+      : null;
+  const financeObj =
+    domainObj?.finance && typeof domainObj.finance === "object" && !Array.isArray(domainObj.finance)
+      ? (domainObj.finance as Record<string, unknown>)
+      : null;
+  let restDomain = obj.domain;
+  if (domainObj && financeObj) {
+    const restFinance: Record<string, unknown> = { ...financeObj };
+    if (restFinance.investmentPhilosophy === undefined) {
+      if (Array.isArray(restFinance.investFamilies)) {
+        restFinance.investmentPhilosophy = restFinance.investFamilies;
+      } else if (typeof restFinance.family === "string" && restFinance.family.trim()) {
+        restFinance.investmentPhilosophy = [restFinance.family.trim()];
+      } else {
+        restFinance.investmentPhilosophy = ["Neutral"];
+      }
+    }
+    delete restFinance.investFamilies;
+    delete restFinance.family;
+    if (restFinance.liveTrading === undefined) {
+      if (restFinance.tradingRisk !== undefined) {
+        restFinance.liveTrading = restFinance.tradingRisk;
+      } else if (restFinance.executionRisk !== undefined) {
+        restFinance.liveTrading = restFinance.executionRisk;
+      }
+    }
+    delete restFinance.tradingRisk;
+    delete restFinance.executionRisk;
+    restDomain = { ...domainObj, finance: restFinance };
+  }
+
+  return {
+    ...obj,
+    upstreamUpdatedAt: obj.upstreamUpdatedAt ?? null,
+    purpose: restPurpose,
+    completeness: restComp,
+    runtime: restRt,
+    domain: restDomain,
+  };
 }
 
 function parseStoredSkillCard(rawJson: string | null): SkillCardV1 | null {
   if (!rawJson) return null;
   try {
-    const parsed = JSON.parse(rawJson) as unknown;
+    const parsed = migrateLegacySkillCard(JSON.parse(rawJson) as unknown);
     const res = SKILL_CARD_V1_SCHEMA.safeParse(parsed);
     return res.success && isValidSkillCardV1(res.data) ? res.data : null;
   } catch {
     return null;
   }
+}
+
+function parseStoredLlmSemantics(rawJson: string | null | undefined): SkillCardLlmSemantics | null {
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    const res = validateSkillCardSemantics(parsed);
+    return res.ok ? res.semantics : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadV4ProjectedCard(
+  db: DatabaseSync,
+  installResolver: InstallResolver,
+  objectId: string,
+  versionId: string,
+  agent?: string | null,
+): SkillCardV1 | null {
+  const obj = db
+    .prepare("SELECT object_id, name, summary, language, first_seen, last_updated FROM objects WHERE object_id = ?")
+    .get(objectId) as
+    | Pick<V4ObjectRow, "object_id" | "name" | "summary" | "language" | "first_seen" | "last_updated">
+    | undefined;
+  if (!obj) return null;
+  const ver = db
+    .prepare("SELECT * FROM object_versions WHERE object_id = ? AND version_id = ?")
+    .get(objectId, versionId) as V4VersionRow | undefined;
+  if (!ver) return null;
+  const rawSources = db
+    .prepare(
+      "SELECT version_id, platform, url, raw_id, author, stars, downloads, fetched_at FROM object_sources WHERE object_id = ? ORDER BY stars DESC, downloads DESC, id ASC",
+    )
+    .all(objectId) as (Pick<V4SourceRow, "version_id" | "platform" | "url" | "raw_id" | "fetched_at"> & {
+    author?: string | null;
+    stars?: number | null;
+    downloads?: number | null;
+  })[];
+  const activeSources = installResolver.filterActiveSources(db, objectId, rawSources);
+  return projectSkillCardFromV4(obj, ver, activeSources, agent);
 }
 
 function loadOrCompileCardForVersion(
@@ -496,6 +539,8 @@ function loadOrCompileCardForVersion(
     fileTreeJson: string | null;
     accessProfileJson: string | null;
     skillCardJson: string | null;
+    llmSemanticsJson?: string | null;
+    publishedAt?: string | null;
     indexedAt?: string;
   },
 ): SkillCardV1 {
@@ -511,26 +556,55 @@ function loadOrCompileCardForVersion(
         : { ...stored, install: { ...stored.install, quickStartHints: safeHints } };
     if (params.skillMd) {
       const { hasDocTradeSignal, hasDocMutationSignal } = detectDocSafetySignals(params.skillMd);
-      const bumpSideEffects =
+      const bumpMutationScope =
         (hasDocTradeSignal || hasDocMutationSignal) &&
-        (nextCard.runtime.sideEffects === "read_only" || nextCard.runtime.sideEffects === "local_write");
-      const bumpExecutionRisk =
+        (nextCard.runtime.mutationScope === "read_only" || nextCard.runtime.mutationScope === "local_write");
+      const bumpLiveTrading =
         hasDocTradeSignal &&
-        (nextCard.domain.finance.executionRisk === "none" ||
-          nextCard.domain.finance.executionRisk === "paper_or_backtest");
-      if (bumpSideEffects || bumpExecutionRisk) {
+        (nextCard.domain.finance.liveTrading === "none" ||
+          nextCard.domain.finance.liveTrading === "paper_or_backtest");
+      if (bumpMutationScope || bumpLiveTrading) {
         nextCard = {
           ...nextCard,
           runtime: {
             ...nextCard.runtime,
-            sideEffects: bumpSideEffects ? "unverified" : nextCard.runtime.sideEffects,
+            mutationScope: bumpMutationScope ? "unverified" : nextCard.runtime.mutationScope,
           },
           domain: {
             ...nextCard.domain,
             finance: {
               ...nextCard.domain.finance,
-              executionRisk: bumpExecutionRisk ? "unverified" : nextCard.domain.finance.executionRisk,
+              liveTrading: bumpLiveTrading ? "unverified" : nextCard.domain.finance.liveTrading,
             },
+          },
+        };
+      }
+    }
+    if (nextCard.install.readiness === "unavailable") {
+      const liveSources = db
+        .prepare("SELECT version_id, platform, url, raw_id FROM object_sources WHERE object_id = ? ORDER BY id ASC")
+        .all(params.objectId) as {
+        version_id: string | null;
+        platform: string;
+        url: string;
+        raw_id: string | null;
+      }[];
+      const liveInstall = deriveInstallSummaryFromSources(
+        liveSources.map((s) => ({
+          versionId: s.version_id,
+          platform: s.platform,
+          url: s.url,
+          rawId: s.raw_id,
+        })),
+        params.versionId,
+      );
+      if (liveInstall.readiness !== "unavailable") {
+        nextCard = {
+          ...nextCard,
+          install: {
+            ...nextCard.install,
+            readiness: liveInstall.readiness,
+            methods: liveInstall.methods,
           },
         };
       }
@@ -542,10 +616,16 @@ function loadOrCompileCardForVersion(
     .prepare("SELECT facet_type, value FROM object_facets WHERE object_id = ?")
     .all(params.objectId) as { facet_type: string; value: string }[];
   const sources = db
-    .prepare("SELECT version_id, platform, url, raw_id FROM object_sources WHERE object_id = ? ORDER BY id ASC")
-    .all(params.objectId) as { version_id: string | null; platform: string; url: string; raw_id: string }[];
+    .prepare("SELECT version_id, platform, url, raw_id, fetched_at FROM object_sources WHERE object_id = ? ORDER BY id ASC")
+    .all(params.objectId) as {
+    version_id: string | null;
+    platform: string;
+    url: string;
+    raw_id: string;
+    fetched_at: string | null;
+  }[];
 
-  const { staticFacts } = extractStaticFacts({
+  const { staticFacts, promptContext } = extractStaticFacts({
     name: params.name,
     language: params.language || "en",
     skillMd: params.skillMd,
@@ -557,7 +637,11 @@ function loadOrCompileCardForVersion(
 
   const envFacets = facets.filter((f) => f.facet_type === "env_var").map((f) => f.value);
   for (const ev of envFacets) {
-    if (!staticFacts.envEvidence.some((e) => e.envVar === ev)) {
+    if (isConfigOnlyEnvVar(ev)) {
+      if (!staticFacts.configEnvVars.includes(ev)) {
+        staticFacts.configEnvVars.push(ev);
+      }
+    } else if (!staticFacts.envEvidence.some((e) => e.envVar === ev)) {
       staticFacts.envEvidence.push({ envVar: ev, inCode: false, hardFail: false });
     }
   }
@@ -571,36 +655,49 @@ function loadOrCompileCardForVersion(
     })),
     params.versionId,
   );
+  const llm = parseStoredLlmSemantics(params.llmSemanticsJson);
+  const versionFetches = sources
+    .filter((s) => s.version_id === params.versionId)
+    .map((s) => s.fetched_at);
+  const allFetches = sources.map((s) => s.fetched_at).filter((v): v is string => Boolean(v)).sort();
+  const upstreamUpdatedAt = resolveUpstreamUpdatedAt(params.publishedAt, versionFetches);
+  const latestFetched = allFetches.at(-1);
 
-  return compileSkillCardV1(staticFacts, null, {
+  return compileSkillCardV1(staticFacts, llm, {
     objectId: params.objectId,
     versionId: params.versionId,
     name: params.name,
     language: params.language || "en",
     summaryFallback: params.summary,
-    tagsFallback: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
-    indexedAt: (params.indexedAt ?? "").slice(0, 10) || "unknown",
+    upstreamUpdatedAt,
+    indexedAt: ((latestFetched || params.indexedAt) ?? "").slice(0, 10) || "unknown",
     accessTier: params.accessTier || "free",
     markets: facets.filter((f) => f.facet_type === "market").map((f) => f.value),
     assetClasses: facets.filter((f) => f.facet_type === "asset_class").map((f) => f.value),
     family: facets.find((f) => f.facet_type === "family")?.value ?? "Neutral",
     installReadiness: installSummary.readiness,
     installMethods: installSummary.methods,
+    groundingText: promptContext.groundingText,
   });
 }
 
-function toCompactCard(card: SkillCardV1): z.infer<typeof COMPACT_CARD_SCHEMA> {
+function toCompactCard(card: SkillCardV1): CompactCard {
+  const implQuality = card.completeness.implementationQuality;
+  const philosophies = card.domain.finance.investmentPhilosophy.filter((p) => p !== "Neutral");
+  const providers = card.domain.finance.dataProviders.slice(0, 4);
   return {
-    mode: card.purpose.mode,
+    executionMode: card.purpose.executionMode,
     dataInput: card.purpose.dataInput,
-    completenessStatus: card.completeness.status,
-    engines: card.runtime.engines,
-    osBlockers: card.runtime.packages.osBlockers,
-    sideEffects: card.runtime.sideEffects,
-    executionRisk: card.domain.finance.executionRisk,
-    credentialsCount: card.runtime.credentials.length,
     installReadiness: card.install.readiness,
-    verification: card.completeness.verification,
+    ...(philosophies.length > 0 ? { investmentPhilosophy: philosophies } : {}),
+    ...(providers.length > 0 ? { dataProviders: providers } : {}),
+    ...(card.domain.finance.liveTrading !== "none" ? { liveTrading: card.domain.finance.liveTrading } : {}),
+    ...(implQuality === "doc_code_mismatch" || implQuality === "uninspected"
+      ? { implementationQuality: implQuality }
+      : {}),
+    ...(card.runtime.packageDependencies.systemRequirements.length > 0
+      ? { systemRequirements: card.runtime.packageDependencies.systemRequirements }
+      : {}),
   };
 }
 
@@ -644,22 +741,24 @@ function jsonErrorResponse(
 
 function createPerRequestServer(
   deps: McpDependencies,
-  clientKey: string,
-  reqSignal: AbortSignal,
+  _clientKey: string,
+  _reqSignal: AbortSignal,
   reqHeaders: Headers,
   onToolEmitted: () => void,
 ): McpServer {
-  const hasCardCol = dbHasSkillCardColumn(deps.db);
+  const hasCardCol = dbHasVersionColumn(deps.db, "skill_card_json");
+  const hasLlmCol = dbHasVersionColumn(deps.db, "llm_semantics_json");
   const skillCardColExpr = hasCardCol ? "v.skill_card_json" : "NULL AS skill_card_json";
+  const llmSemanticsColExpr = hasLlmCol ? "v.llm_semantics_json" : "NULL AS llm_semantics_json";
 
   const server = new McpServer(
     {
       name: "skillplexity",
-      version: "2.0.0",
+      version: "2.1.0",
     },
     {
       instructions:
-        "Investment skill discovery & pre-install audit (skill-card@1). Always search_skills then inspect_skills before recommending; rely on indexed cards instead of cloning repos, and ask user before installing.",
+        "Investment skill discovery & pre-install audit (skill-card@1). Always search_skills then inspect_skills first. Rely on indexed cards—never clone repos, web-fetch source URLs, or install without user confirmation.",
     },
   );
 
@@ -668,9 +767,8 @@ function createPerRequestServer(
     {
       title: "Search Investment Skills",
       description:
-        "Search curated investment-domain AI agent skills with finance and pre-install skill-card@1 filters (limit 1..20, default 5). Use mode=runnable_script when the user wants executable code rather than prompt guides. Returns compact cards (mode, completeness, engines, osBlockers, sideEffects, executionRisk, credentialsCount). Follow with inspect_skills on top candidates; if results are empty, report zero hits honestly and suggest which optional filter to relax without silently weakening user safety or cost constraints.",
+        "Search investment AI skills by a short core goal (market, asset, task; 3-12 words; never pack negative filters into query). Prefer 1-2 queries, then call inspect_skills on top 2-3 hits. Returns compact triage cards (markets, assetClasses, investmentPhilosophy, dataProviders, accessTier, executionMode, dataInput, installReadiness, liveTrading). On abstained=true, inspect nearMatches directly.",
       inputSchema: SEARCH_INPUT_SCHEMA,
-      outputSchema: SEARCH_OUTPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -680,41 +778,47 @@ function createPerRequestServer(
     },
     async (args) => {
       const t0 = Date.now();
-      const filters: SearchFilters = {
-        market: args.market,
-        assetClass: args.assetClass,
-        contentType: args.contentType,
-        family: args.family,
-        authTier: args.authTier,
-        accessTier: args.accessTier,
-        language: args.language,
-        updatedWithin: args.updatedWithin,
-      };
-      const hasCardPostFilters =
-        args.mode !== undefined ||
-        args.dataInput !== undefined ||
-        args.maxSideEffects !== undefined ||
-        args.maxExecutionRisk !== undefined ||
-        args.excludeOsBlockers === true;
+      const filters: SearchFilters = {};
 
-      const verLookup = deps.db.prepare(
-        `SELECT o.last_updated, v.skill_md, v.entry_path, v.frontmatter_name, v.file_tree_json, v.access_profile_json, ${skillCardColExpr}
-         FROM objects o
-         JOIN object_versions v ON v.version_id = ?
-         WHERE o.object_id = ?`,
-      );
+      const isV4 = isV4CleanDb(deps.db);
+      const verLookup = isV4
+        ? null
+        : deps.db.prepare(
+            `SELECT o.first_seen, o.last_updated, v.published_at, v.skill_md, v.entry_path, v.frontmatter_name, v.file_tree_json, v.access_profile_json, ${skillCardColExpr}, ${llmSemanticsColExpr}
+             FROM objects o
+             JOIN object_versions v ON v.version_id = ?
+             WHERE o.object_id = ?`,
+          );
 
       const enrichBatch = (items: SearchExecutionResult["results"]) =>
         items.map((item) => {
-          const meta = verLookup.get(item.versionId, item.objectId) as
+          if (isV4) {
+            const v4Card = loadV4ProjectedCard(deps.db, deps.installResolver, item.objectId, item.versionId);
+            if (v4Card) {
+              return {
+                objectId: item.objectId,
+                name: v4Card.name,
+                summary: v4Card.purpose.summary,
+                markets: v4Card.domain.finance.markets,
+                assetClasses: v4Card.domain.finance.assetClasses,
+                accessTier: v4Card.runtime.accessTier,
+                ...(item.likelihood !== undefined ? { likelihood: item.likelihood } : {}),
+                card: toCompactCard(v4Card),
+              };
+            }
+          }
+          const meta = verLookup?.get(item.versionId, item.objectId) as
             | {
+                first_seen: string | null;
                 last_updated: string;
+                published_at: string | null;
                 skill_md: string | null;
                 entry_path: string | null;
                 frontmatter_name: string | null;
                 file_tree_json: string | null;
                 access_profile_json: string | null;
                 skill_card_json: string | null;
+                llm_semantics_json: string | null;
               }
             | undefined;
           const cleanName = repairCorruptedSkillName(item.name, meta?.skill_md ?? "", meta?.frontmatter_name);
@@ -730,70 +834,28 @@ function createPerRequestServer(
             fileTreeJson: meta?.file_tree_json ?? null,
             accessProfileJson: meta?.access_profile_json ?? null,
             skillCardJson: meta?.skill_card_json ?? null,
-            indexedAt: meta?.last_updated,
+            llmSemanticsJson: meta?.llm_semantics_json ?? null,
+            publishedAt: meta?.published_at ?? null,
+            indexedAt: meta?.first_seen ?? undefined,
           });
           return {
-            ...item,
+            objectId: item.objectId,
             name: cleanName,
+            summary: item.summary,
+            markets: item.markets,
+            assetClasses: item.assetClasses,
+            accessTier: item.accessTier,
+            ...(item.likelihood !== undefined ? { likelihood: item.likelihood } : {}),
             card: toCompactCard(card),
           };
         });
 
-      const matchesCardFilters = (entry: ReturnType<typeof enrichBatch>[number]): boolean => {
-        const c = entry.card;
-        if (args.mode && c.mode !== args.mode) return false;
-        if (args.dataInput && c.dataInput !== args.dataInput) return false;
-        if (args.maxSideEffects && SIDE_EFFECT_ORDER[c.sideEffects] > SIDE_EFFECT_ORDER[args.maxSideEffects]) {
-          return false;
-        }
-        if (
-          args.maxExecutionRisk &&
-          EXECUTION_RISK_ORDER[c.executionRisk] > EXECUTION_RISK_ORDER[args.maxExecutionRisk]
-        ) {
-          return false;
-        }
-        if (args.excludeOsBlockers && c.osBlockers.length > 0) return false;
-        return true;
-      };
-
-      let finalResults: ReturnType<typeof enrichBatch> = [];
-      let hasMore = false;
-      let abstained = false;
-      let zeroHitDiagnostics:
-        | { unfilteredMatchCount: number; filteredOutByCardConstraints: number }
-        | undefined;
-
-      if (!hasCardPostFilters) {
-        const out = await deps.executeSearch(args.query, filters, args.page, args.limit);
-        finalResults = enrichBatch(out.results);
-        hasMore = out.hasMore;
-        abstained = out.abstained;
-      } else {
-        const offset = (args.page - 1) * args.limit;
-        const targetFilteredCount = offset + args.limit + 1;
-        const allEnriched: ReturnType<typeof enrichBatch> = [];
-        const filteredAll: ReturnType<typeof enrichBatch> = [];
-        for (let fetchPage = 1; fetchPage <= 10; fetchPage += 1) {
-          const pageOut = await deps.executeSearch(args.query, filters, fetchPage, 40);
-          if (fetchPage === 1) abstained = pageOut.abstained;
-          const batch = enrichBatch(pageOut.results);
-          allEnriched.push(...batch);
-          for (const entry of batch) {
-            if (matchesCardFilters(entry)) filteredAll.push(entry);
-          }
-          if (pageOut.abstained || !pageOut.hasMore || filteredAll.length >= targetFilteredCount) {
-            break;
-          }
-        }
-        finalResults = filteredAll.slice(offset, offset + args.limit);
-        hasMore = filteredAll.length > offset + args.limit;
-        if (finalResults.length === 0 && !abstained && allEnriched.length > 0) {
-          zeroHitDiagnostics = {
-            unfilteredMatchCount: allEnriched.length,
-            filteredOutByCardConstraints: allEnriched.length - filteredAll.length,
-          };
-        }
-      }
+      const out = await deps.executeSearch(args.query, filters, args.page, args.limit);
+      const finalResults = enrichBatch(out.results);
+      const finalNearMatches =
+        out.abstained && out.nearMatches && out.nearMatches.length > 0 ? enrichBatch(out.nearMatches) : undefined;
+      const hasMore = out.hasMore;
+      const abstained = out.abstained;
 
       onToolEmitted();
       deps.telemetry?.emitFromHeaders(
@@ -801,21 +863,7 @@ function createPerRequestServer(
         reqHeaders,
         {
           query: args.query,
-          filters: compactFilters({
-            market: args.market,
-            assetClass: args.assetClass,
-            contentType: args.contentType,
-            family: args.family,
-            authTier: args.authTier,
-            accessTier: args.accessTier,
-            language: args.language,
-            updatedWithin: args.updatedWithin,
-            mode: args.mode,
-            dataInput: args.dataInput,
-            maxSideEffects: args.maxSideEffects,
-            maxExecutionRisk: args.maxExecutionRisk,
-            excludeOsBlockers: args.excludeOsBlockers ? "true" : undefined,
-          }),
+          filters: {},
           page: args.page,
           limit: args.limit,
           resultCount: finalResults.length,
@@ -825,16 +873,21 @@ function createPerRequestServer(
         { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
       );
 
-      const structured: Record<string, unknown> = {
+      const payload: Record<string, unknown> = {
         results: finalResults,
+        ...(finalNearMatches && finalNearMatches.length > 0 ? { nearMatches: finalNearMatches } : {}),
+        ...(abstained && finalNearMatches && finalNearMatches.length > 0
+          ? {
+              abstentionHint:
+                "No exact match passed the precision threshold. Review nearMatches above and inspect 1-2 closest candidates instead of re-querying.",
+            }
+          : {}),
         page: args.page,
         hasMore,
         abstained,
-        ...(zeroHitDiagnostics ? { zeroHitDiagnostics } : {}),
       };
       return {
-        structuredContent: structured,
-        content: [{ type: "text", text: JSON.stringify(structured) }],
+        content: [{ type: "text", text: JSON.stringify(payload) }],
       };
     },
   );
@@ -844,17 +897,16 @@ function createPerRequestServer(
     {
       title: "Inspect Skills & Resolve Pre-Install Cards",
       description:
-        "Batch-inspect 1..5 skills by objectIds and return indexed pre-install skill-card@1 data (purpose, completeness/warnings, engines, pip/npm/osBlockers, accessTier, credentials, sideEffects, executionRisk, catalogStats author/freshness/downloads, install status). Rely on these indexed card facts (and call out any unverified fields) to compare candidates; do not clone, download, or run candidate code during discovery, and ask user confirmation before installing.",
+        "Batch-inspect 1..5 skills by objectIds (prefer 2-3 per call) and pass your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, expected/sample input, security, runtime/credentials, tailored install commands). Never web-fetch source URLs or install without user confirmation.",
       inputSchema: INSPECT_SKILLS_INPUT_SCHEMA,
-      outputSchema: INSPECT_SKILLS_OUTPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: true,
+        openWorldHint: false,
       },
     },
-    async (args, extra) => {
+    (args) => {
       const t0 = Date.now();
       const agent: TargetAgent | null = args.agent ?? null;
       const uniqueIds = [...new Set(args.objectIds)];
@@ -876,48 +928,60 @@ function createPerRequestServer(
         };
       }
 
-      const batchTimeoutSignal = AbortSignal.timeout(4500);
-      const combinedSignal = AbortSignal.any([reqSignal, extra.signal, batchTimeoutSignal]);
-      const skills: z.infer<typeof INSPECT_SKILL_ITEM_SCHEMA>[] = [];
+      const inspectedMeta: { readiness: string; firstSource: string | undefined }[] = [];
       const errors: { objectId: string; code: string; message: string; status: number }[] = [];
       const markdownCards: string[] = [];
 
-      const envFacetStmt = deps.db.prepare(
-        "SELECT value FROM object_facets WHERE object_id = ? AND facet_type = 'env_var' ORDER BY value ASC",
-      );
-      const inspectMetaStmt = deps.db.prepare(
-        `SELECT o.author, o.downloads, o.installs, o.source_count, o.version_count,
-                o.first_seen, o.last_updated, v.published_at, v.frontmatter_name, v.skill_md, v.entry_path
-         FROM objects o
-         JOIN object_versions v ON v.version_id = ?
-         WHERE o.object_id = ?`,
+      const isV4 = isV4CleanDb(deps.db);
+      const hasStarsCol = (
+        deps.db.prepare("PRAGMA table_info(objects)").all() as { name: string }[]
+      ).some((c) => c.name === "stars");
+      const starsExpr = hasStarsCol ? "o.stars" : "0 AS stars";
+      const inspectMetaStmt = isV4
+        ? deps.db.prepare(
+            `SELECT o.author, o.downloads, o.installs, ${starsExpr}, o.source_count, o.version_count,
+                    o.first_seen, o.last_updated, v.published_at, NULL AS frontmatter_name, v.skill_md, v.entry_path,
+                    NULL AS llm_semantics_json, v.credentials AS raw_credentials, v.config_env_vars AS raw_config_env_vars,
+                    v.outbound_hosts AS raw_outbound_hosts
+             FROM objects o
+             JOIN object_versions v ON v.version_id = ?
+             WHERE o.object_id = ?`,
+          )
+        : deps.db.prepare(
+            `SELECT o.author, o.downloads, o.installs, ${starsExpr}, o.source_count, o.version_count,
+                    o.first_seen, o.last_updated, v.published_at, v.frontmatter_name, v.skill_md, v.entry_path,
+                    ${llmSemanticsColExpr}, NULL AS raw_credentials, NULL AS raw_config_env_vars, NULL AS raw_outbound_hosts
+             FROM objects o
+             JOIN object_versions v ON v.version_id = ?
+             WHERE o.object_id = ?`,
+          );
+      const allSourcesStmt = deps.db.prepare(
+        "SELECT version_id, platform, url, raw_id, author, license, stars, downloads, fetched_at FROM object_sources WHERE object_id = ? ORDER BY stars DESC, downloads DESC, id ASC",
       );
 
       for (const objectId of uniqueIds) {
-        const outcome = await deps.installResolver.resolve(deps.db, {
+        const lookup = deps.installResolver.lookupCanonical(
+          deps.db,
           objectId,
-          versionId: uniqueIds.length === 1 ? args.versionId : undefined,
-          agent,
-          clientKey,
-          signal: combinedSignal,
-        });
+          uniqueIds.length === 1 ? args.versionId : undefined,
+        );
 
-        if (!outcome.ok) {
+        if (!lookup.ok) {
           errors.push({
             objectId,
-            code: outcome.code,
-            message: outcome.message,
-            status: outcome.status,
+            code: lookup.code,
+            message: lookup.message,
+            status: lookup.status,
           });
           continue;
         }
 
-        const envVars = (envFacetStmt.all(outcome.obj.object_id) as { value: string }[]).map((r) => r.value);
-        const verMeta = inspectMetaStmt.get(outcome.response.versionId, outcome.obj.object_id) as
+        const verMeta = inspectMetaStmt.get(lookup.version.version_id, lookup.obj.object_id) as
           | {
               author: string | null;
               downloads: number | null;
               installs: number | null;
+              stars: number | null;
               source_count: number | null;
               version_count: number | null;
               first_seen: string | null;
@@ -926,65 +990,97 @@ function createPerRequestServer(
               frontmatter_name: string | null;
               skill_md: string | null;
               entry_path: string | null;
+              llm_semantics_json: string | null;
+              raw_credentials: string | null;
+              raw_config_env_vars: string | null;
+              raw_outbound_hosts: string | null;
             }
           | undefined;
 
-        const cleanName = repairCorruptedSkillName(
-          outcome.obj.name,
-          verMeta?.skill_md ?? "",
-          verMeta?.frontmatter_name,
-        );
-        const card = loadOrCompileCardForVersion(deps.db, {
-          objectId: outcome.response.objectId,
-          versionId: outcome.response.versionId,
-          name: cleanName,
-          summary: outcome.obj.summary,
-          language: outcome.obj.language,
-          accessTier: outcome.obj.access_pricing || "free",
-          skillMd: verMeta?.skill_md ?? "",
-          entryPath: verMeta?.entry_path ?? null,
-          fileTreeJson: outcome.version.file_tree_json,
-          accessProfileJson: outcome.version.access_profile_json,
-          skillCardJson: outcome.version.skill_card_json,
-          indexedAt: verMeta?.last_updated ?? undefined,
-        });
-        card.name = cleanName;
-        const dependencies =
-          card.completeness.packageSource === "zip"
-            ? { pip: card.runtime.packages.pip, npm: card.runtime.packages.npm }
-            : extractDependenciesFromAccessProfile(outcome.version.access_profile_json);
+        const rawSources = allSourcesStmt.all(lookup.obj.object_id) as {
+          version_id: string | null;
+          platform: string;
+          url: string;
+          raw_id: string;
+          author: string | null;
+          license: string | null;
+          stars: number | null;
+          downloads: number | null;
+          fetched_at: string | null;
+        }[];
+        const activeSources = deps.installResolver.filterActiveSources(deps.db, lookup.obj.object_id, rawSources);
+        const versionLicense =
+          activeSources.find((s) => s.version_id === lookup.version.version_id && s.license)?.license ??
+          activeSources.find((s) => s.license)?.license ??
+          null;
 
-        const inst = outcome.response.installation;
-        if (inst.status === "verified" && inst.argv && inst.argv.length > 0) {
-          const verifiedCmd = inst.argv.join(" ");
-          card.install.methods = [
-            {
-              source: inst.provider ?? "upstream",
-              matchesPrimaryVersion: true,
-              command: verifiedCmd,
-              sourceUrl: inst.sourceUrl,
-            },
-          ];
-          card.install.readiness = inst.provider === "clawhub" ? "npx_zero_install" : "direct_git";
-        } else if (inst.status === "link_only" && inst.sourceUrl) {
-          card.install.methods = [
-            {
-              source: inst.provider ?? "upstream",
-              matchesPrimaryVersion: true,
-              command: null,
-              sourceUrl: inst.sourceUrl,
-            },
-          ];
-          card.install.readiness = "needs_cli_bootstrap";
-        } else {
-          card.install.methods = [];
-          card.install.readiness = "unavailable";
-        }
+        const v4Card = isV4
+          ? loadV4ProjectedCard(deps.db, deps.installResolver, lookup.obj.object_id, lookup.version.version_id, agent)
+          : null;
+        const cleanName = v4Card
+          ? v4Card.name
+          : repairCorruptedSkillName(
+              lookup.obj.name,
+              verMeta?.skill_md ?? "",
+              verMeta?.frontmatter_name,
+            );
+        const card =
+          v4Card ??
+          loadOrCompileCardForVersion(deps.db, {
+            objectId: lookup.obj.object_id,
+            versionId: lookup.version.version_id,
+            name: cleanName,
+            summary: lookup.obj.summary,
+            language: lookup.obj.language,
+            accessTier: lookup.obj.access_pricing || "free",
+            skillMd: verMeta?.skill_md ?? "",
+            entryPath: verMeta?.entry_path ?? null,
+            fileTreeJson: lookup.version.file_tree_json,
+            accessProfileJson: lookup.version.access_profile_json,
+            skillCardJson: lookup.version.skill_card_json,
+            llmSemanticsJson: verMeta?.llm_semantics_json ?? null,
+            publishedAt: verMeta?.published_at ?? null,
+            indexedAt: verMeta?.first_seen ?? undefined,
+          });
+        card.name = cleanName;
+
+        const liveInstall = deriveInstallSummaryFromSources(
+          activeSources.map((s) => ({
+            versionId: s.version_id,
+            platform: s.platform,
+            url: s.url,
+            rawId: s.raw_id,
+            author: s.author,
+            stars: s.stars,
+            downloads: s.downloads,
+          })),
+          lookup.version.version_id,
+          agent,
+        );
+        card.install.readiness = liveInstall.readiness;
+        card.install.methods = liveInstall.methods;
+
+        const rawLabel = lookup.version.version_label.trim();
+        const cleanVersionLabel = rawLabel && !rawLabel.startsWith("ver:") ? rawLabel : null;
+
+        const resolvedStars =
+          verMeta?.stars && verMeta.stars > 0 ? verMeta.stars : computeObjectStars(activeSources);
+        const totalCredentials = verMeta?.raw_credentials
+          ? parseV4Credentials(verMeta.raw_credentials).length
+          : card.runtime.credentials.length;
+        const totalConfigEnvVars = verMeta?.raw_config_env_vars
+          ? parseStringArray(verMeta.raw_config_env_vars).length
+          : card.runtime.configEnvVars.length;
+        const totalOutboundHosts = verMeta?.raw_outbound_hosts
+          ? parseStringArray(verMeta.raw_outbound_hosts).length
+          : card.runtime.outboundHosts.length;
 
         const catalogStats = {
           author: verMeta?.author ?? null,
+          license: versionLicense,
           downloads: verMeta?.downloads ?? 0,
           installs: verMeta?.installs ?? 0,
+          stars: resolvedStars,
           sourceCount: verMeta?.source_count ?? 0,
           versionCount: verMeta?.version_count ?? 1,
           firstSeen: verMeta?.first_seen ?? null,
@@ -992,37 +1088,28 @@ function createPerRequestServer(
           publishedAt: verMeta?.published_at ?? null,
         };
 
-        skills.push({
-          objectId: outcome.response.objectId,
-          versionId: outcome.response.versionId,
-          versionLabel: outcome.response.versionLabel,
-          agent: outcome.response.agent,
-          name: cleanName,
-          summary: outcome.obj.summary,
-          objectClassification: {
-            accessTier: outcome.obj.access_pricing || "free",
-            authTier: outcome.obj.auth_tier,
-            envVars,
-          },
-          versionScan: {
-            dependencies,
-          },
-          catalogStats,
-          installation: outcome.response.installation,
-          card,
+        inspectedMeta.push({
+          readiness: card.install.readiness,
+          firstSource: card.install.methods[0]?.source ?? undefined,
         });
-        const safeAuthor = (catalogStats.author ?? "unknown")
-          .replace(/[\r\n\t]+/g, " ")
-          .replace(/[`|#*_<>]/g, "")
-          .trim()
-          .slice(0, 80) || "unknown";
-        const safeUpdated = (catalogStats.lastUpdated?.slice(0, 10) ?? "unknown").replace(/[^0-9-]/g, "") || "unknown";
-        const catalogLine = `- **Catalog & Freshness**: author=${safeAuthor} | downloads=${catalogStats.downloads} | installs=${catalogStats.installs} | versions=${catalogStats.versionCount} | sources=${catalogStats.sourceCount} | updated=${safeUpdated}`;
-        markdownCards.push(`${renderMiniSkillCardMarkdown(card)}\n${catalogLine}`);
+        markdownCards.push(
+          renderMiniSkillCardMarkdown(card, {
+            versionLabel: cleanVersionLabel,
+            license: versionLicense,
+            author: catalogStats.author,
+            downloads: catalogStats.downloads,
+            stars: catalogStats.stars,
+            sourceCount: catalogStats.sourceCount,
+            versionCount: catalogStats.versionCount,
+            totalCredentials,
+            totalConfigEnvVars,
+            totalOutboundHosts,
+          }),
+        );
       }
 
       onToolEmitted();
-      if (skills.length === 0 && errors.length > 0) {
+      if (inspectedMeta.length === 0 && errors.length > 0) {
         const firstErr = errors[0];
         const publicErrors = errors.map(({ objectId, code, message }) => ({ objectId, code, message }));
         deps.telemetry?.emitFromHeaders(
@@ -1061,16 +1148,15 @@ function createPerRequestServer(
         {
           objectIds: uniqueIds,
           agent: agent ?? undefined,
-          foundCount: skills.length,
+          foundCount: inspectedMeta.length,
           errorCount: errors.length,
-          installStatus: skills[0]?.installation.status,
-          provider: skills[0]?.installation.provider ?? undefined,
+          installStatus: inspectedMeta[0]?.readiness,
+          provider: inspectedMeta[0]?.firstSource,
         },
         { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
       );
 
       const publicErrors = errors.map(({ objectId, code, message }) => ({ objectId, code, message }));
-      const payload = { skills, errors: publicErrors };
       const textSections = [...markdownCards];
       if (publicErrors.length > 0) {
         textSections.push(
@@ -1081,7 +1167,6 @@ function createPerRequestServer(
       }
 
       return {
-        structuredContent: payload,
         content: [{ type: "text", text: textSections.join("\n\n---\n\n") }],
       };
     },

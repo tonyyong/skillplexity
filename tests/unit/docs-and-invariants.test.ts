@@ -6,6 +6,8 @@ import { DEFAULT_V3_THRESHOLDS } from "../../src/core/decision-questions.js";
 import { DEFAULT_DECISION_MODEL } from "../../src/core/gemini-client.js";
 import { DEFAULT_SEARCH_CONFIG } from "../../src/core/search-engine.js";
 import { LINEAGE_THRESHOLD } from "../../src/core/version-resolver.js";
+import { AGENT_SKILLS_DIR, BENCHMARK_MIRROR_RE } from "../../src/core/skill-card.js";
+import { SUPPORTED_AGENTS } from "../../src/server/install.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -188,5 +190,20 @@ describe("repo-wide call-site invariants and docs parity", () => {
     }
     expect(apiMd).toContain("accessTier");
     expect(archMd).toContain("accessTier");
+
+    const skillLabMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/skill-lab-api.md"), "utf8");
+    for (const agent of SUPPORTED_AGENTS) {
+      expect(apiMd, `agent ${agent} missing from docs/api.md`).toContain(`\`${agent}\``);
+      expect(skillLabMd, `agent ${agent} missing from docs/skill-lab-api.md`).toContain(`\`${agent}\``);
+      expect(Object.hasOwn(AGENT_SKILLS_DIR, agent), `agent ${agent} missing from AGENT_SKILLS_DIR`).toBe(true);
+    }
+
+    const webApp = fs.readFileSync(path.join(PROJECT_ROOT, "web/app.js"), "utf8");
+    const cliJs = fs.readFileSync(path.join(PROJECT_ROOT, "packages/cli/lib/cli.js"), "utf8");
+    const mcpTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/server/mcp.ts"), "utf8");
+    expect(webApp).toContain(BENCHMARK_MIRROR_RE.source);
+    expect(cliJs).toContain(BENCHMARK_MIRROR_RE.source);
+    expect(mcpTs).not.toContain("code_and_doc");
+    expect(mcpTs).not.toContain("static_only");
   });
 });

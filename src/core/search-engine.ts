@@ -37,13 +37,102 @@ export interface SearchDocumentSummary {
   summary: string;
   contentType: string;
   authTier: string;
+  accessTier?: string;
+  language?: string;
+  lastUpdated?: string;
+  cardMode?: string;
+  cardDataInput?: string;
+  scriptsCount?: number;
+  securityStatus?: string;
+  implementationQuality?: string;
+  liveTrading?: string;
+  cardExpectedInput?: string;
+  cardExpectedOutput?: string;
+  cardCapabilities?: string[];
+  cardLimitations?: string[];
+  cardDistilledMd?: string;
   markets: string[];
   assetClasses: string[];
+  families?: string[];
+  dataProviders?: string[];
   tags: string[];
   envVars: string[];
   downloads: number;
   skillMdHead: string;
   embedding: Uint8Array;
+}
+
+export function formatVerifyCandidateLine(index: number, doc: SearchDocumentSummary): string {
+  const clean = (s: string, maxLen: number): string =>
+    s
+      .replace(/[\r\n\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, maxLen);
+  const tags: string[] = [];
+  if (doc.cardMode) {
+    tags.push(`mode=${clean(doc.cardMode, 24)}`);
+    if (doc.cardDataInput) tags.push(`data=${clean(doc.cardDataInput, 24)}`);
+  } else {
+    tags.push(clean(doc.contentType, 24));
+  }
+  if (typeof doc.scriptsCount === "number" && Number.isFinite(doc.scriptsCount) && doc.scriptsCount >= 0) {
+    tags.push(`scripts=${Math.trunc(doc.scriptsCount)}`);
+  }
+  if (
+    doc.implementationQuality === "doc_code_mismatch" ||
+    doc.implementationQuality === "uninspected" ||
+    doc.implementationQuality === "code_implementation"
+  ) {
+    tags.push(`impl=${clean(doc.implementationQuality, 24)}`);
+  }
+  if (doc.accessTier) tags.push(`access=${clean(doc.accessTier, 20)}`);
+  if (doc.language) tags.push(`lang=${clean(doc.language, 12)}`);
+  if (doc.markets.length > 0) {
+    tags.push(`mkt=${doc.markets.slice(0, 5).map((m) => clean(m, 16)).join(",")}`);
+  }
+  if (doc.assetClasses.length > 0) {
+    tags.push(`asset=${doc.assetClasses.slice(0, 5).map((a) => clean(a, 16)).join(",")}`);
+  }
+  const phil = (doc.families ?? []).map((f) => clean(f, 20)).filter((f) => f.length > 0 && f !== "Neutral").slice(0, 3);
+  if (phil.length > 0) {
+    tags.push(`phil=${phil.join(",")}`);
+  }
+  if (doc.liveTrading && doc.liveTrading !== "none") {
+    tags.push(`trade=${clean(doc.liveTrading, 24)}`);
+  }
+  if (doc.dataProviders && doc.dataProviders.length > 0) {
+    const cleanedProviders = doc.dataProviders
+      .map((p) => clean(p, 28))
+      .filter((p) => p.length > 0)
+      .slice(0, 4);
+    if (cleanedProviders.length > 0) {
+      tags.push(`providers=${cleanedProviders.join(",")}`);
+    }
+  }
+  if (doc.envVars.length > 0) {
+    tags.push(`env=${doc.envVars.slice(0, 4).map((e) => clean(e, 32)).join(",")}`);
+  }
+
+  const parts: string[] = [clean(doc.summary, 240)];
+  if (doc.cardExpectedInput) {
+    parts.push(`in: ${clean(doc.cardExpectedInput, 140)}`);
+  }
+  const caps = (doc.cardCapabilities ?? []).map((c) => clean(c, 120)).filter(Boolean).slice(0, 5);
+  const lims = (doc.cardLimitations ?? []).map((l) => clean(l, 120)).filter(Boolean).slice(0, 3);
+  if (caps.length > 0) {
+    parts.push(`cap: ${caps.join("; ").slice(0, 240)}`);
+  }
+  if (lims.length > 0) {
+    parts.push(`lim: ${lims.join("; ").slice(0, 180)}`);
+  }
+  if (doc.cardDistilledMd) {
+    parts.push(`md: ${clean(doc.cardDistilledMd, 300)}`);
+  } else if (caps.length === 0) {
+    const head = clean(doc.skillMdHead, 220);
+    if (head) parts.push(`excerpt: ${head}`);
+  }
+  return `[#${index}] ${clean(doc.name, 80)} (${tags.join(" | ")}) — ${parts.join(" | ")}`;
 }
 
 export interface SearchHit {
@@ -60,6 +149,7 @@ export interface SearchPageResult {
   page: number;
   pageSize: number;
   items: SearchHit[];
+  nearMatches?: SearchHit[];
   hasMore: boolean;
   abstained: boolean;
   poolSize: number;
@@ -117,15 +207,209 @@ export function extractExactIdentifiers(query: string): string[] {
   return [...new Set(hits)];
 }
 
-function buildFtsMatchExpression(query: string): string {
-  const tokenized = tokenizeForFts(query);
-  const rawTerms = tokenized
-    .split(/[^\p{L}\p{N}_]+/u)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2 || /[\u4e00-\u9fff]/u.test(t));
-  const unique = [...new Set(rawTerms)].slice(0, 16);
-  if (unique.length === 0) return "";
-  return unique.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
+const ENTITY_MATCH_BOOST = 0.06;
+
+export function implementationQualityPenalty(quality?: string): number {
+  if (quality === "doc_code_mismatch") return 0.1;
+  if (quality === "uninspected") return 0.03;
+  return 0;
+}
+
+const GENERIC_ENTITY_WORDS = new Set([
+  "finance",
+  "financial",
+  "data",
+  "market",
+  "markets",
+  "stock",
+  "stocks",
+  "equity",
+  "equities",
+  "crypto",
+  "trading",
+  "trade",
+  "news",
+  "research",
+  "analysis",
+  "report",
+  "cloud",
+  "open",
+  "global",
+  "china",
+  "pro",
+  "api",
+  "sdk",
+  "cli",
+  "web",
+  "free",
+  "core",
+  "hub",
+  "lab",
+  "bot",
+  "agent",
+  "skill",
+  "skills",
+  "sec",
+  "fed",
+  "etf",
+  "nav",
+  "eps",
+  "dcf",
+  "roi",
+  "roe",
+  "ipo",
+  "ai",
+  "cn",
+  "us",
+  "hk",
+  "jp",
+  "uk",
+  "eu",
+  "public",
+  "official",
+  "platform",
+  "service",
+  "services",
+  "server",
+  "client",
+  "exchange",
+  "broker",
+  "wallet",
+  "chain",
+  "index",
+  "macro",
+  "price",
+  "prices",
+  "quote",
+  "quotes",
+  "feed",
+  "direct",
+  "live",
+  "local",
+  "online",
+  "docs",
+  "guide",
+  "tool",
+  "tools",
+  "kit",
+  "mcp",
+  "python",
+  "node",
+  "script",
+  "scripts",
+]);
+
+const GENERIC_ENV_VARS = new Set([
+  "api_key",
+  "auth_token",
+  "access_token",
+  "secret_key",
+  "token",
+  "skill_dir",
+  "cache_dir",
+  "output_dir",
+  "work_dir",
+  "data_dir",
+  "base_url",
+  "api_url",
+  "endpoint",
+  "log_level",
+  "timeout",
+  "proxy",
+  "http_proxy",
+  "https_proxy",
+  "user_agent",
+  "debug",
+  "env",
+  "home",
+  "path",
+  "port",
+  "host",
+]);
+
+function isAsciiAlphaNum(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
+}
+
+function hasAsciiWordMatch(haystack: string, needle: string): boolean {
+  let idx = haystack.indexOf(needle);
+  while (idx !== -1) {
+    const before = idx > 0 ? haystack.charCodeAt(idx - 1) : 0;
+    const after = idx + needle.length < haystack.length ? haystack.charCodeAt(idx + needle.length) : 0;
+    if (!isAsciiAlphaNum(before) && !isAsciiAlphaNum(after)) return true;
+    idx = haystack.indexOf(needle, idx + 1);
+  }
+  return false;
+}
+
+export function extractDocEntityTerms(doc: Pick<SearchDocumentSummary, "name" | "dataProviders" | "envVars">): string[] {
+  const terms = new Set<string>();
+  const addTerm = (raw: string): void => {
+    const norm = raw.trim().toLowerCase().replace(/\s+/g, " ");
+    if (!norm) return;
+    if (/[\u4e00-\u9fff]/u.test(norm)) {
+      if (norm.length >= 2 && norm.length <= 16) terms.add(norm);
+      return;
+    }
+    if (norm.length >= 3 && !GENERIC_ENTITY_WORDS.has(norm)) {
+      terms.add(norm);
+    }
+  };
+
+  for (const prov of doc.dataProviders ?? []) {
+    for (const seg of prov.split(/[/,|;()]+/)) {
+      const cleaned = seg.trim().toLowerCase().replace(/\s+/g, " ");
+      if (!cleaned) continue;
+      addTerm(cleaned);
+      const words = cleaned.split(/\s+/);
+      if (words.length > 1) {
+        for (const w of words) {
+          if (/[\u4e00-\u9fff]/u.test(w)) {
+            if (w.length >= 2) terms.add(w);
+          } else if (w.length >= 4 && !GENERIC_ENTITY_WORDS.has(w)) {
+            terms.add(w);
+          }
+        }
+      }
+    }
+  }
+
+  for (const ev of doc.envVars) {
+    const cleaned = ev.trim().toLowerCase();
+    if (cleaned.length >= 5 && !GENERIC_ENV_VARS.has(cleaned)) {
+      terms.add(cleaned);
+    }
+  }
+
+  const rawName = doc.name.trim().toLowerCase().replace(/\s+/g, " ");
+  if (rawName) {
+    if (/[\u4e00-\u9fff]/u.test(rawName)) {
+      if (rawName.length >= 2 && rawName.length <= 16) terms.add(rawName);
+    } else if (/^[a-z0-9][a-z0-9._\-\s]{2,32}$/.test(rawName) && rawName.length >= 4 && !GENERIC_ENTITY_WORDS.has(rawName)) {
+      terms.add(rawName);
+    }
+    const prefix = rawName.split(/\s+[—–-]\s+/)[0]?.trim() ?? "";
+    if (prefix && prefix !== rawName) {
+      if (/[\u4e00-\u9fff]/u.test(prefix)) {
+        if (prefix.length >= 2 && prefix.length <= 12) terms.add(prefix);
+      } else if (/^[a-z0-9][a-z0-9._-]{3,28}$/.test(prefix) && !GENERIC_ENTITY_WORDS.has(prefix)) {
+        terms.add(prefix);
+      }
+    }
+  }
+
+  return [...terms];
+}
+
+export function matchesDocEntity(queryLower: string, entityTerms: readonly string[]): boolean {
+  for (const term of entityTerms) {
+    if (/[\u4e00-\u9fff]/u.test(term)) {
+      if (queryLower.includes(term)) return true;
+    } else if (hasAsciiWordMatch(queryLower, term)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 interface PoolCandidate {
@@ -141,6 +425,8 @@ interface CachedSearchSession {
   pool: PoolCandidate[];
   nextWindowOffset: number;
   verified: SearchHit[];
+  servedCount: number;
+  nearMatches: SearchHit[];
   tailExhausted: boolean;
   lock: Promise<void>;
 }
@@ -150,10 +436,13 @@ export class HybridSearchEngine {
   private readonly client: GeminiV3Client;
   private readonly config: HybridSearchConfig;
   private readonly docsById = new Map<string, SearchDocumentSummary>();
+  private readonly entityTermsById = new Map<string, string[]>();
   private readonly allDocs: SearchDocumentSummary[] = [];
   private readonly sessionCache = new Map<string, CachedSearchSession>();
   private readonly inFlightBuilds = new Map<string, Promise<{ session: CachedSearchSession; stage1Ms: number }>>();
   private readonly queryEmbedCache = new Map<string, { vec: Float32Array; at: number }>();
+
+  private readonly isV4Schema: boolean;
 
   constructor(
     db: DatabaseSync,
@@ -164,8 +453,17 @@ export class HybridSearchEngine {
     this.db = db;
     this.client = client;
     this.config = { ...DEFAULT_SEARCH_CONFIG, ...config };
+    let v4 = false;
+    try {
+      const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value?: string } | undefined;
+      v4 = row?.value === "v4-clean";
+    } catch {
+      v4 = false;
+    }
+    this.isV4Schema = v4;
     for (const d of docs) {
       this.docsById.set(d.objectId, d);
+      this.entityTermsById.set(d.objectId, extractDocEntityTerms(d));
       this.allDocs.push(d);
     }
   }
@@ -206,6 +504,22 @@ export class HybridSearchEngine {
     );
     if (!hasFilter) return null;
 
+    if (this.isV4Schema) {
+      const allowed = new Set<string>();
+      for (const doc of this.allDocs) {
+        if (filters.contentType && doc.contentType !== filters.contentType) continue;
+        if (filters.authTier && doc.authTier !== filters.authTier) continue;
+        if (filters.accessTier && doc.accessTier !== filters.accessTier) continue;
+        if (filters.language && doc.language !== filters.language) continue;
+        if (cutoffIso && (!doc.lastUpdated || doc.lastUpdated < cutoffIso)) continue;
+        if (filters.market && !doc.markets.includes(filters.market)) continue;
+        if (filters.assetClass && !doc.assetClasses.includes(filters.assetClass)) continue;
+        if (filters.family && !(doc.families ?? []).includes(filters.family)) continue;
+        allowed.add(doc.objectId);
+      }
+      return allowed;
+    }
+
     const clauses: string[] = [];
     const params: string[] = [];
     if (filters.contentType) {
@@ -244,87 +558,48 @@ export class HybridSearchEngine {
     return new Set(rows.map((r) => r.object_id));
   }
 
-  private runFts5(query: string, allowed: Set<string> | null): Map<string, number> {
-    const expr = buildFtsMatchExpression(query);
-    const ranks = new Map<string, number>();
-    if (!expr) return ranks;
-
-    try {
-      const rows = this.db
-        .prepare(
-          `SELECT object_id, bm25(objects_fts, 8.0, 4.0, 3.0, 6.0, 1.0) AS score
-           FROM objects_fts
-           WHERE objects_fts MATCH ?
-           ORDER BY score ASC
-           LIMIT ?`,
-        )
-        .all(expr, this.config.maxPoolSize) as { object_id: string; score: number }[];
-      let rank = 1;
-      for (const r of rows) {
-        if (allowed && !allowed.has(r.object_id)) continue;
-        ranks.set(r.object_id, rank);
-        rank += 1;
-      }
-    } catch {
-    }
-    return ranks;
-  }
-
   private async buildPool(query: string, filters: SearchFilters): Promise<{ pool: PoolCandidate[]; stage1Ms: number }> {
     const t0 = Date.now();
     const allowed = this.getAllowedIds(filters);
-    const ftsRanks = this.runFts5(query, allowed);
     const queryVec = await this.getQueryEmbedding(query);
-    const exactIdents = extractExactIdentifiers(query).map((s) => s.toLowerCase());
+    const queryLower = query.trim().toLowerCase().replace(/\s+/g, " ");
 
-    const vecScored: { objectId: string; cosine: number; exactIdentHit: boolean }[] = [];
+    const pool: PoolCandidate[] = [];
     for (const doc of this.allDocs) {
       if (allowed && !allowed.has(doc.objectId)) continue;
+      if (doc.securityStatus === "suspicious" || doc.implementationQuality === "stub_or_mock") continue;
       const cosine = dotInt8(queryVec, doc.embedding);
-      let exactIdentHit = false;
-      if (exactIdents.length > 0) {
-        const hay = `${doc.name}\n${doc.envVars.join(" ")}\n${doc.summary}\n${doc.skillMdHead}`.toLowerCase();
-        exactIdentHit = exactIdents.every((id) => hay.includes(id));
-      }
-      if (cosine >= this.config.coarseCosineFloor || ftsRanks.has(doc.objectId) || exactIdentHit) {
-        vecScored.push({ objectId: doc.objectId, cosine, exactIdentHit });
+      const entityTerms = this.entityTermsById.get(doc.objectId) ?? [];
+      const entityHit = queryLower.length > 0 && matchesDocEntity(queryLower, entityTerms);
+      if (cosine >= this.config.coarseCosineFloor || entityHit) {
+        const stage1Score = cosine + (entityHit ? ENTITY_MATCH_BOOST : 0);
+        pool.push({
+          objectId: doc.objectId,
+          cosine,
+          ftsRank: null,
+          exactIdentHit: entityHit,
+          rrfScore: stage1Score,
+        });
       }
     }
 
-    vecScored.sort((a, b) => b.cosine - a.cosine);
-    const vecRanks = new Map<string, number>();
-    for (let i = 0; i < vecScored.length; i += 1) {
-      vecRanks.set(vecScored[i].objectId, i + 1);
-    }
-
-    const k = this.config.rrfK;
-    const pool: PoolCandidate[] = vecScored.map((item) => {
-      const fRank = ftsRanks.get(item.objectId) ?? null;
-      const vRank = vecRanks.get(item.objectId) ?? vecScored.length;
-      const rrf =
-        1 / (k + vRank) +
-        (fRank !== null ? 1 / (k + fRank) : 0) +
-        (item.exactIdentHit ? 0.08 : 0);
-      return {
-        objectId: item.objectId,
-        cosine: item.cosine,
-        ftsRank: fRank,
-        exactIdentHit: item.exactIdentHit,
-        rrfScore: rrf,
-      };
-    });
-
-    pool.sort((a, b) => b.rrfScore - a.rrfScore);
+    pool.sort((a, b) => b.rrfScore - a.rrfScore || b.cosine - a.cosine);
     const capped = pool.slice(0, this.config.maxPoolSize);
     return { pool: capped, stage1Ms: Date.now() - t0 };
+  }
+
+  private compareHits(a: SearchHit, b: SearchHit): number {
+    const scoreA = a.likelihood - implementationQualityPenalty(this.docsById.get(a.objectId)?.implementationQuality);
+    const scoreB = b.likelihood - implementationQualityPenalty(this.docsById.get(b.objectId)?.implementationQuality);
+    return scoreB - scoreA || b.likelihood - a.likelihood || b.rrfScore - a.rrfScore;
   }
 
   private async verifyWindow(
     query: string,
     windowCandidates: readonly PoolCandidate[],
-  ): Promise<{ survivors: SearchHit[]; latencyMs: number; inputTokens: number }> {
+  ): Promise<{ survivors: SearchHit[]; nearMatches: SearchHit[]; latencyMs: number; inputTokens: number }> {
     if (windowCandidates.length === 0) {
-      return { survivors: [], latencyMs: 0, inputTokens: 0 };
+      return { survivors: [], nearMatches: [], latencyMs: 0, inputTokens: 0 };
     }
 
     const lines: string[] = [
@@ -334,6 +609,8 @@ export class HybridSearchEngine {
       "STRICT EXCLUSIONS:",
       "- If the query specifies a particular asset class (e.g. crypto, futures, options, bonds, ETFs, forex), a skill that only covers stocks/equities, general industry research, or generic backtesting WITHOUT supporting that asset class is NOT relevant, even if it mentions generic words like 'global' or 'market'.",
       "- If the query specifies a particular market/region (e.g. US stocks, China A-shares, HK stocks), skills strictly restricted to a different market are NOT relevant.",
+      "- Sector hierarchy: if the query asks for a specific industry sub-sector or supply-chain segment (e.g. DRAM/NAND memory chips, gold miners, cloud SaaS) and a candidate is a dedicated specialist for the direct parent sector (e.g. semiconductors, precious metals, enterprise software), treat that parent-sector specialist as RELEVANT.",
+      "- If the query explicitly states execution, data-input, or access constraints (e.g. runnable/executable scripts rather than prompt guides, live data fetching rather than user-provided files, or free/no-key access), enforce those stated constraints using mode/data/access/lim. Do NOT penalize language, API keys, or prompt guides when the query does not ask for those constraints.",
       "- If the query is outside finance/investing (e.g. cooking, DevOps, photo editing), NO candidate is relevant.",
       "",
       "Candidates:",
@@ -344,13 +621,7 @@ export class HybridSearchEngine {
       const c = windowCandidates[i];
       const doc = this.docsById.get(c.objectId);
       if (!doc) continue;
-      const envTag = doc.envVars.length > 0 ? ` | env=${doc.envVars.slice(0, 4).join(",")}` : "";
-      const mktTag = doc.markets.length > 0 ? ` | mkt=${doc.markets.join(",")}` : "";
-      const assetTag = doc.assetClasses.length > 0 ? ` | asset=${doc.assetClasses.join(",")}` : "";
-      const head = doc.skillMdHead.replace(/\s+/g, " ").slice(0, 220);
-      lines.push(
-        `[#${i}] ${doc.name} (${doc.contentType}${mktTag}${assetTag}${envTag}) — ${doc.summary.slice(0, 140)} | excerpt: ${head}`,
-      );
+      lines.push(formatVerifyCandidateLine(i, doc));
       questions[`c${i}`] = {
         type: "noul",
         instructions: `Does candidate [#${i}] specifically match the user's search query "${query}"?`,
@@ -365,14 +636,26 @@ export class HybridSearchEngine {
 
     const res = await this.client.decide(lines.join("\n"), questions);
     const survivors: SearchHit[] = [];
+    const nearMatches: SearchHit[] = [];
+    const NEAR_MATCH_FLOOR = 0.03;
 
     for (let i = 0; i < windowCandidates.length; i += 1) {
       const c = windowCandidates[i];
       const doc = this.docsById.get(c.objectId);
       const ans = res.answers[`c${i}`];
       const likelihood = ans.type === "noul" ? ans.noul : 0;
-      if (doc && likelihood >= this.config.relevanceThreshold) {
+      if (!doc) continue;
+      if (likelihood >= this.config.relevanceThreshold) {
         survivors.push({
+          objectId: c.objectId,
+          name: doc.name,
+          likelihood,
+          cosine: c.cosine,
+          ftsRank: c.ftsRank,
+          rrfScore: c.rrfScore,
+        });
+      } else if (likelihood >= NEAR_MATCH_FLOOR) {
+        nearMatches.push({
           objectId: c.objectId,
           name: doc.name,
           likelihood,
@@ -383,9 +666,11 @@ export class HybridSearchEngine {
       }
     }
 
-    survivors.sort((a, b) => b.likelihood - a.likelihood || b.rrfScore - a.rrfScore);
+    survivors.sort((a, b) => this.compareHits(a, b));
+    nearMatches.sort((a, b) => this.compareHits(a, b));
     return {
       survivors,
+      nearMatches: nearMatches.slice(0, 5),
       latencyMs: res.latencyMs,
       inputTokens: res.usage.total_input_tokens,
     };
@@ -423,6 +708,8 @@ export class HybridSearchEngine {
             pool: built.pool,
             nextWindowOffset: 0,
             verified: [],
+            servedCount: 0,
+            nearMatches: [],
             tailExhausted: built.pool.length === 0,
             lock: Promise.resolve(),
           };
@@ -469,10 +756,18 @@ export class HybridSearchEngine {
         decisionInputTokens += verifiedWin.inputTokens;
 
         if (verifiedWin.survivors.length === 0) {
+          if (activeSession.verified.length === 0 && verifiedWin.nearMatches.length > 0) {
+            activeSession.nearMatches = verifiedWin.nearMatches;
+          }
           activeSession.tailExhausted = true;
           break;
         }
         activeSession.verified.push(...verifiedWin.survivors);
+        if (activeSession.verified.length > activeSession.servedCount + 1) {
+          const tail = activeSession.verified.slice(activeSession.servedCount);
+          tail.sort((a, b) => this.compareHits(a, b));
+          activeSession.verified.splice(activeSession.servedCount, tail.length, ...tail);
+        }
         if (activeSession.nextWindowOffset >= activeSession.pool.length) {
           activeSession.tailExhausted = true;
         }
@@ -492,15 +787,18 @@ export class HybridSearchEngine {
 
     const start = (page - 1) * pageSize;
     const items = activeSession.verified.slice(start, neededEnd);
+    activeSession.servedCount = Math.max(activeSession.servedCount, start + items.length);
     const hasMore = page < this.config.maxPage && (activeSession.verified.length > neededEnd || !activeSession.tailExhausted);
 
+    const abstained = page === 1 && items.length === 0;
     return {
       query: boundedQuery,
       page,
       pageSize,
       items,
+      ...(abstained && activeSession.nearMatches.length > 0 ? { nearMatches: activeSession.nearMatches } : {}),
       hasMore,
-      abstained: page === 1 && items.length === 0,
+      abstained,
       poolSize: activeSession.pool.length,
       verifiedSoFar: activeSession.verified.length,
       stage1Ms,

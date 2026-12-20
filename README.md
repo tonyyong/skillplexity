@@ -36,7 +36,7 @@ Then ask your agent naturally:
 
 ### 2. Connect Remote MCP (`https://skillplexity.com/mcp`)
 
-Read-only Streamable HTTP MCP server exposing `search_skills` and `inspect_skills` (`skill-card@1` JSON + templated Mini Skill Card Markdown):
+Read-only Streamable HTTP MCP server exposing `search_skills` (compact triage JSON) and `inspect_skills` (single-channel 4-section Mini Skill Card Markdown projected live from `skill-card@1`):
 
 ```bash
 # Claude Code (one-liner)
@@ -53,6 +53,19 @@ For **Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_conf
   "mcpServers": {
     "skillplexity": {
       "url": "https://skillplexity.com/mcp"
+    }
+  }
+}
+```
+
+For **Gemini CLI** (`~/.gemini/settings.json`), use `httpUrl` with `"trust": true` (both Skillplexity MCP tools are strictly read-only; run outside `--approval-mode plan`, as Gemini CLI Plan Mode currently hides MCP tools):
+
+```json
+{
+  "mcpServers": {
+    "skillplexity": {
+      "httpUrl": "https://skillplexity.com/mcp",
+      "trust": true
     }
   }
 }
@@ -106,7 +119,7 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
   * **Language**: `English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
 * **Cross-Lingual High-Precision Search (EN, ZH, JA, KO, ES, FR)**: Understands multilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise.
-* **Transparent Source-Based Native Install Commands**: Every skill detail page shows instant, native upstream CLI commands per source (`npx skills add` for GitHub, `openclaw skills install` for ClawHub, `skillhub install` for SkillHub, `modelscope skills add` for ModelScope) with multi-mirror source tabs — letting you choose the publisher and CLI you trust, while `/api/objects/:objectId/install` continues to serve verified `argv` resolution for automated agents.
+* **Transparent Source-Based Native Install Commands**: Every skill detail page shows instant, native upstream CLI commands per source (`npx skills add` for GitHub, `openclaw skills install` / `npx -y clawhub@latest install` for ClawHub, `skillhub install` for SkillHub, `modelscope skills add` for ModelScope) with multi-mirror source tabs — letting you choose the publisher and CLI you trust, while `/api/objects/:objectId/install` continues to serve verified `argv` resolution for automated agents.
 * **Inspect Primary Skill Docs & Directory Structure**: Preview each skill's primary entry document (`SKILL.md` or custom entry doc) and package directory structure directly in the web UI, with direct links to upstream publishers.
 * **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
 * **Built-In Issue Reporting & Structured Telemetry**: Every skill detail page includes a one-click bilingual **Report issue** panel (broken links, install errors, metadata/access mismatches, or author takedown) that opens a pre-filled GitHub Issue form, backed by privacy-safe structured JSON access logging across Web, CLI, REST, and MCP.
@@ -141,7 +154,7 @@ npm test
 npm run typecheck
 npm run lint
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
-npm run backfill-cards -- --reconcile-only  # Recompile skill-card@1 deterministically (supports --provider=gemini|anthropic-compat, --tier, --concurrency)
+npm run backfill-cards -- --reconcile-only  # Recompile skill-card@1 deterministically (supports --provider=gemini|anthropic-compat, --tier, --concurrency, --object-ids-file)
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
 npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH)
 ```
@@ -183,6 +196,8 @@ skillplexity/
 ## Documentation
 
 * **[Architecture & Diagrams](./docs/architecture.md)** — System panorama, hybrid search flow, taxonomy & access-model matrix, version resolution, and data schema.
+* **[AI Models & Static Scanner I/O Spec](./docs/ai-pipeline-and-models.md)** — Complete input/output contracts for the full-ZIP static scanner and all 5 offline/online AI call sites (Decision API, Generative LLM, Embedding, and 0-LLM card projection).
+* **[Data Schema (Clean-Slate v4)](./docs/data-schema.md)** — Canonical SQLite tables, length/truncation caps, popularity rules, MECE taxonomy, and `distillSkillMd` specification.
 * **[Daily Pipeline Guide](./docs/pipeline.md)** — Incremental crawling, staging-to-production sync, structured classification, and takedown CLI.
 * **[HTTP API & MCP Reference](./docs/api.md)** — Full REST specification, `/api/objects/:objectId/install` contract, remote `/mcp` tools, and downstream service contracts.
 * **[Skill Lab API Specification](./docs/skill-lab-api.md)** — Design specification for agent discovery, source resolution, consent-gated local installation, and MCP delivery.

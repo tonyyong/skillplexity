@@ -29,8 +29,10 @@ import {
   compileSkillCardV1,
   deriveInstallSummaryFromSources,
   extractStaticFacts,
+  isLowTrustMirrorUrl,
   readPackageTextEntriesFromZip,
   resolvePackageZipFile,
+  resolveUpstreamUpdatedAt,
   validateSkillCardSemantics,
   verifyPackageZipIntegrity,
   type SkillCardLlmSemantics,
@@ -40,6 +42,7 @@ import { openV3Db, resolveV3DbPath, upsertFtsRow } from "../core/db.js";
 import { auditV3Db } from "./audit-db.js";
 import { canonicalizeGitHubUrlPath, repairV3Sources } from "./repair-sources.js";
 import { isUrlExcluded } from "../crawlers/exclusions.js";
+import { isPureMcpServerWrapper } from "../crawlers/relevance.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
 import {
   canonicalSourceKey,
@@ -379,9 +382,10 @@ function loadExistingVersionViews(v3Db: DatabaseSync): {
   }
 
   const srcRows = v3Db
-    .prepare("SELECT object_id, platform, url FROM object_sources")
-    .all() as { object_id: string; platform: string; url: string }[];
+    .prepare("SELECT object_id, version_id, platform, url, stars FROM object_sources")
+    .all() as { object_id: string; version_id: string | null; platform: string; url: string; stars: number | null }[];
   const srcByObj = new Map<string, { platforms: Set<string>; sourceKeys: Set<string>; urls: Set<string> }>();
+  const starsByObjVer = new Map<string, number>();
   for (const s of srcRows) {
     let e = srcByObj.get(s.object_id);
     if (!e) {
@@ -391,18 +395,25 @@ function loadExistingVersionViews(v3Db: DatabaseSync): {
     e.platforms.add(s.platform);
     e.sourceKeys.add(canonicalSourceKey(s.platform, s.url));
     e.urls.add(s.url);
+    if (s.version_id && typeof s.stars === "number" && Number.isFinite(s.stars) && s.stars > 0 && !isLowTrustMirrorUrl(s.url)) {
+      const key = `${s.object_id}|${s.version_id}`;
+      const prev = starsByObjVer.get(key) ?? 0;
+      if (s.stars > prev) starsByObjVer.set(key, s.stars);
+    }
   }
 
   const views: VersionRecordView[] = objRows.map((r) => {
     const files = JSON.parse(r.file_tree_json || "[]") as PackageFile[];
     const fm = extractFrontmatterSignals(r.skill_md);
     const sInfo = srcByObj.get(r.object_id);
+    const stars = starsByObjVer.get(`${r.object_id}|${r.primary_version_id}`) ?? 0;
     return {
       objectId: r.object_id,
       name: r.name,
       versionLabel: r.version_label || fm.version || "",
       publishedAt: r.published_at || "",
       downloads: r.downloads,
+      stars,
       platforms: [...(sInfo?.platforms ?? [])],
       sourceKeys: [...(sInfo?.sourceKeys ?? [])],
       upstreamUrls: [...(sInfo?.urls ?? [])],
@@ -537,12 +548,16 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
 
     obj.name = repairCorruptedSkillName(obj.name, primaryVer.ext.skillMd, primaryVer.frontmatterName);
 
+    const cleanIncomingSources = primaryVer.skill.provenance.sources.filter((s) => !isLowTrustMirrorUrl(s.url));
+    const incomingStars = Math.max(0, ...cleanIncomingSources.map((s) => s.githubMeta?.stars ?? 0));
+
     const incomingView: VersionRecordView = {
       objectId: obj.objectId,
       name: obj.name,
       versionLabel: primaryVer.versionLabel,
       publishedAt: primaryVer.publishedAt,
       downloads: obj.downloads,
+      stars: incomingStars,
       platforms,
       sourceKeys,
       upstreamUrls,
@@ -644,15 +659,15 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
 
   if (metadataRefreshes.length > 0) {
     const selRefreshVer = v3Db.prepare(
-      `SELECT o.object_id, o.name, o.summary, o.language, o.access_pricing, o.last_updated,
-              v.version_id, v.frontmatter_name, v.skill_md, v.entry_path, v.root_dir, v.file_tree_json, v.zip_key,
+      `SELECT o.object_id, o.name, o.summary, o.language, o.access_pricing, o.first_seen, o.last_updated,
+              v.version_id, v.published_at, v.frontmatter_name, v.skill_md, v.entry_path, v.root_dir, v.file_tree_json, v.zip_key,
               v.package_sha256, v.skill_md_sha256, v.llm_semantics_json
        FROM object_versions v
        JOIN objects o ON o.object_id = v.object_id
        WHERE v.version_id = ?`,
     );
     const selRefreshSources = v3Db.prepare(
-      "SELECT version_id, platform, url, raw_id FROM object_sources WHERE object_id = ?",
+      "SELECT version_id, platform, url, raw_id, fetched_at FROM object_sources WHERE object_id = ?",
     );
     const selRefreshFacets = v3Db.prepare(
       "SELECT facet_type, value FROM object_facets WHERE object_id = ?",
@@ -672,8 +687,10 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             summary: string;
             language: string;
             access_pricing: string;
+            first_seen: string | null;
             last_updated: string;
             version_id: string;
+            published_at: string | null;
             frontmatter_name: string | null;
             skill_md: string;
             entry_path: string | null;
@@ -741,19 +758,25 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
           platform: string;
           url: string;
           raw_id: string;
+          fetched_at: string | null;
         }[];
         const installSummary = deriveInstallSummaryFromSources(
           srcs.map((s) => ({ versionId: s.version_id, platform: s.platform, url: s.url, rawId: s.raw_id })),
           row.version_id,
         );
+        const primaryFetches = srcs
+          .filter((s) => s.version_id === row.version_id)
+          .map((s) => s.fetched_at);
+        const allFetches = srcs.map((s) => s.fetched_at).filter((v): v is string => Boolean(v)).sort();
+        const latestFetched = allFetches.at(-1);
         const card = compileSkillCardV1(staticFacts, llmSemantics, {
           objectId: row.object_id,
           versionId: row.version_id,
           name: effectiveName,
           language: row.language || "en",
           summaryFallback: row.summary,
-          tagsFallback: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
-          indexedAt: (row.last_updated || new Date().toISOString()).slice(0, 10),
+          upstreamUpdatedAt: resolveUpstreamUpdatedAt(row.published_at, primaryFetches),
+          indexedAt: (latestFetched || row.first_seen || "unknown").slice(0, 10),
           accessTier: row.access_pricing || "free",
           markets: facets.filter((f) => f.facet_type === "market").map((f) => f.value),
           assetClasses: facets.filter((f) => f.facet_type === "asset_class").map((f) => f.value),
@@ -963,7 +986,9 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
   const resetPrimaryVer = v3Db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?");
   const upsertLegacy = v3Db.prepare("INSERT OR REPLACE INTO legacy_id_map VALUES (?, ?, ?, ?)");
   const ignoreLegacy = v3Db.prepare("INSERT OR IGNORE INTO legacy_id_map VALUES (?, ?, ?, ?)");
-  const selObjSources = v3Db.prepare("SELECT version_id, platform, url, raw_id FROM object_sources WHERE object_id = ?");
+  const selObjSources = v3Db.prepare(
+    "SELECT version_id, platform, url, raw_id, fetched_at FROM object_sources WHERE object_id = ?",
+  );
   const updVerCard = v3Db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?");
   const cntVerStmt = v3Db.prepare("SELECT count(*) AS c FROM object_versions WHERE object_id = ?");
   const cntSrcStmt = v3Db.prepare("SELECT count(DISTINCT platform || '|' || url) AS c FROM object_sources WHERE object_id = ?");
@@ -1009,6 +1034,17 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
     await mapWithConcurrency(batch, decideConcurrency, async (c) => {
       if (c.primaryVer.ext.skillMd.trim().length < 80) {
         batchPurged.push({ c, reason: "empty-or-tiny-skill-md", invProb: null, subProb: null });
+        return;
+      }
+      const scriptFileCount = c.primaryVer.ext.files.filter((f) =>
+        /\.(?:py|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|r)$/i.test(f.path),
+      ).length;
+      if (
+        c.primaryVer.ext.packageCompleteness === "complete" &&
+        scriptFileCount === 0 &&
+        isPureMcpServerWrapper(c.obj.name, c.primaryVer.ext.skillMd, 0)
+      ) {
+        batchPurged.push({ c, reason: "pure-mcp-server-wrapper", invProb: null, subProb: null });
         return;
       }
       const input = buildSkillDecisionInput({
@@ -1117,7 +1153,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
         const prompt = buildSkillCardPrompt(staticFacts, promptContext, false);
         const res = await client.extractSkillCardSemantics(prompt);
         llmSemantics = res.semantics;
-        if (!pv.skill.classification?.aiSummary && res.semantics.summary) {
+        if (res.semantics.summary) {
           c.summary = res.semantics.summary;
           derived.language = reconcileSkillLanguage(derived.language, c.obj.name, c.summary);
         }
@@ -1295,12 +1331,14 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
                 versionLabel: c.primaryVer.versionLabel,
                 authorFileCount: incAuthorCount,
                 downloads: c.obj.downloads,
+                stars: c.view.stars ?? 0,
                 publishedAt: c.primaryVer.publishedAt,
               },
               {
                 versionLabel: existingTarget.versionLabel,
                 authorFileCount: exAuthorCount,
                 downloads: existingTarget.downloads,
+                stars: existingTarget.stars ?? 0,
                 publishedAt: existingTarget.publishedAt,
               },
               decisionNewerHint,
@@ -1446,6 +1484,7 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
             platform: string;
             url: string;
             raw_id: string;
+            fetched_at: string | null;
           }[];
           const settledInstall = deriveInstallSummaryFromSources(
             settledSources.map((s) => ({
@@ -1465,7 +1504,10 @@ export async function syncIncrementalObjects(opts: { skipCrawl: boolean }): Prom
               name: c.obj.name,
               language: derived.language,
               summaryFallback: c.summary,
-              tagsFallback: c.tags,
+              upstreamUpdatedAt: resolveUpstreamUpdatedAt(
+                c.primaryVer.publishedAt,
+                settledSources.filter((s) => s.version_id === c.primaryVer.versionId).map((s) => s.fetched_at),
+              ),
               indexedAt: nowIso.slice(0, 10),
               accessTier: derived.accessPricing,
               markets: derived.markets,

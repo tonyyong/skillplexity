@@ -123,7 +123,7 @@ describe("skillplexity CLI unit tests", () => {
       ["bogus"],
       ["help", "unknown"],
       ["search", "--unknown-flag", "1"],
-      ["search", "--market", "JP"],
+      ["search", "--market", "XX"],
       ["search", "--access-tier", "cheap"],
       ["search", "--limit", "0"],
       ["search", "--limit", "51"],

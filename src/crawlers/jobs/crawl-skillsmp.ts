@@ -4,6 +4,7 @@ import { computeStructuralFingerprint } from "../../identity/fingerprint/structu
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
 import { loadCorpus, saveCorpus, getExistingUrls, epochMsToIso } from "../corpus.js";
+import { isMarkdownEntryPath } from "../package.js";
 import { isInvestmentRelevant } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
 
@@ -28,6 +29,7 @@ function rawFromItem(it: SMPItem): { url: string; owner: string; repo: string } 
   const branch = m[3] || it.branch || "main";
   const sub = m[4] ? m[4] + "/" : "";
   const file = it.path || "SKILL.md";
+  if (!isMarkdownEntryPath(file)) return null;
   return { url: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${sub}${file}`, owner, repo };
 }
 

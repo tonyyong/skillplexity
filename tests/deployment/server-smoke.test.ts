@@ -92,7 +92,8 @@ describe("deployment smoke tests", () => {
     expect(jsRes.headers.get("content-type")).toContain("javascript");
     const jsText = await jsRes.text();
     expect(jsText).toContain("renderConnect");
-    expect(jsText).toContain("buildSourceInstallOptions");
+    expect(jsText).toContain("serverMethodsToInstallOptions");
+    expect(jsText).not.toContain("buildSourceInstallOptions");
     expect(jsText).toContain("/api/objects/");
     expect(jsText).not.toContain("INSTALL_AGENTS");
 
@@ -171,7 +172,7 @@ describe("deployment smoke tests", () => {
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "get_skill", arguments: { objectId: first.objectId } },
+        params: { name: "inspect_skills", arguments: { objectIds: [first.objectId] } },
       }),
     });
     expect(mcpGet.status).toBe(200);

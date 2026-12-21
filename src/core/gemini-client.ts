@@ -1,3 +1,9 @@
+import {
+  SKILL_CARD_SEMANTICS_SCHEMA,
+  validateSkillCardSemantics,
+  type SkillCardLlmSemantics,
+} from "./skill-card.js";
+
 export interface NoulQuestion {
   type: "noul";
   instructions: string;
@@ -229,10 +235,9 @@ export class GeminiV3Client {
           body: JSON.stringify(body),
           signal: controller.signal,
         });
-        const latencyMs = Date.now() - t0;
-        clearTimeout(timer);
         if (res.ok) {
           const data: unknown = await res.json();
+          const latencyMs = Date.now() - t0;
           return { data, latencyMs };
         }
         const errText = await res.text().catch(() => "");
@@ -241,12 +246,13 @@ export class GeminiV3Client {
           throw lastError;
         }
       } catch (err) {
-        clearTimeout(timer);
         const message = err instanceof Error ? err.message : String(err);
 
         if (err === lastError) throw err;
         lastError = err instanceof Error ? err : new Error(message);
         if (attempt === this.maxRetries) throw lastError;
+      } finally {
+        clearTimeout(timer);
       }
       const backoffMs = Math.min(12_000, 600 * 2 ** attempt + Math.floor(Math.random() * 350));
       await sleep(backoffMs);
@@ -417,5 +423,103 @@ export class GeminiV3Client {
           .slice(0, 8)
       : [];
     return { summary, tags };
+  }
+
+  async extractStructuredJson(
+    prompt: string,
+    schema: Record<string, unknown>,
+    systemInstruction?: string,
+  ): Promise<{ data: unknown; latencyMs: number; usage: DecisionUsage }> {
+    const body: Record<string, unknown> = {
+      model: this.summaryModel,
+      store: false,
+      input: sanitizeUtf16(prompt),
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema,
+      },
+    };
+    if (systemInstruction && systemInstruction.trim().length > 0) {
+      body.system_instruction = sanitizeUtf16(systemInstruction);
+    }
+    const { data, latencyMs } = await this.postJson(INTERACTIONS_URL, body);
+
+    const raw = data as {
+      steps?: { type?: string; content?: { type?: string; text?: string }[] }[];
+      usage?: Partial<DecisionUsage>;
+    };
+    const modelSteps = (raw.steps ?? []).filter((s) => s.type === "model_output");
+    const lastStep = modelSteps.at(-1);
+    const jsonText = (lastStep?.content ?? [])
+      .filter((p) => p.type === "text" && typeof p.text === "string")
+      .map((p) => p.text ?? "")
+      .join("")
+      .trim();
+
+    if (!jsonText) {
+      throw new Error("Empty model_output from interactions API");
+    }
+
+    return {
+      data: JSON.parse(jsonText) as unknown,
+      latencyMs,
+      usage: {
+        total_tokens: raw.usage?.total_tokens ?? 0,
+        total_input_tokens: raw.usage?.total_input_tokens ?? 0,
+        total_output_tokens: raw.usage?.total_output_tokens ?? 0,
+      },
+    };
+  }
+
+  async extractSkillCardSemantics(prompt: string): Promise<{
+    semantics: SkillCardLlmSemantics;
+    latencyMs: number;
+    usage: DecisionUsage;
+  }> {
+    const { data, latencyMs } = await this.postJson(INTERACTIONS_URL, {
+      model: this.summaryModel,
+      store: false,
+      input: sanitizeUtf16(prompt),
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: SKILL_CARD_SEMANTICS_SCHEMA,
+      },
+    });
+
+    const raw = data as {
+      steps?: { type?: string; content?: { type?: string; text?: string }[] }[];
+      usage?: Partial<DecisionUsage>;
+    };
+    const modelSteps = (raw.steps ?? []).filter((s) => s.type === "model_output");
+    const lastStep = modelSteps.at(-1);
+    const jsonText = (lastStep?.content ?? [])
+      .filter((p) => p.type === "text" && typeof p.text === "string")
+      .map((p) => p.text ?? "")
+      .join("")
+      .trim();
+
+    const parsed: unknown = JSON.parse(jsonText);
+    const checked = validateSkillCardSemantics(parsed);
+    if (!checked.ok) {
+      throw new Error(`Gemini skill-card semantics validation failed: ${checked.issues.join(", ")}`);
+    }
+
+    const usage: DecisionUsage = {
+      total_tokens: raw.usage?.total_tokens ?? 0,
+      total_input_tokens: raw.usage?.total_input_tokens ?? 0,
+      total_output_tokens: raw.usage?.total_output_tokens ?? 0,
+    };
+
+    return {
+      semantics: {
+        ...checked.semantics,
+        model: this.summaryModel,
+        extractedAt: new Date().toISOString(),
+      },
+      latencyMs,
+      usage,
+    };
   }
 }

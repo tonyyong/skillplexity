@@ -1,7 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { unzipSync } from "fflate";
+import { streamingUnzipBounded } from "../crawlers/package.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 
 const MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024;
@@ -141,18 +141,20 @@ export function extractFileFromZipBytes(
   const rootNorm = normalizeRel(rootDir);
   const scopedTarget = rootNorm ? `${rootNorm}/${relNorm}` : relNorm;
 
-  const entries = unzipSync(zipBytes, {
-    filter: (f) => {
-      if (f.originalSize > MAX_SINGLE_FILE_BYTES) return false;
-      const n = normalizeRel(f.name);
+  const res = streamingUnzipBounded(zipBytes, {
+    maxFileBytes: MAX_SINGLE_FILE_BYTES,
+    failOnFileOversize: true,
+    filter: (name) => {
+      const n = normalizeRel(name);
       if (rootNorm) {
         return n === scopedTarget || n.endsWith(`/${scopedTarget}`);
       }
       return n === relNorm || n.endsWith(`/${relNorm}`);
     },
   });
+  if (!res.ok) return null;
 
-  const pairs = Object.entries(entries);
+  const pairs = Object.entries(res.entries);
   if (pairs.length === 0) return null;
   if (expectedSha256) {
     for (const [zipEntry, bytes] of pairs) {

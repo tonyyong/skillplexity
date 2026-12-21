@@ -5,6 +5,14 @@ import { DatabaseSync } from "node:sqlite";
 import { loadEnv } from "../core/env.js";
 import { resolveV3DbPath, upsertFtsRow } from "../core/db.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
+import {
+  computeObjectStars,
+  isV4CleanDb,
+  parseStringArray,
+  parseV4Credentials,
+  upsertV4FtsRow,
+} from "../core/schema-v4.js";
+import { canonicalGithubTargetKey, filterUserFacingConfigEnvVars, isLowTrustMirrorUrl } from "../core/skill-card.js";
 import { normalizeForChecksum, sha256Hex } from "../crawlers/package.js";
 import { comparePrimaryVersion, isPlatformWrapperFile } from "../core/version-resolver.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
@@ -53,15 +61,15 @@ export function canonicalizeGitHubUrlPath(rawUrl: string): string | null {
   }
 }
 
-function extractGitHubRepoKey(rawUrl: string): { repoKey: string; pinned: boolean; pathLen: number; mirrorPenalty: number } | null {
+function extractGitHubRepoKey(rawUrl: string): { repoKey: string; targetKey: string; pinned: boolean; pathLen: number; mirrorPenalty: number } | null {
   try {
+    const targetKey = canonicalGithubTargetKey(rawUrl);
+    if (!targetKey) return null;
     const u = new URL(rawUrl.trim());
-    const host = u.hostname.toLowerCase();
-    if (u.protocol !== "https:" || (host !== "github.com" && host !== "www.github.com")) return null;
     const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
     if (parts.length < 2) return null;
     const owner = parts[0].toLowerCase();
-    const repo = parts[1].toLowerCase();
+    const repo = parts[1].toLowerCase().replace(/\.git$/i, "");
     const pinned = Boolean((parts[2] === "blob" || parts[2] === "tree") && parts[3] && GH_SHA_RE.test(parts[3]));
     const relPath = parts.length >= 5 && (parts[2] === "blob" || parts[2] === "tree") ? parts.slice(4).join("/").toLowerCase() : "";
     const isMirrorDir = /(?:^|\/)(?:\.claude|\.agents|\.cursor|\.codex|\.validation|_skills)\//.test(relPath);
@@ -69,6 +77,7 @@ function extractGitHubRepoKey(rawUrl: string): { repoKey: string; pinned: boolea
     const mirrorPenalty = isMirrorDir ? 2 : isStandardSkillsDir ? 0 : 1;
     return {
       repoKey: `${owner}/${repo}`,
+      targetKey,
       pinned,
       pathLen: relPath.length,
       mirrorPenalty,
@@ -220,6 +229,7 @@ interface SourceRow {
   author: string;
   raw_id: string | null;
   downloads: number;
+  stars: number | null;
   fetched_at: string;
 }
 
@@ -305,7 +315,7 @@ export function repairV3Sources(
     const takedownUrls = loadTakedownUrls(db);
     const rows = db
       .prepare(
-        "SELECT id, object_id, version_id, platform, url, author, raw_id, downloads, fetched_at FROM object_sources ORDER BY id ASC",
+        "SELECT id, object_id, version_id, platform, url, author, raw_id, downloads, stars, fetched_at FROM object_sources ORDER BY id ASC",
       )
       .all() as unknown as SourceRow[];
 
@@ -347,6 +357,7 @@ export function repairV3Sources(
       platform: string;
       url: string;
       downloads: number;
+      stars: number;
       fetchedAt: string;
     }[] = [];
 
@@ -456,6 +467,7 @@ export function repairV3Sources(
         platform: plat,
         url: nextUrl,
         downloads: row.downloads || 0,
+        stars: typeof row.stars === "number" && Number.isFinite(row.stars) && row.stars > 0 ? row.stars : 0,
         fetchedAt: row.fetched_at || "",
       });
     }
@@ -479,7 +491,8 @@ export function repairV3Sources(
       }
       const meta = extractGitHubRepoKey(sr.url);
       if (!meta) continue;
-      const key = `${sr.objectId}|${sr.versionId ?? ""}|${sr.platform}|${meta.repoKey}`;
+      const dedupKey = sr.versionId ? meta.repoKey : meta.targetKey;
+      const key = `${sr.objectId}|${sr.versionId ?? ""}|${sr.platform}|${dedupKey}`;
       let list = ghGroups.get(key);
       if (!list) {
         list = [];
@@ -513,6 +526,7 @@ export function repairV3Sources(
     const finalSurviving = survivingRows.filter((sr) => !deleteIds.has(sr.id));
     const sourcedVersionsByObj = new Map<string, Set<string>>();
     const distinctSourcesByObj = new Map<string, Set<string>>();
+    const maxStarsByObjVer = new Map<string, number>();
     for (const sr of finalSurviving) {
       let distinctSet = distinctSourcesByObj.get(sr.objectId);
       if (!distinctSet) {
@@ -527,11 +541,28 @@ export function repairV3Sources(
           sourcedVersionsByObj.set(sr.objectId, set);
         }
         set.add(sr.versionId);
+        if (sr.stars > 0 && !isLowTrustMirrorUrl(sr.url)) {
+          const key = `${sr.objectId}|${sr.versionId}`;
+          const prev = maxStarsByObjVer.get(key) ?? 0;
+          if (sr.stars > prev) maxStarsByObjVer.set(key, sr.stars);
+        }
       }
     }
 
+    const isV4 = isV4CleanDb(db);
+    const objCols = new Set(
+      (db.prepare("PRAGMA table_info(objects)").all() as { name: string }[]).map((c) => c.name),
+    );
+    const hasStarsCol = isV4 && objCols.has("stars");
+    const verCols = new Set(
+      (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+    );
+    const fileTreeCol = verCols.has("file_tree_json") ? "file_tree_json" : "file_tree";
     const objMetaRows = db
-      .prepare("SELECT object_id, name, summary, primary_version_id, source_count, version_count FROM objects")
+      .prepare(
+        `SELECT object_id, name, summary, primary_version_id, source_count, version_count${hasStarsCol ? ", stars" : ""}
+         FROM objects`,
+      )
       .all() as {
       object_id: string;
       name: string;
@@ -539,12 +570,23 @@ export function repairV3Sources(
       primary_version_id: string;
       source_count: number;
       version_count: number;
+      stars?: number;
     }[];
     const allVersions = db
       .prepare(
-        "SELECT version_id, object_id, version_label, published_at, downloads, is_primary, file_tree_json FROM object_versions",
+        `SELECT version_id, object_id, version_label, published_at, downloads, is_primary, ${fileTreeCol} AS file_tree_json
+         FROM object_versions`,
       )
       .all() as unknown as VersionCandidateRow[];
+    const survivingByObj = new Map<string, { url: string; stars: number | null; platform: string }[]>();
+    for (const sr of finalSurviving) {
+      let list = survivingByObj.get(sr.objectId);
+      if (!list) {
+        list = [];
+        survivingByObj.set(sr.objectId, list);
+      }
+      list.push({ url: sr.url, stars: sr.stars > 0 ? sr.stars : null, platform: sr.platform });
+    }
     const versionsByObj = new Map<string, VersionCandidateRow[]>();
     for (const v of allVersions) {
       let list = versionsByObj.get(v.object_id);
@@ -557,7 +599,7 @@ export function repairV3Sources(
 
     const primaryReassigns: { objectId: string; name: string; summary: string; newPrimaryVersionId: string }[] = [];
     const primaryFlagFixes: { objectId: string; primaryVersionId: string }[] = [];
-    const countSyncs: { objectId: string; sourceCount: number; versionCount: number }[] = [];
+    const countSyncs: { objectId: string; sourceCount: number; versionCount: number; stars?: number }[] = [];
 
     for (const obj of objMetaRows) {
       const vers = versionsByObj.get(obj.object_id) ?? [];
@@ -573,12 +615,14 @@ export function repairV3Sources(
                 versionLabel: a.version_label,
                 authorFileCount: countAuthorFiles(a.file_tree_json),
                 downloads: a.downloads,
+                stars: maxStarsByObjVer.get(`${obj.object_id}|${a.version_id}`) ?? 0,
                 publishedAt: a.published_at,
               },
               {
                 versionLabel: b.version_label,
                 authorFileCount: countAuthorFiles(b.file_tree_json),
                 downloads: b.downloads,
+                stars: maxStarsByObjVer.get(`${obj.object_id}|${b.version_id}`) ?? 0,
                 publishedAt: b.published_at,
               },
             ),
@@ -613,9 +657,18 @@ export function repairV3Sources(
 
       const actualSrcCount = distinctSourcesByObj.get(obj.object_id)?.size ?? 0;
       const actualVerCount = vers.length;
-      if (obj.source_count !== actualSrcCount || obj.version_count !== actualVerCount) {
-        countSyncs.push({ objectId: obj.object_id, sourceCount: actualSrcCount, versionCount: actualVerCount });
-        summary.sourceCountsSynced += 1;
+      const actualStars = hasStarsCol ? computeObjectStars(survivingByObj.get(obj.object_id) ?? []) : undefined;
+      const starsDrift = hasStarsCol && actualStars !== undefined && (obj.stars ?? 0) !== actualStars;
+      if (obj.source_count !== actualSrcCount || obj.version_count !== actualVerCount || starsDrift) {
+        countSyncs.push({
+          objectId: obj.object_id,
+          sourceCount: actualSrcCount,
+          versionCount: actualVerCount,
+          ...(hasStarsCol ? { stars: actualStars } : {}),
+        });
+        if (obj.source_count !== actualSrcCount || obj.version_count !== actualVerCount) {
+          summary.sourceCountsSynced += 1;
+        }
         touchedObjects.add(obj.object_id);
       }
     }
@@ -640,16 +693,34 @@ export function repairV3Sources(
       const setPrimaryFlagStmt = db.prepare(
         "UPDATE object_versions SET is_primary = 1 WHERE object_id = ? AND version_id = ?",
       );
-      const updObjCountsStmt = db.prepare("UPDATE objects SET source_count = ?, version_count = ? WHERE object_id = ?");
-      const getVerSkillMdStmt = db.prepare("SELECT skill_md FROM object_versions WHERE version_id = ?");
-      const getFacetsStmt = db.prepare(
-        "SELECT facet_type, value FROM object_facets WHERE object_id = ? AND facet_type IN ('tag', 'env_var')",
-      );
+      const updObjCountsStmt = hasStarsCol
+        ? db.prepare("UPDATE objects SET source_count = ?, version_count = ?, stars = ? WHERE object_id = ?")
+        : db.prepare("UPDATE objects SET source_count = ?, version_count = ? WHERE object_id = ?");
+      const getVerV4FtsStmt = isV4
+        ? db.prepare(
+            "SELECT skill_md, capabilities, expected_input, credentials, config_env_vars FROM object_versions WHERE version_id = ?",
+          )
+        : null;
+      const getVerSkillMdStmt = !isV4
+        ? db.prepare("SELECT skill_md FROM object_versions WHERE version_id = ?")
+        : null;
+      const getFacetsStmt = !isV4
+        ? db.prepare("SELECT facet_type, value FROM object_facets WHERE object_id = ? AND facet_type IN ('tag', 'env_var')")
+        : null;
+      const getSrcObjStmt = db.prepare("SELECT object_id FROM object_sources WHERE id = ?");
+      const invalidateCardStmt = verCols.has("skill_card_json")
+        ? db.prepare("UPDATE object_versions SET skill_card_json = NULL WHERE object_id = ?")
+        : null;
+      const touchedObjectIds = new Set<string>();
 
       for (const id of deleteIds) {
+        const srcRow = getSrcObjStmt.get(id) as { object_id?: string } | undefined;
+        if (srcRow?.object_id) touchedObjectIds.add(srcRow.object_id);
         delStmt.run(id);
       }
       for (const u of updates.values()) {
+        const srcRow = getSrcObjStmt.get(u.id) as { object_id?: string } | undefined;
+        if (srcRow?.object_id) touchedObjectIds.add(srcRow.object_id);
         if (u.rawId) {
           updWithRawStmt.run(u.url, u.author, u.rawId, u.id);
         } else {
@@ -657,27 +728,68 @@ export function repairV3Sources(
         }
       }
       for (const r of primaryReassigns) {
+        touchedObjectIds.add(r.objectId);
         updObjPrimaryStmt.run(r.newPrimaryVersionId, r.objectId);
-        const verMd = getVerSkillMdStmt.get(r.newPrimaryVersionId) as { skill_md?: string } | undefined;
-        const facets = getFacetsStmt.all(r.objectId) as { facet_type: string; value: string }[];
         try {
-          upsertFtsRow(db, {
-            objectId: r.objectId,
-            name: r.name,
-            summary: r.summary,
-            tags: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
-            envVars: facets.filter((f) => f.facet_type === "env_var").map((f) => f.value),
-            skillMd: verMd?.skill_md ?? "",
-          });
+          if (isV4 && getVerV4FtsStmt) {
+            const verRow = getVerV4FtsStmt.get(r.newPrimaryVersionId) as
+              | {
+                  skill_md?: string;
+                  capabilities?: string;
+                  expected_input?: string;
+                  credentials?: string;
+                  config_env_vars?: string;
+                }
+              | undefined;
+            const envVars = [
+              ...new Set([
+                ...parseV4Credentials(verRow?.credentials)
+                  .map((c) => c.envVar)
+                  .filter((x): x is string => Boolean(x)),
+                ...filterUserFacingConfigEnvVars(parseStringArray(verRow?.config_env_vars)),
+              ]),
+            ];
+            upsertV4FtsRow(db, {
+              objectId: r.objectId,
+              name: r.name,
+              summary: r.summary,
+              capabilities: parseStringArray(verRow?.capabilities),
+              expectedInput: verRow?.expected_input ?? "",
+              envVars,
+              skillMd: verRow?.skill_md ?? "",
+            });
+          } else if (getVerSkillMdStmt && getFacetsStmt) {
+            const verMd = getVerSkillMdStmt.get(r.newPrimaryVersionId) as { skill_md?: string } | undefined;
+            const facets = getFacetsStmt.all(r.objectId) as { facet_type: string; value: string }[];
+            upsertFtsRow(db, {
+              objectId: r.objectId,
+              name: r.name,
+              summary: r.summary,
+              tags: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
+              envVars: facets.filter((f) => f.facet_type === "env_var").map((f) => f.value),
+              skillMd: verMd?.skill_md ?? "",
+            });
+          }
         } catch {
         }
       }
       for (const f of primaryFlagFixes) {
+        touchedObjectIds.add(f.objectId);
         resetPrimaryFlagsStmt.run(f.objectId);
         setPrimaryFlagStmt.run(f.objectId, f.primaryVersionId);
       }
       for (const c of countSyncs) {
-        updObjCountsStmt.run(c.sourceCount, c.versionCount, c.objectId);
+        touchedObjectIds.add(c.objectId);
+        if (hasStarsCol) {
+          updObjCountsStmt.run(c.sourceCount, c.versionCount, c.stars ?? 0, c.objectId);
+        } else {
+          updObjCountsStmt.run(c.sourceCount, c.versionCount, c.objectId);
+        }
+      }
+      if (invalidateCardStmt) {
+        for (const oid of touchedObjectIds) {
+          invalidateCardStmt.run(oid);
+        }
       }
     }
 

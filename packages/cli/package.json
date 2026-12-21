@@ -1,6 +1,6 @@
 {
   "name": "skillplexity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "CLI for searching and inspecting investment AI agent skills on Skillplexity.",
   "license": "MIT",
   "type": "module",

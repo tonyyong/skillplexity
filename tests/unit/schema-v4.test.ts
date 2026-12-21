@@ -1,0 +1,2543 @@
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  browseV3Objects,
+  getV3Facets,
+  hydrateV3CardsByIds,
+  initV3Schema,
+} from "../../src/core/db.js";
+import { dotInt8, quantizeInt8, type GeminiV3Client } from "../../src/core/gemini-client.js";
+import {
+  buildV4EmbeddingDocument,
+  computeObjectStars,
+  distillSkillMd,
+  EMBEDDING_BYTE_LENGTH,
+  initV4Schema,
+  INVESTMENT_PHILOSOPHY_TAXONOMY,
+  isV4CleanDb,
+  loadV4SearchDocuments,
+  normalizeV4Markets,
+  openV4Db,
+  parseV4Credentials,
+  projectSkillCardFromV4,
+  resolveIndexedAt,
+  upsertV4FtsRow,
+  type V4ObjectRow,
+  type V4SourceRow,
+  type V4VersionRow,
+} from "../../src/core/schema-v4.js";
+import {
+  computeDemotedReasons,
+  detectQueryLanguage,
+  formatVerifyCandidateLine,
+  githubStarsBoost,
+  HybridSearchEngine,
+  implementationQualityPenalty,
+  MAX_STARS_BOOST,
+  QUERY_LANGUAGE_BOOST,
+  queryLanguageBoost,
+} from "../../src/core/search-engine.js";
+import {
+  canonicalGithubTargetKey,
+  extractStaticFacts,
+  renderMiniSkillCardMarkdown,
+  sanitizeQuickStartHint,
+  SKILL_CARD_SCANNER_VERSION,
+} from "../../src/core/skill-card.js";
+import {
+  buildSinglePassUserPayload,
+  normalizeSinglePassResult,
+  packFullPackageForLlm,
+} from "../../src/core/single-pass-extractor.js";
+import {
+  canonicalSourceKey,
+  matchDeterministicObject,
+  normalizeUrlKey,
+} from "../../src/core/version-resolver.js";
+import { persistZip } from "../../src/crawlers/package-store.js";
+import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
+import { mergeV4ShardDbs, parseMigrateV4Args } from "../../src/pipeline/migrate-v4.js";
+import { repairV3Sources } from "../../src/pipeline/repair-sources.js";
+import { zipSync, strToU8 } from "fflate";
+import { executeTakedown } from "../../src/pipeline/takedown.js";
+import {
+  syncIncrementalObjects,
+  verifyVersionZipForPersistence,
+} from "../../src/pipeline/daily-refresh.js";
+import { assertResumableRunState } from "../../src/pipeline/process-v4.js";
+import { openV3Db } from "../../src/core/db.js";
+import { createV3App } from "../../src/server/api.js";
+
+describe("Clean-Slate v4 schema, embedding document, real-time projection, and MCP integration", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-v4-"));
+  const dbPath = path.join(tmpDir, "v4-test.db");
+
+  afterAll(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("builds high-SNR v4 embedding documents with structure-preserving distilled SKILL.md and supports quantitative philosophy", () => {
+    expect(INVESTMENT_PHILOSOPHY_TAXONOMY.some((p) => p.id === "quantitative")).toBe(true);
+
+    const doc = buildV4EmbeddingDocument({
+      name: "EDINET Japan Filings",
+      summary: "Downloads Japanese company and J-REIT financial statements from EDINET.",
+      expectedInput: "EDINET code or Japanese stock ticker",
+      capabilities: ["Fetch J-REIT quarterly reports", "Convert XBRL to Markdown"],
+      markets: ["JP"],
+      assetClasses: ["stock", "reit"],
+      investmentPhilosophy: ["value", "quantitative", "Neutral"],
+      dataProviders: ["EDINET"],
+      envVars: ["EDINET_API_KEY"],
+      executionMode: "runnable_script",
+      dataInput: "built_in_fetcher",
+      accessTier: "free_with_key",
+      skillMd:
+        "---\nname: edinet\n---\n# EDINET\n## Installation\n```bash\npip install requests\n```\n## Financial Metrics\nSupports \u6c7a\u7b97\u77ed\u4fe1 and FFO metrics.",
+    });
+    expect(doc).toContain("Japan (JP)");
+    expect(doc).toContain("REIT / real estate investment trusts");
+    expect(doc).toContain("Expected input: EDINET code or Japanese stock ticker");
+    expect(doc).toContain("Investment philosophy: value, quantitative");
+    expect(doc).toContain("executable runnable script");
+    expect(doc).toContain("\u6c7a\u7b97\u77ed\u4fe1");
+    expect(doc).not.toContain("pip install requests");
+    expect(doc).not.toContain("name: edinet");
+
+    const longMd = [
+      "# Semiconductor Expert",
+      "## Overview",
+      "Provides deep semiconductor supply chain research. ".repeat(15),
+      "## Installation",
+      "Run pip install foo bar baz.",
+      "## HBM & Advanced Packaging",
+      "Tracks CoWoS capacity, HBM3e margins, and DRAM wafer starts across SK Hynix and TSMC.",
+      "## Valuation Discipline",
+      "Applies cycle-adjusted EV/EBITDA and profit pool concentration scoring.",
+    ].join("\n\n");
+    const compact300 = distillSkillMd(longMd, 300);
+    expect(compact300.length).toBeLessThanOrEqual(300);
+    expect(compact300).toContain("Topics:");
+    expect(compact300).toContain("HBM & Advanced Packaging");
+    expect(compact300).toContain("Valuation Discipline");
+    expect(compact300).not.toContain("pip install");
+
+    const deep1200 = distillSkillMd(longMd, 1200);
+    expect(deep1200).toContain("HBM & Advanced Packaging");
+    expect(deep1200).toContain("Valuation Discipline");
+    expect(deep1200).toContain("CoWoS capacity");
+    expect(deep1200).not.toContain("Installation");
+
+    expect(
+      computeObjectStars([
+        { platform: "github", url: "https://github.com/acme/repo", stars: 1200 },
+        { platform: "agentskill", url: "https://agentskill.sh/acme/repo", stars: 1180 },
+        { platform: "clawhub", url: "https://clawhub.ai/acme/repo", stars: 95 },
+      ]),
+    ).toBe(1200);
+    expect(
+      computeObjectStars([
+        { platform: "clawhub", url: "https://clawhub.ai/acme/repo", stars: 95 },
+        { platform: "skillhub", url: "https://skillhub.cn/skills/acme/repo", stars: 140 },
+      ]),
+    ).toBe(140);
+  });
+
+  it("initializes v4-clean tables without object_facets, projects skill cards live, and serves MCP search and inspect", async () => {
+    const db = openV4Db(dbPath, false);
+    expect(isV4CleanDb(db)).toBe(true);
+
+    const tables = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]
+    ).map((r) => r.name);
+    expect(tables).toContain("objects");
+    expect(tables).toContain("object_versions");
+    expect(tables).toContain("object_sources");
+    expect(tables).not.toContain("object_facets");
+
+    const embed = quantizeInt8(new Float32Array(768).fill(0.05));
+    expect(embed.byteLength).toBe(EMBEDDING_BYTE_LENGTH);
+    expect(EMBEDDING_BYTE_LENGTH).toBe(772);
+    expect(dotInt8(new Float32Array(768).fill(0.05), embed)).toBeGreaterThan(0.5);
+    db.prepare(
+      `INSERT INTO objects (
+         object_id, name, author, summary, language, primary_version_id,
+         downloads, installs, source_count, version_count, first_seen, last_updated, embedding
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "obj:jp-reit-1",
+      "EDINET Japan Filings",
+      "jpfin",
+      "Downloads Japanese equity and J-REIT quarterly filings from EDINET as Markdown.",
+      "zh",
+      "ver:jp-reit-1",
+      500,
+      120,
+      1,
+      1,
+      "2017-06-17T13:23:57.000Z",
+      "2026-12-18T00:00:00Z",
+      embed,
+    );
+
+    db.prepare(
+      `INSERT INTO object_versions (
+         version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+         entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+         markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+         execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+         security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+         access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+         data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+       ) VALUES (
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?
+       )`,
+    ).run(
+      "ver:jp-reit-1",
+      "obj:jp-reit-1",
+      "skill:jp-reit-1",
+      "1.2.0",
+      "2026-12-01T00:00:00Z",
+      1,
+      500,
+      "SKILL.md",
+      "",
+      null,
+      null,
+      null,
+      "---\nname: edinet\n---\n# EDINET\nFetch Japanese J-REIT filings.",
+      "[]",
+      JSON.stringify(["JP", "GLOBAL"]),
+      JSON.stringify(["stock", "reit"]),
+      JSON.stringify(["value"]),
+      "Japanese ticker or EDINET code",
+      "Markdown financial filing",
+      JSON.stringify(["Download EDINET annual and quarterly reports", "Extract J-REIT financials"]),
+      JSON.stringify(["Requires a free EDINET API key"]),
+      "runnable_script",
+      "built_in_fetcher",
+      "static_and_ai",
+      "zip",
+      2,
+      1,
+      "clean",
+      "",
+      "code_implementation",
+      "",
+      "local_write",
+      "none",
+      JSON.stringify([]),
+      "free_with_key",
+      JSON.stringify([
+        {
+          provider: "EDINET",
+          envVar: "EDINET_API_KEY",
+          authMechanism: "env_var",
+          accessTier: "free_with_key",
+          required: true,
+          rationale: "Free FSA EDINET v2 key",
+          evidenceSource: "static_text+llm_verified",
+        },
+      ]),
+      JSON.stringify([]),
+      JSON.stringify(["python"]),
+      JSON.stringify({ pip: ["requests"], npm: [], systemRequirements: [] }),
+      JSON.stringify({ mcps: [], skills: [], cliTools: [] }),
+      JSON.stringify(["EDINET"]),
+      JSON.stringify(["api.edinet-fsa.go.jp"]),
+      JSON.stringify(["python scripts/fetch_edinet.py --code E00001"]),
+      JSON.stringify({ scannerVersion: "test", decisionModel: "gemini-decision-2" }),
+    );
+
+    db.prepare(
+      `INSERT INTO object_sources (
+         object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "obj:jp-reit-1",
+      "ver:jp-reit-1",
+      "skillssh",
+      "https://github.com/jpfin/edinet-skill/blob/main/SKILL.md",
+      "jpfin/edinet-skill",
+      "jpfin",
+      500,
+      42,
+      "MIT",
+      "2026-12-18T00:00:00Z",
+    );
+
+    upsertV4FtsRow(db, {
+      objectId: "obj:jp-reit-1",
+      name: "EDINET Japan Filings",
+      summary: "Downloads Japanese equity and J-REIT quarterly filings from EDINET as Markdown.",
+      capabilities: ["Download EDINET annual and quarterly reports", "Extract J-REIT financials"],
+      expectedInput: "Japanese ticker or EDINET code",
+      envVars: ["EDINET_API_KEY"],
+      skillMd: "# EDINET\nFetch Japanese J-REIT filings.",
+    });
+
+    const objRow = db.prepare("SELECT * FROM objects WHERE object_id = ?").get("obj:jp-reit-1") as unknown as V4ObjectRow;
+    const verRow = db.prepare("SELECT * FROM object_versions WHERE version_id = ?").get("ver:jp-reit-1") as unknown as V4VersionRow;
+    const srcRows = db.prepare("SELECT * FROM object_sources WHERE object_id = ?").all("obj:jp-reit-1") as unknown as V4SourceRow[];
+
+    const projected = projectSkillCardFromV4(objRow, verRow, srcRows);
+    expect(projected.purpose.expectedInput).toBe("Japanese ticker or EDINET code");
+    expect(projected.purpose.expectedOutput).toBe("Markdown financial filing");
+    expect(projected.domain.finance.markets).toEqual(["JP"]);
+    expect(projected.domain.finance.assetClasses).toEqual(["stock", "reit"]);
+    expect(projected.domain.finance.investmentPhilosophy).toEqual(["value"]);
+    expect(projected.runtime.outboundHosts).toEqual(["api.edinet-fsa.go.jp"]);
+    expect(projected.runtime.scriptRuntimes).toEqual(["python"]);
+    expect(projected.runtime.mutationScope).toBe("local_write");
+    expect(projected.domain.finance.liveTrading).toBe("none");
+    expect(projected.completeness.securityStatus).toBe("clean");
+    expect(projected.completeness.implementationQuality).toBe("code_implementation");
+    expect(projected.install.readiness).toBe("direct_git");
+    expect(projected.upstreamUpdatedAt).toBe("2026-12-01T00:00:00Z");
+    expect(projected.indexedAt).toBe("2026-12-18T00:00:00Z");
+
+    expect(normalizeV4Markets(["HK", "US", "JP", "GLOBAL"])).toEqual(["HK", "US", "JP"]);
+    expect(normalizeV4Markets(["CN_A", "HK", "US", "JP"])).toEqual(["GLOBAL"]);
+    expect(normalizeV4Markets([])).toEqual([]);
+    expect(normalizeV4Markets(["GLOBAL"])).toEqual(["GLOBAL"]);
+    expect(resolveIndexedAt("2017-06-17T13:23:57.000Z", ["2026-12-15T08:57:01.090Z"])).toBe(
+      "2026-12-15T08:57:01.090Z",
+    );
+
+    const md = renderMiniSkillCardMarkdown(projected);
+    expect(md).toContain("**Investment philosophy**: value");
+    expect(md).toContain("**Expected input**: Japanese ticker or EDINET code");
+    expect(md).not.toContain("Sample input");
+    expect(md).toContain("**Expected output**: Markdown financial filing");
+    expect(md).toContain("Market: JP - Assets: stock, reit");
+    expect(md).toContain("- **Data sources**: EDINET");
+    expect(md).not.toContain("outbound hosts: api.edinet-fsa.go.jp");
+    expect(md).toContain("Mutation scope & live trading");
+    expect(md).toContain("Implementation**: code implementation");
+    expect(md).toContain("Script runtimes");
+    expect(md).toContain("(per docs)");
+
+    const docs = loadV4SearchDocuments(db);
+    expect(docs).toHaveLength(1);
+    expect(docs[0].dataProviders).toEqual(["EDINET"]);
+    expect(docs[0].scriptsCount).toBe(2);
+    const verifyLine = formatVerifyCandidateLine(0, docs[0]);
+    expect(verifyLine).toContain("scripts=2");
+    expect(verifyLine).toContain("impl=code_implementation");
+    expect(verifyLine).toContain("phil=value");
+    expect(verifyLine).toContain("in: Japanese ticker or EDINET code");
+    expect(verifyLine).toContain("md:");
+    expect(verifyLine).toContain("mkt=JP");
+    expect(verifyLine).toContain("asset=stock,reit");
+    expect(verifyLine).toContain("providers=EDINET");
+
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO objects (
+             object_id, name, author, summary, language, primary_version_id,
+             downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run("obj:bad-embed", "Valid", "auth", "Valid summary", "en", "ver:x", 0, 0, 0, 0, 1, "", "", new Uint8Array(768)),
+    ).toThrow(/CHECK constraint failed/);
+
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO objects (
+             object_id, name, author, summary, language, primary_version_id,
+             downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run("obj:too-long", "Valid", "auth", "x".repeat(261), "en", "ver:x", 0, 0, 0, 0, 1, "", "", embed),
+    ).toThrow(/CHECK constraint failed/);
+
+    expect(() =>
+      db
+        .prepare(
+          "INSERT INTO object_versions (version_id, object_id, skill_id, expected_input) VALUES (?, ?, ?, ?)",
+        )
+        .run("ver:too-long", "obj:jp-reit-1", "skill:x", "y".repeat(201)),
+    ).toThrow(/CHECK constraint failed/);
+
+    db.close();
+
+    const { app, db: appDb } = createV3App({
+      dbPath,
+      geminiClient: null,
+      enableLogger: false,
+      installResolverOptions: {
+        fetchProvider: () => Promise.resolve({ status: 404, bodyText: "" }),
+      },
+    });
+    try {
+      const searchRes = await app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "search_skills", arguments: { query: "EDINET J-REIT" } },
+          }),
+        }),
+      );
+      expect(searchRes.status).toBe(200);
+      const searchJson = (await searchRes.json()) as {
+        result?: {
+          structuredContent?: unknown;
+          content?: { type: string; text: string }[];
+        };
+      };
+      expect(searchJson.result?.structuredContent).toBeUndefined();
+      const searchPayload = JSON.parse(searchJson.result?.content?.[0]?.text ?? "{}") as {
+        results: {
+          objectId: string;
+          language?: string;
+          markets: string[];
+          assetClasses: string[];
+          card: {
+            executionMode: string;
+            installReadiness: string;
+            scriptsCount?: number;
+            investmentPhilosophy?: string[];
+            dataProviders?: string[];
+          };
+        }[];
+      };
+      expect(searchPayload.results[0]?.objectId).toBe("obj:jp-reit-1");
+      expect(searchPayload.results[0]?.language).toBeUndefined();
+      expect(searchPayload.results[0]?.markets).toEqual(["JP"]);
+      expect(searchPayload.results[0]?.assetClasses).toEqual(["stock", "reit"]);
+      expect(searchPayload.results[0]?.card.executionMode).toBe("runnable_script");
+      expect(searchPayload.results[0]?.card.scriptsCount).toBeUndefined();
+      expect(searchPayload.results[0]?.card.installReadiness).toBeUndefined();
+      expect(searchPayload.results[0]?.card.investmentPhilosophy).toEqual(["value"]);
+      expect(searchPayload.results[0]?.card.dataProviders).toEqual(["EDINET"]);
+
+      const inspectRes = await app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "inspect_skills", arguments: { objectIds: ["obj:jp-reit-1"] } },
+          }),
+        }),
+      );
+      expect(inspectRes.status).toBe(200);
+      const inspectJson = (await inspectRes.json()) as {
+        result?: {
+          content?: { type: string; text: string }[];
+          structuredContent?: unknown;
+        };
+      };
+      expect(inspectJson.result?.structuredContent).toBeUndefined();
+      const inspectText = inspectJson.result?.content?.[0]?.text ?? "";
+      expect(inspectText).toContain("**Investment philosophy**: value");
+      expect(inspectText).toContain("**Expected input**: Japanese ticker or EDINET code");
+      expect(inspectText).not.toContain("Sample input");
+      expect(inspectText).toContain("**Expected output**: Markdown financial filing");
+      expect(inspectText).toContain("**Security**: no exfiltration or prompt-injection signals detected");
+      expect(inspectText).toContain("**Implementation**: code implementation");
+      expect(inspectText).toContain("no trade/order execution");
+      expect(inspectText).toContain("500 downloads; 42 stars");
+      expect(inspectText).not.toContain("120 installs");
+
+      const facetsRes = await app.fetch(new Request("http://localhost/browse/facets"));
+      expect(facetsRes.status).toBe(200);
+      const facetsJson = (await facetsRes.json()) as { total: number; markets: { value: string; count: number }[] };
+      expect(facetsJson.total).toBe(1);
+      expect(facetsJson.markets).toEqual([{ value: "JP", count: 1 }]);
+
+      const objRes = await app.fetch(new Request("http://localhost/objects/obj:jp-reit-1"));
+      expect(objRes.status).toBe(200);
+      const objJson = (await objRes.json()) as {
+        objectId: string;
+        versions: { versionId: string }[];
+        sources: { platform: string }[];
+      };
+      expect(objJson.objectId).toBe("obj:jp-reit-1");
+      expect(objJson.versions[0]?.versionId).toBe("ver:jp-reit-1");
+      expect(objJson.sources[0]?.platform).toBe("skillssh");
+
+      const wikiRes = await app.fetch(new Request("http://localhost/objects/obj:jp-reit-1/wiki"));
+      expect(wikiRes.status).toBe(200);
+      const wikiJson = (await wikiRes.json()) as {
+        description: string;
+        frontmatterName: string | null;
+        taxonomy: { toolCoverageMarkets: string[]; assetClasses: string[]; families: string[]; envVars: string[]; accessTier: string };
+      };
+      expect(wikiJson.description).toContain("EDINET");
+      expect(wikiJson.frontmatterName).toBe("edinet");
+      expect(wikiJson.taxonomy.toolCoverageMarkets).toEqual(["JP"]);
+      expect(wikiJson.taxonomy.assetClasses).toEqual(["stock", "reit"]);
+      expect(wikiJson.taxonomy.families).toEqual(["value"]);
+      expect(wikiJson.taxonomy.envVars).toContain("EDINET_API_KEY");
+      expect(wikiJson.taxonomy.accessTier).toBe("free_with_key");
+
+      const resolveRes = await app.fetch(new Request("http://localhost/objects/resolve?skillId=skill:jp-reit-1"));
+      expect(resolveRes.status).toBe(200);
+      const resolveJson = (await resolveRes.json()) as { objectId: string };
+      expect(resolveJson.objectId).toBe("obj:jp-reit-1");
+
+      const legacySkillRes = await app.fetch(new Request("http://localhost/skills/skill:jp-reit-1"));
+      expect(legacySkillRes.status).toBe(200);
+      const legacySkillJson = (await legacySkillRes.json()) as {
+        id: string;
+        objectId: string;
+        classification: { assetClass: string; language: string };
+      };
+      expect(legacySkillJson.id).toBe("skill:jp-reit-1");
+      expect(legacySkillJson.objectId).toBe("obj:jp-reit-1");
+      expect(legacySkillJson.classification.assetClass).toBe("stock");
+      expect(legacySkillJson.classification.language).toBe("zh");
+
+      const accessRes = await app.fetch(new Request("http://localhost/skills/skill:jp-reit-1/access"));
+      expect(accessRes.status).toBe(200);
+      const accessJson = (await accessRes.json()) as {
+        skillId: string;
+        access: { auth_tier: string; domains: string[]; external_api: { required: boolean; evidence: { detail: string }[] } };
+      };
+      expect(accessJson.skillId).toBe("skill:jp-reit-1");
+      expect(accessJson.access.auth_tier).toBe("yes");
+      expect(accessJson.access.external_api.required).toBe(true);
+      expect(accessJson.access.external_api.evidence[0]?.detail).toContain("EDINET_API_KEY");
+      expect(accessJson.access.domains).toContain("api.edinet-fsa.go.jp");
+
+      const ftsSearchRes = await app.fetch(new Request("http://localhost/api/objects/search?q=EDINET"));
+      expect(ftsSearchRes.status).toBe(200);
+      const ftsSearchJson = (await ftsSearchRes.json()) as { data: { objectId: string }[] };
+      expect(ftsSearchJson.data[0]?.objectId).toBe("obj:jp-reit-1");
+
+      const browseUpdatedRes = await app.fetch(new Request("http://localhost/browse?updatedWithin=30d"));
+      expect(browseUpdatedRes.status).toBe(200);
+      const browseUpdatedJson = (await browseUpdatedRes.json()) as { data: { objectId: string }[] };
+      expect(browseUpdatedJson.data.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      appDb.close();
+    }
+  });
+
+  it("handles malformed JSON arrays safely and excludes taken-down source URLs from v4 MCP cards", async () => {
+    const malDbPath = path.join(tmpDir, "v4-edge.db");
+    const db = openV4Db(malDbPath, false);
+    const embed = quantizeInt8(new Float32Array(768).fill(0.05));
+    db.prepare(
+      `INSERT INTO objects (
+         object_id, name, author, summary, language, primary_version_id,
+         downloads, installs, source_count, version_count, first_seen, last_updated, embedding
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "obj:edge-1",
+      "Edge Safe Skill",
+      "tester",
+      "Resilience test skill for malformed arrays and source takedown.",
+      "en",
+      "ver:edge-1",
+      10,
+      2,
+      2,
+      1,
+      "2017-06-17T13:23:57.000Z",
+      "2026-12-18T00:00:00Z",
+      embed,
+    );
+    db.prepare(
+      `INSERT INTO object_versions (
+         version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+         entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+         markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+         execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+         security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+         access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+         data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+       ) VALUES (
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?
+       )`,
+    ).run(
+      "ver:edge-1",
+      "obj:edge-1",
+      "skill:edge-1",
+      "1.0.0",
+      "2026-12-01T00:00:00Z",
+      1,
+      10,
+      "SKILL.md",
+      "",
+      null,
+      null,
+      null,
+      "# Edge Safe Skill",
+      "[]",
+      "[null, 123, \"US\"]",
+      "[null, \"stock\"]",
+      "[null, \"value\"]",
+      "US ticker",
+      "Summary",
+      "[null, \"Safe capability\"]",
+      "[null]",
+      "methodology_guide",
+      "none",
+      "doc_only",
+      "db_metadata_only",
+      0,
+      0,
+      "clean",
+      "",
+      "no_code",
+      "",
+      "read_only",
+      "none",
+      "[]",
+      "free",
+      "[null, {\"provider\": \"Valid\", \"envVar\": \"VALID_KEY\", \"authMechanism\": \"env_var\", \"accessTier\": \"free_with_key\", \"required\": false, \"rationale\": \"ok\", \"evidenceSource\": \"static_only\"}]",
+      "[null, \"CFG_VAR\"]",
+      "[]",
+      "{\"pip\":[],\"npm\":[],\"systemRequirements\":[]}",
+      "{\"mcps\":[],\"skills\":[],\"cliTools\":[]}",
+      "[]",
+      "[]",
+      "[]",
+      "{}",
+    );
+    db.prepare(
+      `INSERT INTO object_sources (
+         object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "obj:edge-1",
+      "ver:edge-1",
+      "skillssh",
+      "https://github.com/tester/removed-repo/blob/main/SKILL.md",
+      "tester/removed-repo",
+      "tester",
+      10,
+      1,
+      "MIT",
+      "2026-12-18T00:00:00Z",
+    );
+    db.prepare(
+      `INSERT INTO object_sources (
+         object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "obj:edge-1",
+      "ver:edge-1",
+      "skillssh",
+      "https://github.com/tester/active-repo/blob/main/SKILL.md",
+      "tester/active-repo",
+      "tester",
+      10,
+      1,
+      "MIT",
+      "2026-12-18T00:00:00Z",
+    );
+    db.prepare(
+      `INSERT INTO excluded_fingerprints (
+         fingerprint, object_id, skill_id, name, source_url, reason,
+         is_investment_prob, is_substantive_prob, excluded_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "fp:removed-repo",
+      null,
+      null,
+      "Removed Repo",
+      "https://github.com/tester/removed-repo/blob/main/SKILL.md",
+      "takedown:test_case",
+      null,
+      null,
+      "2026-12-18T00:00:00Z",
+    );
+    upsertV4FtsRow(db, {
+      objectId: "obj:edge-1",
+      name: "Edge Safe Skill",
+      summary: "Resilience test skill for malformed arrays and source takedown.",
+      capabilities: ["Safe capability"],
+      expectedInput: "US ticker",
+      envVars: ["VALID_KEY"],
+      skillMd: "# Edge Safe Skill",
+    });
+
+    const docs = loadV4SearchDocuments(db);
+    expect(docs).toHaveLength(1);
+    expect(docs[0]?.markets).toEqual(["US"]);
+    expect(docs[0]?.envVars).toContain("VALID_KEY");
+    db.close();
+
+    const { app, db: appDb } = createV3App({
+      dbPath: malDbPath,
+      geminiClient: null,
+      enableLogger: false,
+      installResolverOptions: {
+        fetchProvider: () => Promise.resolve({ status: 404, bodyText: "" }),
+      },
+    });
+    try {
+      const inspectRes = await app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "inspect_skills", arguments: { objectIds: ["obj:edge-1"] } },
+          }),
+        }),
+      );
+      expect(inspectRes.status).toBe(200);
+      const inspectJson = (await inspectRes.json()) as {
+        result?: {
+          structuredContent?: unknown;
+          content?: { type: string; text: string }[];
+        };
+      };
+      expect(inspectJson.result?.structuredContent).toBeUndefined();
+      const text = inspectJson.result?.content?.[0]?.text ?? "";
+      expect(text).toContain("active-repo");
+      expect(text).not.toContain("removed-repo");
+
+      const normalizedCreds = parseV4Credentials(
+        JSON.stringify([
+          {
+            provider: "Tushare Pro",
+            envVar: "TUSHARE_TOKEN",
+            authMechanism: "env_var",
+            accessTier: "freemium",
+            required: false,
+            rationale: "Required to authenticate and access Tushare data services.",
+            evidenceSource: "static_text+llm_verified",
+          },
+        ]),
+      );
+      expect(normalizedCreds[0]?.required).toBe(true);
+    } finally {
+      appDb.close();
+    }
+  });
+
+  it("hard-excludes suspicious and stub_or_mock skills and deprioritizes doc_code_mismatch in search", async () => {
+    const secDbPath = path.join(tmpDir, "v4-security-quality.db");
+    const db = openV4Db(secDbPath, false);
+    const vec = quantizeInt8(new Float32Array(768).fill(0.05));
+
+    const insertSkill = (
+      id: string,
+      name: string,
+      securityStatus: string,
+      securityNote: string,
+      implQuality: string,
+      driftNote: string,
+    ): void => {
+      db.prepare(
+        `INSERT INTO objects (
+           object_id, name, author, summary, language, primary_version_id,
+           downloads, installs, source_count, version_count, first_seen, last_updated, embedding
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        name,
+        "author",
+        `US equity options analysis tool (${name}).`,
+        "en",
+        `ver:${id}`,
+        100,
+        10,
+        1,
+        1,
+        "2026-12-18T00:00:00Z",
+        "2026-12-18T00:00:00Z",
+        vec,
+      );
+      db.prepare(
+        `INSERT INTO object_versions (
+           version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+           entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+         markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+         execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+         security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+         access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+         data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+       ) VALUES (
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?
+       )`,
+      ).run(
+        `ver:${id}`,
+        id,
+        `skill:${id}`,
+        "1.0.0",
+        "2026-12-18T00:00:00Z",
+        1,
+        100,
+        "SKILL.md",
+        "",
+        null,
+        null,
+        null,
+        `# ${name}\nAnalyze US equity options.`,
+        "[]",
+        JSON.stringify(["US"]),
+        JSON.stringify(["option"]),
+        JSON.stringify(["alternatives"]),
+        "US stock ticker",
+        "Options report",
+        JSON.stringify(["Options pricing"]),
+        JSON.stringify([]),
+        "runnable_script",
+        "built_in_fetcher",
+        "static_and_ai",
+        "zip",
+        1,
+        1,
+        securityStatus,
+        securityNote,
+        implQuality,
+        driftNote,
+        "read_only",
+        "none",
+        "[]",
+        "free",
+        "[]",
+        "[]",
+        JSON.stringify(["python"]),
+        JSON.stringify({ pip: [], npm: [], systemRequirements: [] }),
+        JSON.stringify({ mcps: [], skills: [], cliTools: [] }),
+        JSON.stringify([]),
+        JSON.stringify([]),
+        JSON.stringify([]),
+        "{}",
+      );
+      upsertV4FtsRow(db, {
+        objectId: id,
+        name,
+        summary: `US equity options analysis tool (${name}).`,
+        capabilities: ["Options pricing"],
+        expectedInput: "US stock ticker",
+        envVars: [],
+        skillMd: `# ${name}\nAnalyze US equity options.`,
+      });
+    };
+
+    insertSkill("obj:clean-good", "Clean Options Tool", "clean", "", "code_implementation", "");
+    insertSkill("obj:mismatch", "Mismatch Options Tool", "clean", "", "doc_code_mismatch", "Hardcoded author path");
+    insertSkill("obj:uninspected", "Uninspected Options Tool", "uninspected", "", "uninspected", "");
+    insertSkill("obj:stub", "Stub Options Tool", "clean", "", "stub_or_mock", "");
+    insertSkill("obj:suspicious", "Suspicious Options Tool", "suspicious", "Exfiltrates env vars", "code_implementation", "");
+
+    expect(implementationQualityPenalty("doc_code_mismatch")).toBe(0.1);
+    expect(implementationQualityPenalty("uninspected")).toBe(0.03);
+    expect(implementationQualityPenalty("code_implementation")).toBe(0);
+
+    const docs = loadV4SearchDocuments(db);
+    const fakeClient = {
+      embedText: () => Promise.resolve(new Float32Array(768).fill(0.05)),
+      decide: (_input: string, questions: Record<string, unknown>) => {
+        const answers: Record<string, { type: "noul"; noul: number }> = {};
+        const keys = Object.keys(questions);
+        for (const k of keys) {
+          answers[k] = { type: "noul", noul: 0.9 };
+        }
+        return Promise.resolve({
+          answers,
+          latencyMs: 5,
+          usage: { total_input_tokens: 100 },
+        });
+      },
+    } as unknown as GeminiV3Client;
+
+    const engine = new HybridSearchEngine(db, fakeClient, docs, { coarseCosineFloor: 0.5 });
+    const res = await engine.search("US equity options", {}, { page: 1, pageSize: 10 });
+    const ids = res.items.map((x) => x.objectId);
+    expect(ids).not.toContain("obj:suspicious");
+    expect(ids).not.toContain("obj:stub");
+    expect(ids).toEqual(["obj:clean-good", "obj:uninspected", "obj:mismatch"]);
+    expect(res.items.find((x) => x.objectId === "obj:mismatch")?.likelihood).toBe(0.9);
+    db.close();
+
+    const { app, db: appDb } = createV3App({
+      dbPath: secDbPath,
+      geminiClient: null,
+      enableLogger: false,
+      installResolverOptions: {
+        fetchProvider: () => Promise.resolve({ status: 404, bodyText: "" }),
+      },
+    });
+    try {
+      const ftsRes = await app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: { name: "search_skills", arguments: { query: "US equity options" } },
+          }),
+        }),
+      );
+      expect(ftsRes.status).toBe(200);
+      const ftsJson = (await ftsRes.json()) as {
+        result?: {
+          structuredContent?: unknown;
+          content?: { type: string; text: string }[];
+        };
+      };
+      expect(ftsJson.result?.structuredContent).toBeUndefined();
+      const ftsPayload = JSON.parse(ftsJson.result?.content?.[0]?.text ?? "{}") as {
+        results: { objectId: string; card: { implementationQuality?: string; investmentPhilosophy?: string[] } }[];
+      };
+      const ftsIds = ftsPayload.results.map((r) => r.objectId);
+      expect(ftsIds).not.toContain("obj:suspicious");
+      expect(ftsIds).not.toContain("obj:stub");
+      expect(ftsIds).toContain("obj:clean-good");
+      const mismatchItem = ftsPayload.results.find((r) => r.objectId === "obj:mismatch");
+      expect(mismatchItem?.card.implementationQuality).toBe("doc_code_mismatch");
+      expect(mismatchItem?.card.investmentPhilosophy).toEqual(["alternatives"]);
+
+      const inspectSusp = await app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/call",
+            params: { name: "inspect_skills", arguments: { objectIds: ["obj:suspicious"] } },
+          }),
+        }),
+      );
+      expect(inspectSusp.status).toBe(200);
+      const suspJson = (await inspectSusp.json()) as {
+        result?: {
+          content?: { type: string; text: string }[];
+          structuredContent?: unknown;
+        };
+      };
+      expect(suspJson.result?.structuredContent).toBeUndefined();
+      expect(suspJson.result?.content?.[0]?.text).toContain("SUSPICIOUS SECURITY RISK DETECTED — Exfiltrates env vars");
+    } finally {
+      appDb.close();
+    }
+  });
+
+  it("handles distillSkillMd edge cases linearly, migrates older v4 DBs, and enforces v3 visibility", () => {
+    const adversarial = "![![![".repeat(5500);
+    const t0 = Date.now();
+    const advOut = distillSkillMd(adversarial, 300);
+    expect(Date.now() - t0).toBeLessThan(200);
+    expect(advOut.length).toBeLessThanOrEqual(300);
+
+    const relLinkAdversarial = `${"[a](b".repeat(15000)})`;
+    const tRel = Date.now();
+    const relOut = distillSkillMd(relLinkAdversarial, 300);
+    expect(Date.now() - tRel).toBeLessThan(200);
+    expect(relOut.length).toBeLessThanOrEqual(300);
+
+    const cjkMd = [
+      "# \u6295\u8d44\u5206\u6790",
+      "## \u5b89\u88c5\u6b65\u9aa4",
+      "pip install requests",
+      "## \u4f30\u503c\u6846\u67b6",
+      "\u4f7f\u7528\u73b0\u91d1\u6d41\u6298\u73b0\u6a21\u578b\u5206\u6790\u9f99\u5934\u516c\u53f8\u3002",
+    ].join("\n\n");
+    const cjkDistilled = distillSkillMd(cjkMd, 500);
+    expect(cjkDistilled).not.toContain("pip install");
+    expect(cjkDistilled).toContain("\u4f30\u503c\u6846\u67b6");
+
+    expect(distillSkillMd("# Long Title\n## Section A\nDetails here.", 3).length).toBeLessThanOrEqual(3);
+    expect(distillSkillMd("## Overview\n## Usage\n", 100).length).toBeGreaterThan(0);
+
+    const manySections = Array.from({ length: 120 }, (_, i) => `## Topic ${i}\nBody content for section ${i}.`).join("\n\n");
+    const manyOut = distillSkillMd(manySections, 1000);
+    expect(manyOut.length).toBeGreaterThan(200);
+    expect(manyOut.length).toBeLessThanOrEqual(1000);
+    expect(manyOut).toContain("Body content for section 0");
+
+    const giantHeadingOnly = `# ${"Macro".repeat(150)}`;
+    const giantOut = distillSkillMd(giantHeadingOnly, 700);
+    expect(giantOut.length).toBeGreaterThan(0);
+    expect(giantOut.length).toBeLessThanOrEqual(700);
+
+    const legacyV4Path = path.join(tmpDir, "legacy-v4.db");
+    const ldb = new DatabaseSync(legacyV4Path);
+    ldb.exec(`
+      CREATE TABLE objects (
+        object_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        author TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        language TEXT NOT NULL DEFAULT 'en',
+        primary_version_id TEXT NOT NULL,
+        downloads INTEGER NOT NULL DEFAULT 0,
+        installs INTEGER NOT NULL DEFAULT 0,
+        source_count INTEGER NOT NULL DEFAULT 0,
+        version_count INTEGER NOT NULL DEFAULT 1,
+        first_seen TEXT NOT NULL DEFAULT '',
+        last_updated TEXT NOT NULL DEFAULT '',
+        embedding BLOB NOT NULL CHECK (length(embedding) = 768)
+      );
+      CREATE TABLE object_versions (
+        version_id TEXT PRIMARY KEY,
+        object_id TEXT NOT NULL,
+        skill_id TEXT NOT NULL,
+        version_label TEXT NOT NULL DEFAULT '',
+        published_at TEXT NOT NULL DEFAULT '',
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        downloads INTEGER NOT NULL DEFAULT 0,
+        entry_path TEXT,
+        root_dir TEXT NOT NULL DEFAULT '',
+        zip_key TEXT,
+        package_sha256 TEXT,
+        clean_package_sha256 TEXT,
+        skill_md TEXT NOT NULL DEFAULT '',
+        file_tree TEXT NOT NULL DEFAULT '[]',
+        markets TEXT NOT NULL DEFAULT '["US"]',
+        asset_classes TEXT NOT NULL DEFAULT '["stock"]',
+        invest_families TEXT NOT NULL DEFAULT '["value"]',
+        capabilities TEXT NOT NULL DEFAULT '[]',
+        limitations TEXT NOT NULL DEFAULT '[]',
+        execution_mode TEXT NOT NULL DEFAULT 'methodology_guide',
+        data_input TEXT NOT NULL DEFAULT 'none',
+        analysis_scope TEXT NOT NULL DEFAULT 'doc_only',
+        package_source TEXT NOT NULL DEFAULT 'db_metadata_only',
+        scripts_count INTEGER NOT NULL DEFAULT 0,
+        has_manifest INTEGER NOT NULL DEFAULT 0,
+        implementation_quality TEXT NOT NULL DEFAULT 'no_code',
+        doc_code_drift_note TEXT NOT NULL DEFAULT '',
+        mutation_scope TEXT NOT NULL DEFAULT 'read_only',
+        trading_risk TEXT NOT NULL DEFAULT 'none',
+        warnings TEXT NOT NULL DEFAULT '[]',
+        access_tier TEXT NOT NULL DEFAULT 'free',
+        credentials TEXT NOT NULL DEFAULT '[]',
+        config_env_vars TEXT NOT NULL DEFAULT '[]',
+        script_runtimes TEXT NOT NULL DEFAULT '[]',
+        package_dependencies TEXT NOT NULL DEFAULT '{"pip":[],"npm":[],"systemRequirements":[]}',
+        external_dependencies TEXT NOT NULL DEFAULT '{"mcps":[],"skills":[],"cliTools":[]}',
+        data_providers TEXT NOT NULL DEFAULT '[]',
+        outbound_hosts TEXT NOT NULL DEFAULT '[]',
+        quick_start_hints TEXT NOT NULL DEFAULT '[]',
+        pipeline_meta TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE TABLE object_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        object_id TEXT NOT NULL,
+        version_id TEXT,
+        platform TEXT NOT NULL,
+        url TEXT NOT NULL,
+        raw_id TEXT NOT NULL DEFAULT '',
+        author TEXT NOT NULL DEFAULT '',
+        downloads INTEGER NOT NULL DEFAULT 0,
+        stars INTEGER,
+        license TEXT,
+        fetched_at TEXT NOT NULL DEFAULT ''
+      );
+      CREATE VIRTUAL TABLE objects_fts USING fts5(
+        object_id UNINDEXED,
+        name,
+        summary,
+        capabilities,
+        env_vars,
+        skill_md
+      );
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta (key, value) VALUES ('schema_version', 'v4-clean');
+    `);
+    const qvec = quantizeInt8(new Float32Array(768).fill(0.05));
+    const old768 = new Uint8Array(768);
+    ldb
+      .prepare(
+        "INSERT INTO objects (object_id, name, primary_version_id, embedding) VALUES ('obj:oldv4', 'Old V4 Skill', 'ver:oldv4', ?)",
+      )
+      .run(old768);
+    ldb
+      .prepare(
+        "INSERT INTO object_versions (version_id, object_id, skill_id, is_primary, scripts_count, analysis_scope, implementation_quality, invest_families, trading_risk) VALUES ('ver:oldv4', 'obj:oldv4', 'skill:oldv4', 1, 2, 'static_scripts_only', 'uninspected', '[\"value\"]', 'paper_or_backtest')",
+      )
+      .run();
+    ldb.close();
+
+    const roLegacy = new DatabaseSync(legacyV4Path, { readOnly: true });
+    const roDocs = loadV4SearchDocuments(roLegacy);
+    expect(roDocs).toHaveLength(1);
+    expect(roDocs[0]?.families).toEqual(["value"]);
+    expect(roDocs[0]?.liveTrading).toBe("paper_or_backtest");
+    expect(browseV3Objects(roLegacy, {}).total).toBe(1);
+    roLegacy.close();
+
+    const rwLegacy = new DatabaseSync(legacyV4Path);
+    initV4Schema(rwLegacy);
+    const migratedRow = rwLegacy
+      .prepare("SELECT investment_philosophy, live_trading, security_status FROM object_versions WHERE version_id = 'ver:oldv4'")
+      .get() as { investment_philosophy: string; live_trading: string; security_status: string };
+    expect(migratedRow.investment_philosophy).toBe('["value"]');
+    expect(migratedRow.live_trading).toBe("paper_or_backtest");
+    expect(migratedRow.security_status).toBe("uninspected");
+    rwLegacy
+      .prepare(
+        "INSERT INTO objects (object_id, name, primary_version_id, embedding) VALUES ('obj:new772', 'New 772 Skill', 'ver:new772', ?)",
+      )
+      .run(qvec);
+    upsertV4FtsRow(rwLegacy, {
+      objectId: "obj:new772",
+      name: "New 772 Skill",
+      summary: "Migrated FTS works",
+      capabilities: ["Cap"],
+      expectedInput: "Ticker",
+      envVars: [],
+      skillMd: "# Skill",
+    });
+    rwLegacy.close();
+
+    const v3DbPath = path.join(tmpDir, "v3-visibility.db");
+    const v3db = new DatabaseSync(v3DbPath);
+    initV3Schema(v3db);
+    const insertV3 = (id: string, cardJson: string): void => {
+      v3db
+        .prepare(
+          `INSERT INTO objects (
+             object_id, name, author, summary, primary_version_id, group_kind, content_type, auth_tier,
+             cost_status, access_pricing, language, quality_score, downloads, installs, source_count,
+             version_count, first_seen, last_updated, embedding
+           ) VALUES (?, ?, 'a', 'US stock skill', ?, 'single', 'tool', 'no', 'free', 'free', 'en', 80, 10, 1, 1, 1, '2026-01-01', '2026-01-01', ?)`,
+        )
+        .run(id, id, `ver:${id}`, qvec);
+      v3db
+        .prepare(
+          `INSERT INTO object_versions (
+             version_id, object_id, skill_id, version_label, published_at, is_primary, downloads, skill_md, skill_card_json
+           ) VALUES (?, ?, ?, '1.0.0', '2026-01-01', 1, 10, '# Skill', ?)`,
+        )
+        .run(`ver:${id}`, id, `skill:${id}`, cardJson);
+      v3db
+        .prepare("INSERT INTO object_facets (object_id, facet_type, value) VALUES (?, 'market', 'US')")
+        .run(id);
+    };
+    insertV3("obj:v3-ok", JSON.stringify({ completeness: { securityStatus: "clean", implementationQuality: "code_implementation" } }));
+    insertV3("obj:v3-susp", JSON.stringify({ completeness: { securityStatus: "suspicious", implementationQuality: "code_implementation" } }));
+    insertV3("obj:v3-stub", JSON.stringify({ completeness: { securityStatus: "clean", implementationQuality: "stub_or_mock" } }));
+
+    expect(browseV3Objects(v3db, {}).items.map((x) => x.objectId)).toEqual(["obj:v3-ok"]);
+    expect(getV3Facets(v3db).total).toBe(1);
+    expect(hydrateV3CardsByIds(v3db, ["obj:v3-ok", "obj:v3-susp", "obj:v3-stub"]).map((x) => x.objectId)).toEqual([
+      "obj:v3-ok",
+    ]);
+    v3db.close();
+  });
+
+  it("keeps required credentials with fallback prose required and respects executionMode filter in search cache", async () => {
+    const creds = parseV4Credentials(
+      JSON.stringify([
+        {
+          provider: "Alpha",
+          envVar: "ALPHA_API_KEY",
+          authMechanism: "env_var",
+          accessTier: "free_with_key",
+          required: true,
+          rationale: "Primary key; uses secondary endpoint as fallback",
+          evidenceSource: "static_text+llm_verified",
+        },
+        {
+          provider: "Beta",
+          envVar: "BETA_API_KEY",
+          authMechanism: "env_var",
+          accessTier: "free_with_key",
+          required: true,
+          rationale: "Optional enhancement for extra metrics",
+          evidenceSource: "static_text+llm_verified",
+        },
+      ]),
+    );
+    expect(creds.find((c) => c.envVar === "ALPHA_API_KEY")?.required).toBe(true);
+    expect(creds.find((c) => c.envVar === "BETA_API_KEY")?.required).toBe(false);
+
+    const dbPath = path.join(tmpDir, "exec-mode-filter.db");
+    const db = openV4Db(dbPath, false);
+    const vec = quantizeInt8(new Float32Array(768).fill(0.05));
+    const addRow = (id: string, name: string, mode: string): void => {
+      db.prepare(
+        `INSERT INTO objects (
+           object_id, name, author, summary, language, primary_version_id,
+           downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+         ) VALUES (?, ?, 'a', 'ETF helper', 'en', ?, 10, 0, 0, 1, 1, '2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z', ?)`,
+      ).run(id, name, `ver:${id}`, vec);
+      db.prepare(
+        `INSERT INTO object_versions (
+           version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+           entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+           markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+           execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+           security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+           access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+           data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+         ) VALUES (
+           ?, ?, ?, '1.0.0', '2026-12-18T00:00:00Z', 1, 10,
+           'SKILL.md', '', NULL, NULL, NULL, '# ETF', '[]',
+           '["US"]', '["fund_etf"]', '["indexing"]', '', '', '[]', '[]',
+           ?, 'none', 'doc_only', 'db_metadata_only', 0, 0,
+           'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+           'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+           '[]', '[]', '[]', '{}'
+         )`,
+      ).run(`ver:${id}`, id, `skill:${id}`, mode);
+    };
+    addRow("obj:mode-script", "Script Skill", "runnable_script");
+    addRow("obj:mode-guide", "Guide Skill", "methodology_guide");
+
+    const mockClient = {
+      decisionModel: "gemini-decision-2",
+      embedText: async () => new Float32Array(768).fill(0.05),
+      decide: async (_p: string, qs: Record<string, unknown>) => ({
+        answers: Object.fromEntries(Object.keys(qs).map((k) => [k, { type: "noul", noul: 0.92 }])),
+        usage: { total_input_tokens: 100 },
+        latencyMs: 5,
+      }),
+    } as unknown as GeminiV3Client;
+    const engine = new HybridSearchEngine(db, mockClient, loadV4SearchDocuments(db));
+    const r1 = await engine.search("ETF", { executionMode: "runnable_script" });
+    const r2 = await engine.search("ETF", { executionMode: "methodology_guide" });
+    expect(r1.items.map((x) => x.objectId)).toEqual(["obj:mode-script"]);
+    expect(r2.items.map((x) => x.objectId)).toEqual(["obj:mode-guide"]);
+    db.close();
+  });
+
+  it("applies symmetric query-language boost, strictly monotonic GitHub stars boost, and transparent demotedReason without altering raw likelihood", async () => {
+    expect(QUERY_LANGUAGE_BOOST).toBe(0.02);
+    expect(MAX_STARS_BOOST).toBe(0.02);
+    expect(detectQueryLanguage("ETF retirement portfolio analysis")).toBe("en");
+    expect(detectQueryLanguage("A\u80a1 \u8d22\u62a5 \u57fa\u672c\u9762\u5206\u6790")).toBe("zh");
+    expect(detectQueryLanguage("\u65e5\u672c\u682a\u306e\u8ca1\u52d9\u5206\u6790")).toBe("ja");
+    expect(detectQueryLanguage("\ud55c\uad6d \uc8fc\uc2dd \uc7ac\ubb34 \ubd84\uc11d")).toBe("ko");
+    expect(queryLanguageBoost("en", "en")).toBe(0.02);
+    expect(queryLanguageBoost("en", "zh")).toBe(0);
+    expect(queryLanguageBoost("zh", "zh")).toBe(0.02);
+    expect(queryLanguageBoost(null, "en")).toBe(0);
+
+    const s0 = githubStarsBoost(0);
+    const s10 = githubStarsBoost(10);
+    const s100 = githubStarsBoost(100);
+    const s1k = githubStarsBoost(1000);
+    const s10k = githubStarsBoost(10000);
+    const s100k = githubStarsBoost(100000);
+    expect(s0).toBe(0);
+    expect(s0).toBeLessThan(s10);
+    expect(s10).toBeLessThan(s100);
+    expect(s100).toBeLessThan(s1k);
+    expect(s1k).toBeLessThan(githubStarsBoost(1001));
+    expect(s1k).toBeLessThan(s10k);
+    expect(s10k).toBeLessThan(s100k);
+    expect(s100k).toBeLessThan(MAX_STARS_BOOST);
+
+    expect(computeDemotedReasons({ implementationQuality: "doc_code_mismatch", installReadiness: "unavailable" })).toEqual([
+      "doc_code_mismatch",
+      "unavailable",
+    ]);
+
+    const rankDbPath = path.join(tmpDir, "rank-boost.db");
+    const db = openV4Db(rankDbPath, false);
+    const vec = quantizeInt8(new Float32Array(768).fill(0.05));
+    const addSkill = (id: string, name: string, lang: string, stars: number, impl: string, markets = '["GLOBAL"]'): void => {
+      db.prepare(
+        `INSERT INTO objects (
+           object_id, name, author, summary, language, primary_version_id,
+           downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+         ) VALUES (?, ?, 'a', 'Portfolio ETF tool', ?, ?, 10, 0, ?, 1, 1, '2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z', ?)`,
+      ).run(id, name, lang, `ver:${id}`, stars, vec);
+      db.prepare(
+        `INSERT INTO object_versions (
+           version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+           entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+           markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+           execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+           security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+           access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+           data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+         ) VALUES (
+           ?, ?, ?, '1.0.0', '2026-12-18T00:00:00Z', 1, 10,
+           'SKILL.md', '', NULL, NULL, NULL, '# ETF', '[]',
+           ?, '["fund_etf"]', '["indexing"]', '', '', '[]', '[]',
+           'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
+           'clean', '', ?, '', 'read_only', 'none', '[]',
+           'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+           '["AkShare / EastMoney","EastMoney"]', '[]', '[]', '{}'
+         )`,
+      ).run(`ver:${id}`, id, `skill:${id}`, markets, impl);
+    };
+    addSkill("obj:en-100", "EN 100", "en", 100, "no_code");
+    addSkill("obj:en-1000", "EN 1000", "en", 1000, "no_code");
+    addSkill("obj:zh-1000", "ZH 1000", "zh", 1000, "no_code", '["CN_A"]');
+    addSkill("obj:en-mega-mismatch", "EN Mega Mismatch", "en", 50000, "doc_code_mismatch");
+    addSkill("obj:unlisted-market", "Unlisted Market", "en", 0, "no_code", "[]");
+
+    const docs = loadV4SearchDocuments(db);
+    expect(docs.find((d) => d.objectId === "obj:en-1000")?.stars).toBe(1000);
+    expect(docs.find((d) => d.objectId === "obj:en-1000")?.dataProviders).toEqual(["AkShare", "EastMoney"]);
+
+    let capturedPrompt = "";
+    const mockClient = {
+      decisionModel: "gemini-decision-2",
+      embedText: async () => new Float32Array(768).fill(0.05),
+      decide: async (prompt: string, qs: Record<string, unknown>) => {
+        capturedPrompt = prompt;
+        const ans = Object.fromEntries(Object.keys(qs).map((k) => [k, { type: "noul", noul: 0.9 }]));
+        return { answers: ans, usage: { total_input_tokens: 100 }, latencyMs: 5 };
+      },
+    } as unknown as GeminiV3Client;
+
+    const engine = new HybridSearchEngine(db, mockClient, docs, { coarseCosineFloor: 0.5 });
+    const res = await engine.search("ETF screening portfolio");
+    expect(capturedPrompt).not.toContain("single non-English domestic market");
+    expect(res.items.map((x) => x.objectId)).toEqual([
+      "obj:en-1000",
+      "obj:en-100",
+      "obj:unlisted-market",
+      "obj:zh-1000",
+      "obj:en-mega-mismatch",
+    ]);
+    const mismatchHit = res.items.find((x) => x.objectId === "obj:en-mega-mismatch");
+    expect(mismatchHit?.likelihood).toBe(0.9);
+    expect(mismatchHit?.demotedReason).toEqual(["doc_code_mismatch", "unavailable"]);
+    expect((mismatchHit?.rankScore ?? 1)).toBeLessThan(res.items[0]?.rankScore ?? 0);
+
+    const unlistedObj = db
+      .prepare("SELECT object_id, name, summary, language, first_seen FROM objects WHERE object_id = 'obj:unlisted-market'")
+      .get() as unknown as V4ObjectRow;
+    const unlistedVer = db
+      .prepare("SELECT * FROM object_versions WHERE object_id = 'obj:unlisted-market'")
+      .get() as unknown as V4VersionRow;
+    const unlistedCard = projectSkillCardFromV4(unlistedObj, unlistedVer, []);
+    expect(unlistedCard.domain.finance.markets).toEqual([]);
+    expect(unlistedCard.domain.finance.dataProviders).toEqual(["AkShare", "EastMoney"]);
+    const md = renderMiniSkillCardMarkdown(unlistedCard);
+    expect(md).toContain("Regional / unspecified");
+    expect(md).toContain("Snapshot / reference sources (offline)");
+
+    const badNoulClient = {
+      decisionModel: "gemini-decision-2",
+      embedText: async () => new Float32Array(768).fill(0.05),
+      decide: async (_p: string, qs: Record<string, unknown>) => {
+        const keys = Object.keys(qs);
+        const answers: Record<string, unknown> = {};
+        keys.forEach((k, idx) => {
+          answers[k] = {
+            type: "noul",
+            noul: idx === 0 ? Infinity : idx === 1 ? 1.5 : idx === 2 ? "0.95" : 0.8,
+          };
+        });
+        return { answers, usage: { total_input_tokens: 50 }, latencyMs: 2 };
+      },
+    } as unknown as GeminiV3Client;
+    const badEngine = new HybridSearchEngine(db, badNoulClient, docs, { coarseCosineFloor: 0.5 });
+    const badRes = await badEngine.search("ETF screening portfolio");
+    expect(badRes.items.every((it) => Number.isFinite(it.likelihood) && it.likelihood >= 0 && it.likelihood <= 1)).toBe(true);
+    expect(badRes.items.length).toBeLessThan(docs.length);
+
+    const parsedCreds = parseV4Credentials(
+      JSON.stringify([
+        {
+          provider: "CoreSvc",
+          envVar: "CORESVC_API_KEY",
+          authMechanism: "env_var",
+          accessTier: "free_with_key",
+          required: true,
+          rationale: "Key required for primary calls; optional sandbox supported.",
+          evidenceSource: "static_text+llm_verified",
+        },
+      ]),
+    );
+    expect(parsedCreds[0]?.required).toBe(true);
+
+    const legacyV4Path = path.join(tmpDir, "legacy-sample-input.db");
+    const legacyDb = openV4Db(legacyV4Path, false);
+    legacyDb.exec("ALTER TABLE object_versions ADD COLUMN sample_input TEXT NOT NULL DEFAULT '';");
+    legacyDb.close();
+    const migratedDb = openV4Db(legacyV4Path, false);
+    const verColsAfter = (migratedDb.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name);
+    expect(verColsAfter).not.toContain("sample_input");
+    migratedDb.close();
+
+    db.close();
+  });
+
+  it("supports v4-clean repairV3Sources, executeTakedown, and mergeV4ShardDbs preserving update_reports and takedowns", () => {
+    expect(() => parseMigrateV4Args(["--src", "a.db", "--out", "a.db"])).toThrow(/collision|in place/i);
+    expect(() => parseMigrateV4Args(["--out", "skills-v3.db"])).toThrow(/protected/);
+    expect(() => parseMigrateV4Args(["--out", "skills-demo.db"])).toThrow(/protected/);
+    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--shards", "2.5"])).toThrow(/Invalid --shards/);
+    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--concurrency", "2x"])).toThrow(/Invalid --concurrency/);
+    expect(() =>
+      parseMigrateV4Args(["--src", "/tmp/work/snapshot.db", "--work-dir", "/tmp/work", "--out", "/tmp/out.db"]),
+    ).toThrow(/collision/i);
+    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--shards", "4", "--concurrency", "2"])).toThrow(/safe cap/);
+    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--reset", "--merge-only"])).toThrow(/--reset/);
+
+    const snapPath = path.join(tmpDir, "snap-v3.db");
+    const snapDb = openV3Db(snapPath, false);
+    snapDb.prepare("INSERT OR REPLACE INTO update_reports VALUES (?, ?, ?)").run(
+      "2026-12-20T09-00-00-000Z",
+      "2026-12-20T09:00:00.000Z",
+      JSON.stringify({ runAt: "2026-12-20T09:00:00.000Z", corpusBefore: 1, corpusAfter: 2, netDelta: 1 }),
+    );
+    snapDb.prepare(
+      `INSERT INTO excluded_fingerprints VALUES (
+        'fp:takedown-1', 'obj:removed', 'skill:removed', 'Removed Skill',
+        'https://github.com/org/removed', 'takedown:author-opt-out', 0, 0, '2026-12-19T00:00:00Z'
+      )`,
+    ).run();
+    snapDb.prepare("INSERT OR REPLACE INTO meta VALUES ('gcs_bucket', 'example-bucket')").run();
+    snapDb.close();
+
+    const makeShard = (
+      shardName: string,
+      objId: string,
+      verId: string,
+      stars: number,
+      withStalePrimary: boolean,
+      extraAlias?: string,
+      reportDate?: string,
+    ): string => {
+      const p = path.join(tmpDir, shardName);
+      const sdb = openV4Db(p, false);
+      const emb = new Uint8Array(772);
+      sdb.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES (?, ?, 'alice', 'Test summary', 'en', ?, 100, 0, 0, 1, 1, '2026-12-01', '2026-12-01', ?)`,
+      ).run(objId, `Skill ${objId}`, withStalePrimary ? "ver:orphan" : verId, emb);
+      sdb.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          ?, ?, ?, '1.0.0', '2026-12-01', 1, 100,
+          'SKILL.md', '', NULL, NULL, ?, '# Skill\\nReal content', '[]',
+          '["US"]', '["stock"]', '["value"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+          'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
+          'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+          '[]', '[]', '[]', '{}'
+        )`,
+      ).run(verId, objId, `skill:${objId}`, `fp:${objId}`);
+      sdb.prepare(
+        `INSERT INTO object_sources (
+          object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+        ) VALUES (?, ?, 'github', ?, '', 'alice', 100, ?, 'MIT', '2026-12-01T00:00:00Z')`,
+      ).run(objId, verId, `https://github.com/alice/${objId.replace(":", "-")}`, stars);
+      if (extraAlias) {
+        sdb.prepare("INSERT INTO skill_aliases (skill_id, object_id, version_id) VALUES (?, ?, ?)").run(
+          extraAlias,
+          objId,
+          verId,
+        );
+      }
+      if (reportDate) {
+        sdb.prepare("INSERT INTO update_reports VALUES (?, ?, ?)").run(
+          reportDate,
+          "2026-12-21T08:00:00.000Z",
+          JSON.stringify({ runAt: "2026-12-21T08:00:00.000Z", corpusBefore: 2, corpusAfter: 2, netDelta: 0 }),
+        );
+      }
+      sdb.prepare(
+        `INSERT INTO excluded_fingerprints VALUES (
+          'fp:takedown-1', 'obj:removed', 'skill:removed', 'Removed Skill',
+          'https://github.com/org/removed', 'not_investment_singlepass', 0, 0, '2026-12-21T00:00:00Z'
+        )`,
+      ).run();
+      sdb.close();
+      return p;
+    };
+
+    const s0 = makeShard("shard-0.db", "obj:one", "ver:one", 250, true, "legacy:one-alias", "2026-12-21T08-00-00-000Z");
+    const s1 = makeShard("shard-1.db", "obj:two", "ver:two", 1200, false);
+    const sTaken = makeShard("shard-taken.db", "obj:removed", "ver:removed", 10, false);
+    const mergedPath = path.join(tmpDir, "merged-v4.db");
+    const mergedRes = mergeV4ShardDbs({
+      snapshotPath: snapPath,
+      shardPaths: [s0, s1, sTaken],
+      outPath: mergedPath,
+    });
+    expect(mergedRes.objects).toBe(2);
+    expect(mergedRes.takedownsPurged).toBe(1);
+    expect(mergedRes.aliasesCopied).toBe(1);
+    expect(mergedRes.updateReportsCopied).toBe(2);
+    expect(mergedRes.auditErrors).toBe(0);
+
+    const covSnapPath = path.join(tmpDir, "snap-cov.db");
+    const covSnap = openV3Db(covSnapPath, false);
+    covSnap.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, primary_version_id, content_type, auth_tier,
+        embedding
+      ) VALUES ('obj:missing', 'Missing Skill', 'alice', 'Summary', 'ver:missing', 'knowledge', 'none', ?)`,
+    ).run(new Uint8Array(768 * 4));
+    covSnap.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads, skill_md
+      ) VALUES ('ver:missing', 'obj:missing', 'skill:missing', '1.0.0', '2026-12-01', 1, 1, '# Missing')`,
+    ).run();
+    covSnap.close();
+    expect(() =>
+      mergeV4ShardDbs({
+        snapshotPath: covSnapPath,
+        shardPaths: [s0, s1],
+        outPath: path.join(tmpDir, "merged-incomplete.db"),
+        verifyCoverage: true,
+      }),
+    ).toThrow(/Incomplete shard coverage/);
+
+    const covSnapOkPath = path.join(tmpDir, "snap-cov-ok.db");
+    const covSnapOk = openV3Db(covSnapOkPath, false);
+    covSnapOk.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, primary_version_id, content_type, auth_tier,
+        embedding
+      ) VALUES ('obj:one', 'One', 'alice', 'Summary', 'ver:one', 'knowledge', 'none', ?)`,
+    ).run(new Uint8Array(768 * 4));
+    covSnapOk.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads, skill_md
+      ) VALUES ('ver:one', 'obj:one', 'skill:one', '1.0.0', '2026-12-01', 1, 1, '# One')`,
+    ).run();
+    covSnapOk.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, primary_version_id, content_type, auth_tier,
+        embedding
+      ) VALUES ('obj:removed', 'Removed', 'alice', 'Summary', 'ver:removed', 'knowledge', 'none', ?)`,
+    ).run(new Uint8Array(768 * 4));
+    covSnapOk.prepare(
+      `INSERT INTO excluded_fingerprints VALUES (
+        'fp:takedown-cov', 'obj:removed', 'skill:removed', 'Removed',
+        'https://github.com/org/removed', 'takedown:author-opt-out', 0, 0, '2026-12-19T00:00:00Z'
+      )`,
+    ).run();
+    covSnapOk.close();
+    const covOkRes = mergeV4ShardDbs({
+      snapshotPath: covSnapOkPath,
+      shardPaths: [s0],
+      outPath: path.join(tmpDir, "merged-cov-ok.db"),
+      verifyCoverage: true,
+    });
+    expect(covOkRes.objects).toBe(1);
+
+    const mdb = new DatabaseSync(mergedPath, { readOnly: true });
+    const starsOne = (mdb.prepare("SELECT stars, primary_version_id FROM objects WHERE object_id = 'obj:one'").get() as { stars: number; primary_version_id: string });
+    expect(starsOne.stars).toBe(250);
+    expect(starsOne.primary_version_id).toBe("ver:one");
+    const starsTwo = (mdb.prepare("SELECT stars FROM objects WHERE object_id = 'obj:two'").get() as { stars: number }).stars;
+    expect(starsTwo).toBe(1200);
+    const reason = (
+      mdb.prepare("SELECT reason FROM excluded_fingerprints WHERE fingerprint = 'fp:takedown-1'").get() as { reason: string }
+    ).reason;
+    expect(reason).toBe("takedown:author-opt-out");
+    mdb.close();
+
+    expect(() => openV3Db(mergedPath, false)).toThrow(/Refusing to open Clean-Slate v4/);
+    expect(() => openV4Db(snapPath, false)).toThrow(/Refusing to open legacy v3/);
+    expect(() => exportPublicIndexDb(mergedPath, path.join(tmpDir, "skills-v3.db"), false)).toThrow(/protected/);
+    expect(() => exportPublicIndexDb(mergedPath, path.join(tmpDir, "skills-demo.db"), false)).toThrow(/protected/);
+
+    const optOutPath = path.join(tmpDir, "v4-opt-out.json");
+    const td = executeTakedown({
+      idOrUrl: "legacy:one-alias",
+      reason: "author-request",
+      dbPath: mergedPath,
+      optOutPath,
+      packagesDir: tmpDir,
+      deleteGcs: false,
+    });
+    expect(td.removedObjectIds).toEqual(["obj:one"]);
+    expect(td.recordedFingerprints).toContain("fp:obj:one");
+
+    const checkV4 = openV4Db(mergedPath, false);
+    const hasLegacyMap = checkV4
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_id_map'")
+      .get();
+    expect(hasLegacyMap).toBeUndefined();
+    const repSummary = repairV3Sources(checkV4);
+    expect(repSummary.objectsUpdated).toBe(0);
+    checkV4.close();
+  });
+
+  it("enforces Codex P1/P2 hardening invariants (packer omission, quick-start grounding, GitHub keys, content-addressed zips, alias resolution)", async () => {
+    const bigMiddle = `def helper():\n    return 1\n`.repeat(30_000);
+    const bigScript = `import os\n${bigMiddle}\nprint("done")\n`;
+    const bigDoc = `# Reference\n${"Useful documentation sentence. ".repeat(35_000)}`;
+    const skillMdText = "# Huge Skill\nRun scripts/big.py.";
+    const zipEntries = [
+      { rel: "SKILL.md", size: Buffer.byteLength(skillMdText, "utf8"), text: skillMdText },
+      { rel: "scripts/big.py", size: Buffer.byteLength(bigScript, "utf8"), text: bigScript },
+      { rel: "docs/guide.md", size: Buffer.byteLength(bigDoc, "utf8"), text: bigDoc },
+      { rel: "<static_audit>.txt", size: 4, text: "safe" },
+    ];
+    const { staticFacts, promptContext } = extractStaticFacts({
+      name: "Huge Skill",
+      language: "en",
+      skillMd: skillMdText,
+      entryPath: "SKILL.md",
+      zipEntries,
+    });
+    const packed = packFullPackageForLlm({
+      skillMd: skillMdText,
+      entryPath: "SKILL.md",
+      zipEntries,
+      securitySnippets: promptContext.securitySnippets ?? [],
+      securityEvidenceFiles: promptContext.securityEvidenceFiles ?? [],
+    });
+    expect(packed.mode).toBe("over_1mb_sampled");
+    expect(packed.omittedScriptsCount ?? 0).toBeGreaterThan(0);
+    expect(packed.omittedDocsCount ?? 0).toBeGreaterThan(0);
+    expect(staticFacts.scannerVersion).toBe(SKILL_CARD_SCANNER_VERSION);
+    const payload = buildSinglePassUserPayload({
+      name: "Huge Skill",
+      staticFacts,
+      promptContext,
+      packed,
+    });
+    const treeLine = payload.split("\n").find((l) => l.startsWith("Archive File Tree")) ?? "";
+    expect(treeLine.length).toBeGreaterThan(0);
+    const treeJsonPart = treeLine.slice(treeLine.indexOf(": ") + 2);
+    expect(JSON.parse(treeJsonPart)).toEqual([
+      `SKILL.md (${Buffer.byteLength(skillMdText, "utf8")}B)`,
+      `scripts/big.py (${Buffer.byteLength(bigScript, "utf8")}B)`,
+      `docs/guide.md (${Buffer.byteLength(bigDoc, "utf8")}B)`,
+      "<static_audit>.txt (4B)",
+    ]);
+    expect(treeJsonPart).not.toContain("<static_audit>");
+
+    expect(sanitizeQuickStartHint('env --split-string="rm victim"')).toBeNull();
+    expect(sanitizeQuickStartHint("git -c alias.x=!whoami x")).toBeNull();
+    expect(sanitizeQuickStartHint("python C:\\evil\\run.py")).toBeNull();
+    expect(sanitizeQuickStartHint('python3 -c "import os"')).toBeNull();
+    expect(sanitizeQuickStartHint('node -e "console.log(1)"')).toBeNull();
+    expect(sanitizeQuickStartHint('bash -c "whoami"')).toBeNull();
+    expect(sanitizeQuickStartHint("python3 scripts/run.py -p AAPL")).toBe("python3 scripts/run.py -p AAPL");
+    expect(sanitizeQuickStartHint("python3 scripts/run.py -c config.json")).toBe("python3 scripts/run.py -c config.json");
+    expect(sanitizeQuickStartHint("python3 scripts/run.py --ticker AAPL")).toBe("python3 scripts/run.py --ticker AAPL");
+
+    const projCard = projectSkillCardFromV4(
+      {
+        object_id: "obj:hintcheck",
+        name: "Hint Check",
+        summary: "Test hints",
+        language: "en",
+        first_seen: "2026-12-01T00:00:00Z",
+        last_updated: "2026-12-01T00:00:00Z",
+      },
+      {
+        version_id: "ver:hintcheck",
+        object_id: "obj:hintcheck",
+        skill_id: "skill:hintcheck",
+        version_label: "1.0.0",
+        published_at: "2026-12-01T00:00:00Z",
+        is_primary: 1,
+        downloads: 1,
+        entry_path: "SKILL.md",
+        root_dir: "",
+        zip_key: null,
+        package_sha256: null,
+        clean_package_sha256: null,
+        skill_md: "# Hint Check",
+        file_tree: JSON.stringify([{ path: "scripts/real.py", size: 100 }]),
+        markets: '["US"]',
+        asset_classes: '["stock"]',
+        investment_philosophy: '["value"]',
+        expected_input: "Ticker",
+        expected_output: "",
+        capabilities: '["Analyze"]',
+        limitations: "[]",
+        execution_mode: "runnable_script",
+        data_input: "none",
+        analysis_scope: "static_and_ai",
+        package_source: "zip",
+        scripts_count: 1,
+        has_manifest: 0,
+        security_status: "clean",
+        security_note: "",
+        implementation_quality: "code_implementation",
+        doc_code_drift_note: "",
+        mutation_scope: "read_only",
+        live_trading: "none",
+        warnings: "[]",
+        access_tier: "free",
+        credentials: "[]",
+        config_env_vars: "[]",
+        script_runtimes: '["python"]',
+        package_dependencies: '{"pip":[],"npm":[],"systemRequirements":[]}',
+        external_dependencies: '{"mcps":[],"skills":[],"cliTools":[]}',
+        data_providers: "[]",
+        outbound_hosts: "[]",
+        quick_start_hints: JSON.stringify([
+          "python3 scripts/missing.py",
+          "python3 scripts/real.py --ticker AAPL",
+        ]),
+        pipeline_meta: "{}",
+      },
+      [],
+    );
+    expect(projCard.install.quickStartHints).toEqual(["python3 scripts/real.py --ticker AAPL"]);
+
+    expect(canonicalGithubTargetKey("https://github.com/ORG/Repo/tree/main/Skills/Alpha/SKILL.md")).toBe(
+      "github:org/repo@main/Skills/Alpha",
+    );
+    expect(canonicalGithubTargetKey("https://github.com/org/repo/tree/main/skills/alpha")).toBe(
+      "github:org/repo@main/skills/alpha",
+    );
+    expect(canonicalGithubTargetKey("https://github.com/ORG/Repo/tree/main/Skills/Alpha")).toBe(
+      canonicalGithubTargetKey("https://github.com/org/repo/tree/main/Skills/Alpha/"),
+    );
+
+    const domainSkillMd = "# Domain Check\nUses https://notyahoo.example.net/api.";
+    const domainScript = "import os\ntok = os.environ['GITHUB_TOKEN']\nclient.to_excel('out.xlsx')\n";
+    const { staticFacts: domainFacts } = extractStaticFacts({
+      name: "Domain Check",
+      language: "en",
+      skillMd: "# Domain Check\nUses https://notyahoo.example.net/api and reads GITHUB_TOKEN in code.",
+      entryPath: "SKILL.md",
+      zipEntries: [
+        { rel: "SKILL.md", size: Buffer.byteLength(domainSkillMd, "utf8"), text: domainSkillMd },
+        { rel: "scripts/fetch.py", size: Buffer.byteLength(domainScript, "utf8"), text: domainScript },
+      ],
+    });
+    expect(domainFacts.dataProviders).not.toContain("Yahoo Finance");
+    expect(domainFacts.envEvidence.some((e) => e.envVar === "GITHUB_TOKEN" && e.inCode)).toBe(true);
+    expect(domainFacts.pip).not.toContain("openpyxl");
+
+    const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
+    const pkgTmp = path.join(tmpDir, "pkg-addr");
+    process.env.SKILL_PACKAGES_DIR = pkgTmp;
+    try {
+      const z1 = persistZip("skill:abc", new Uint8Array([1, 2, 3]));
+      const z2 = persistZip("skill:abc", new Uint8Array([4, 5, 6]));
+      expect(z1.zipPath).not.toBe(z2.zipPath);
+      expect(path.basename(z1.zipPath)).toMatch(/^skill_abc-[0-9a-f]{12}\.zip$/);
+    } finally {
+      if (prevPkgDir === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
+    }
+
+    const aliasDbPath = path.join(tmpDir, "alias-v4.db");
+    const adb = openV4Db(aliasDbPath, false);
+    adb.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, language, primary_version_id,
+        downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+      ) VALUES ('obj:alias1', 'Alias Skill', 'alice', 'Summary', 'en', 'ver:alias1', 5, 0, 0, 0, 1, '2026-12-01', '2026-12-01', ?)`,
+    ).run(new Uint8Array(772));
+    adb.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+        entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+        markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+        execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+        security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+        access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+        data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+      ) VALUES (
+        'ver:alias1', 'obj:alias1', 'skill:primary-alias', '1.0.0', '2026-12-01', 1, 5,
+        'SKILL.md', '', NULL, NULL, NULL, '# Alias Skill', '[]',
+        '["US"]', '["stock"]', '["value"]', '', '', '["Analyze"]', '[]',
+        'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
+        'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+        'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+        '[]', '[]', '[]', '{}'
+      )`,
+    ).run();
+    adb.prepare("INSERT INTO skill_aliases (skill_id, object_id, version_id) VALUES ('skill:merged-legacy', 'obj:alias1', 'ver:alias1')").run();
+    adb.close();
+
+    const { app, db: appDb } = createV3App({ dbPath: aliasDbPath, geminiClient: null, enableLogger: false });
+    try {
+      const r1 = await app.fetch(new Request("http://localhost/objects/resolve?skillId=skill%3Amerged-legacy"));
+      expect(r1.status).toBe(200);
+      expect(await r1.json()).toEqual({
+        skillId: "skill:merged-legacy",
+        objectId: "obj:alias1",
+        versionId: "ver:alias1",
+      });
+      const r2 = await app.fetch(new Request("http://localhost/skills/skill%3Amerged-legacy"));
+      expect(r2.status).toBe(200);
+      const r3 = await app.fetch(new Request("http://localhost/skills/skill%3Amerged-legacy/access"));
+      expect(r3.status).toBe(200);
+    } finally {
+      appDb.close();
+    }
+  });
+
+  it("enforces Codex round-2 regression invariants (setup.sh script omission, option-operand hints, go/jsx grounding, case-sensitive source keys, manifest collision & snapshotSha256, SKILL_PACKAGES_DIR takedown)", () => {
+    const setupMd = "# Installer Skill\nRun setup.sh.";
+    const setupSh = `#!/usr/bin/env bash\necho step\n`.repeat(15_000);
+    const giantRef = `Reference prose line.\n`.repeat(40_000);
+    const setupEntries = [
+      { rel: "SKILL.md", size: Buffer.byteLength(setupMd, "utf8"), text: setupMd },
+      { rel: "setup.sh", size: Buffer.byteLength(setupSh, "utf8"), text: setupSh },
+      { rel: "docs/ref.md", size: Buffer.byteLength(giantRef, "utf8"), text: giantRef },
+    ];
+    const setupFacts = extractStaticFacts({
+      name: "Installer Skill",
+      language: "en",
+      skillMd: setupMd,
+      entryPath: "SKILL.md",
+      zipEntries: setupEntries,
+    });
+    const setupPacked = packFullPackageForLlm({
+      skillMd: setupMd,
+      entryPath: "SKILL.md",
+      zipEntries: setupEntries,
+      securitySnippets: setupFacts.promptContext.securitySnippets ?? [],
+      securityEvidenceFiles: setupFacts.promptContext.securityEvidenceFiles ?? [],
+    });
+    expect(setupPacked.omittedScriptsCount ?? 0).toBeGreaterThan(0);
+    const setupNorm = normalizeSinglePassResult({
+      raw: {
+        isInvestment: true,
+        isSubstantive: true,
+        executionMode: "runnable_script",
+        dataInput: "none",
+        credentialRequirement: "none",
+        serviceTier: "free",
+        securityStatus: "clean",
+        securityNote: "",
+        implementationQuality: "code_implementation",
+        docCodeDriftNote: "",
+        mutationScope: "read_only",
+        liveTrading: "none",
+        markets: ["US"],
+        assetClasses: ["stock"],
+        investmentPhilosophy: ["value"],
+        summary: "Installs helper tools.",
+        expectedInput: "",
+        expectedOutput: "",
+        capabilities: ["Runs setup"],
+        limitations: [],
+        credentials: [],
+        quickStartHints: [],
+      },
+      name: "Installer Skill",
+      skillMd: setupMd,
+      fallbackSummary: "Installs helper tools.",
+      staticFacts: setupFacts.staticFacts,
+      promptContext: setupFacts.promptContext,
+      packed: setupPacked,
+    });
+    expect(setupNorm.securityStatus).toBe("uninspected");
+    expect(setupNorm.implementationQuality).toBe("uninspected");
+
+    expect(sanitizeQuickStartHint("node --conditions scripts/run.js -p 1+1")).toBeNull();
+    expect(sanitizeQuickStartHint("node --require scripts/run.js -e 'process.exit(1)'")).toBeNull();
+
+    const goCard = projectSkillCardFromV4(
+      {
+        object_id: "obj:gohint",
+        name: "Go Hint",
+        summary: "Test go grounding",
+        language: "en",
+        first_seen: "2026-12-01T00:00:00Z",
+        last_updated: "2026-12-01T00:00:00Z",
+      },
+      {
+        version_id: "ver:gohint",
+        object_id: "obj:gohint",
+        skill_id: "skill:gohint",
+        version_label: "1.0.0",
+        published_at: "2026-12-01T00:00:00Z",
+        is_primary: 1,
+        downloads: 1,
+        entry_path: "SKILL.md",
+        root_dir: "",
+        zip_key: null,
+        package_sha256: null,
+        clean_package_sha256: null,
+        skill_md: "# Go Hint",
+        file_tree: JSON.stringify([{ path: "scripts/real.py", size: 50 }]),
+        markets: '["US"]',
+        asset_classes: '["stock"]',
+        investment_philosophy: '["value"]',
+        expected_input: "",
+        expected_output: "",
+        capabilities: '["Analyze"]',
+        limitations: "[]",
+        execution_mode: "runnable_script",
+        data_input: "none",
+        analysis_scope: "static_and_ai",
+        package_source: "zip",
+        scripts_count: 1,
+        has_manifest: 0,
+        security_status: "clean",
+        security_note: "",
+        implementation_quality: "code_implementation",
+        doc_code_drift_note: "",
+        mutation_scope: "read_only",
+        live_trading: "none",
+        warnings: "[]",
+        access_tier: "free",
+        credentials: "[]",
+        config_env_vars: "[]",
+        script_runtimes: '["python"]',
+        package_dependencies: '{"pip":[],"npm":[],"systemRequirements":[]}',
+        external_dependencies: '{"mcps":[],"skills":[],"cliTools":[]}',
+        data_providers: "[]",
+        outbound_hosts: "[]",
+        quick_start_hints: JSON.stringify([
+          "go run scripts/missing.go",
+          "node scripts/missing.jsx",
+        ]),
+        pipeline_meta: "{}",
+      },
+      [],
+    );
+    expect(goCard.install.quickStartHints).toEqual([]);
+
+    const upperUrl = "https://github.com/ORG/Repo/tree/main/Skills/Alpha/SKILL.md";
+    const lowerUrl = "https://github.com/org/repo/tree/main/skills/alpha/SKILL.md";
+    expect(canonicalSourceKey("github", upperUrl)).not.toBe(canonicalSourceKey("github", lowerUrl));
+    expect(normalizeUrlKey(upperUrl)).not.toBe(normalizeUrlKey(lowerUrl));
+    const caseDet = matchDeterministicObject(
+      {
+        objectId: "obj:upper",
+        name: "Alpha Upper",
+        versionLabel: "1.0.0",
+        publishedAt: "2026-12-01",
+        downloads: 1,
+        platforms: ["github"],
+        sourceKeys: [canonicalSourceKey("github", upperUrl)],
+        upstreamUrls: [upperUrl],
+        skillMdSha256: null,
+        cleanPackageSha256: null,
+        frontmatterName: null,
+        homepageUrl: null,
+        files: [],
+        skillMd: "",
+      },
+      [
+        {
+          objectId: "obj:lower",
+          name: "Alpha Lower",
+          versionLabel: "1.0.0",
+          publishedAt: "2026-12-01",
+          downloads: 1,
+          platforms: ["github"],
+          sourceKeys: [canonicalSourceKey("github", lowerUrl)],
+          upstreamUrls: [lowerUrl],
+          skillMdSha256: null,
+          cleanPackageSha256: null,
+          frontmatterName: null,
+          homepageUrl: null,
+          files: [],
+          skillMd: "",
+        },
+      ],
+    );
+    expect(caseDet).toBeNull();
+
+    expect(() =>
+      parseMigrateV4Args(["--src", "/tmp/work/manifest.json", "--work-dir", "/tmp/work", "--out", "/tmp/out.db"]),
+    ).toThrow(/collision/i);
+
+    const shaSnapPath = path.join(tmpDir, "sha-snap.db");
+    const shaSnapDb = openV3Db(shaSnapPath, false);
+    shaSnapDb.close();
+    const realSnapSha = crypto.createHash("sha256").update(fs.readFileSync(shaSnapPath)).digest("hex");
+    const realSnapBytes = fs.statSync(shaSnapPath).size;
+    const staleShardPath = path.join(tmpDir, "stale-sha-shard.db");
+    const staleShardDb = openV4Db(staleShardPath, false);
+    staleShardDb.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('run_signature', ?)").run("glm:glm-5.3-flash:v4-singlepass@2.3:filtered");
+    staleShardDb.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('base_sha256', ?)").run("deadbeef");
+    staleShardDb.close();
+    expect(() =>
+      mergeV4ShardDbs({
+        snapshotPath: shaSnapPath,
+        shardPaths: [staleShardPath],
+        outPath: path.join(tmpDir, "stale-merged.db"),
+        manifest: {
+          version: 1,
+          snapshotPath: shaSnapPath,
+          snapshotBytes: realSnapBytes,
+          snapshotSha256: realSnapSha,
+          snapshotObjectCount: 0,
+          shards: 1,
+          provider: "glm",
+          model: "glm-5.3-flash",
+          filterAdmission: true,
+          runSignatureBase: "glm:glm-5.3-flash:v4-singlepass@2.3:filtered",
+          createdAt: "2026-12-21T00:00:00Z",
+        },
+      }),
+    ).toThrow(/base_sha256 mismatch/);
+
+    const tdPkgDir = path.join(tmpDir, "custom-td-pkgs");
+    fs.mkdirSync(tdPkgDir, { recursive: true });
+    const zipFile = path.join(tdPkgDir, "skill_custom-abcdef123456.zip");
+    fs.writeFileSync(zipFile, new Uint8Array([80, 75, 3, 4]));
+    const tdDbPath = path.join(tmpDir, "td-env-v4.db");
+    const tdDb = openV4Db(tdDbPath, false);
+    tdDb.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, language, primary_version_id,
+        downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+      ) VALUES ('obj:tdenv', 'TD Env', 'alice', 'Summary', 'en', 'ver:tdenv', 1, 0, 0, 0, 1, '2026-12-01', '2026-12-01', ?)`,
+    ).run(new Uint8Array(772));
+    tdDb.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+        entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+        markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+        execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+        security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+        access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+        data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+      ) VALUES (
+        'ver:tdenv', 'obj:tdenv', 'skill:tdenv', '1.0.0', '2026-12-01', 1, 1,
+        'SKILL.md', '', 'packages/skill_custom-abcdef123456.zip', NULL, 'fp:tdenv', '# TD Env', '[]',
+        '["US"]', '["stock"]', '["value"]', '', '', '["Run"]', '[]',
+        'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
+        'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+        'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+        '[]', '[]', '[]', '{}'
+      )`,
+    ).run();
+    tdDb.close();
+    const prevPkg = process.env.SKILL_PACKAGES_DIR;
+    process.env.SKILL_PACKAGES_DIR = tdPkgDir;
+    try {
+      const tdRes = executeTakedown({
+        idOrUrl: "obj:tdenv",
+        reason: "env-dir-test",
+        dbPath: tdDbPath,
+        optOutPath: path.join(tmpDir, "td-env-optout.json"),
+        deleteGcs: false,
+      });
+      expect(tdRes.deletedLocalZips).toEqual(["skill_custom-abcdef123456.zip"]);
+      expect(fs.existsSync(zipFile)).toBe(false);
+    } finally {
+      if (prevPkg === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkg;
+    }
+  });
+
+  it("enforces round-3 Codex regression paths (data URI import hints, uppercase grounding, missing resume hash, secondary version alias/source refresh, per-version ZIP verification)", async () => {
+    expect(sanitizeQuickStartHint("node --import=data:text/javascript,console.log%282%29 scripts/run.js")).toBeNull();
+    expect(sanitizeQuickStartHint("node --env-file=.env scripts/run.js")).toBeNull();
+    expect(sanitizeQuickStartHint("node --loader=file:///tmp/x.mjs scripts/run.js")).toBeNull();
+    expect(sanitizeQuickStartHint("Rscript -e 1+1")).toBeNull();
+    expect(sanitizeQuickStartHint("go test ./...")).toBeNull();
+    expect(sanitizeQuickStartHint("npx -y tsx app/Widget.tsx")).toBe("npx -y tsx app/Widget.tsx");
+    expect(sanitizeQuickStartHint("uv run scripts/yf.py price AAPL")).toBe("uv run scripts/yf.py price AAPL");
+
+    const upperPyCard = projectSkillCardFromV4(
+      {
+        object_id: "obj:upperpy",
+        name: "Upper Py",
+        summary: "Test uppercase extension grounding",
+        language: "en",
+        first_seen: "2026-12-01T00:00:00Z",
+        last_updated: "2026-12-01T00:00:00Z",
+      },
+      {
+        version_id: "ver:upperpy",
+        object_id: "obj:upperpy",
+        skill_id: "skill:upperpy",
+        version_label: "1.0.0",
+        published_at: "2026-12-01T00:00:00Z",
+        is_primary: 1,
+        downloads: 1,
+        entry_path: "SKILL.md",
+        root_dir: "",
+        zip_key: null,
+        package_sha256: null,
+        clean_package_sha256: null,
+        skill_md: "# Upper Py",
+        file_tree: JSON.stringify([{ path: "scripts/real.py", size: 50 }]),
+        markets: '["US"]',
+        asset_classes: '["stock"]',
+        investment_philosophy: '["value"]',
+        expected_input: "",
+        expected_output: "",
+        capabilities: '["Analyze"]',
+        limitations: "[]",
+        execution_mode: "runnable_script",
+        data_input: "none",
+        analysis_scope: "static_and_ai",
+        package_source: "zip",
+        scripts_count: 1,
+        has_manifest: 0,
+        security_status: "clean",
+        security_note: "",
+        implementation_quality: "code_implementation",
+        doc_code_drift_note: "",
+        mutation_scope: "read_only",
+        live_trading: "none",
+        warnings: "[]",
+        access_tier: "free",
+        credentials: "[]",
+        config_env_vars: "[]",
+        script_runtimes: '["python"]',
+        package_dependencies: '{"pip":[],"npm":[],"systemRequirements":[]}',
+        external_dependencies: '{"mcps":[],"skills":[],"cliTools":[]}',
+        data_providers: "[]",
+        outbound_hosts: "[]",
+        quick_start_hints: JSON.stringify([
+          "python3 scripts/MISSING.PY",
+          "python3 --version",
+          "Rscript -e 1+1",
+          "python3 scripts/real.py",
+        ]),
+        pipeline_meta: "{}",
+      },
+      [],
+    );
+    expect(upperPyCard.install.quickStartHints).toEqual(["python3 scripts/real.py"]);
+
+    expect(() =>
+      assertResumableRunState({
+        hasPriorProgress: true,
+        filterAdmission: true,
+        existingAdmissionMode: "true",
+        existingRunSignature: "sig",
+        runSignature: "sig",
+        existingBaseSha256: undefined,
+        baseSha256: "abc123",
+      }),
+    ).toThrow(/missing or mismatched base_sha256/i);
+
+    const pvPkgDir = path.join(tmpDir, "per-ver-zip");
+    fs.mkdirSync(pvPkgDir, { recursive: true });
+    const goodMd = "# Good Skill\nContent.";
+    const goodZipBuf = zipSync({ "SKILL.md": strToU8(goodMd) });
+    const goodZipPath = path.join(pvPkgDir, "shared.zip");
+    fs.writeFileSync(goodZipPath, goodZipBuf);
+    const goodMdSha = crypto.createHash("sha256").update(goodMd, "utf8").digest("hex");
+    const badMdSha = crypto.createHash("sha256").update("different", "utf8").digest("hex");
+    const prevPvPkg = process.env.SKILL_PACKAGES_DIR;
+    process.env.SKILL_PACKAGES_DIR = pvPkgDir;
+    try {
+      const okVer = verifyVersionZipForPersistence("data/corpus/packages/shared.zip", {
+        objectId: "obj:pv",
+        versionId: "ver:good",
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: null,
+        skillMdSha256: goodMdSha,
+      });
+      const badVer = verifyVersionZipForPersistence("data/corpus/packages/shared.zip", {
+        objectId: "obj:pv",
+        versionId: "ver:bad",
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: null,
+        skillMdSha256: badMdSha,
+      });
+      expect(okVer).not.toBeNull();
+      expect(badVer).toBeNull();
+      expect(okVer?.scopeKey).toContain("ver:good");
+    } finally {
+      if (prevPvPkg === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPvPkg;
+    }
+
+    const r3DbPath = path.join(tmpDir, "r3-target-v4.db");
+    const r3StgPath = path.join(tmpDir, "r3-staging.db");
+    const secMd = "# Secondary Version\nSecondary skill content for testing refresh binding.";
+    const priMd = "# Primary Version\nPrimary skill content for testing refresh binding.";
+    const secSha = crypto.createHash("sha256").update(secMd, "utf8").digest("hex");
+    const r3db = openV4Db(r3DbPath, false);
+    r3db.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, language, primary_version_id,
+        downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+      ) VALUES ('obj:r3', 'R3 Skill', 'alice', 'Summary', 'en', 'ver:pri', 10, 0, 5, 1, 2, '2026-12-01', '2026-12-01', ?)`,
+    ).run(new Uint8Array(772));
+    const insR3Ver = r3db.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+        entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+        markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+        execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+        security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+        access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+        data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+      ) VALUES (
+        ?, 'obj:r3', ?, ?, '2026-12-01', ?, 10,
+        'SKILL.md', '', NULL, NULL, NULL, ?, '[]',
+        '["US"]', '["stock"]', '["value"]', '', '', '["Analyze"]', '[]',
+        'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
+        'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+        'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+        '[]', '[]', '[]', '{}'
+      )`,
+    );
+    insR3Ver.run("ver:pri", "skill:pri", "2.0.0", 1, priMd);
+    insR3Ver.run("ver:sec", "skill:sec", "1.0.0", 0, secMd);
+    r3db.prepare(
+      `INSERT INTO object_sources (
+        object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+      ) VALUES ('obj:r3', 'ver:pri', 'github', 'https://github.com/alice/r3-pri', 'alice/r3-pri', 'alice', 10, 5, 'MIT', '2026-12-01T00:00:00Z')`,
+    ).run();
+    r3db.prepare("INSERT INTO skill_aliases (skill_id, object_id, version_id) VALUES ('skill:existing-sec', 'obj:r3', 'ver:sec')").run();
+    r3db.close();
+
+    const stg = new DatabaseSync(r3StgPath);
+    stg.exec("CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);");
+    const incSkill = {
+      id: "skill:new-sec-alias",
+      name: "R3 Skill",
+      description: secMd,
+      author: "alice",
+      currentVersion: "1.0.0",
+      versions: [{ versionId: "1.0.0", contentHash: secSha, labelSource: "none", publishedAt: "2026-12-01T00:00:00Z", content: secMd }],
+      provenance: {
+        sources: [
+          {
+            platform: "github",
+            url: "https://github.com/alice/r3-sec-new",
+            path: "SKILL.md",
+            repo: "alice/r3-sec-new",
+            crawledAt: "2026-12-20T00:00:00Z",
+            skillMdSha256: secSha,
+            githubMeta: { stars: 12, downloads: 0, license: "MIT" },
+          },
+        ],
+      },
+      stats: { firstSeen: "2026-12-01T00:00:00Z", lastUpdated: "2026-12-20T00:00:00Z", totalDownloads: 10, totalInstalls: 0 },
+      package: { rootDir: "", files: [], completeness: "content-only" },
+    };
+    const incObj = {
+      objectId: "obj:r3",
+      name: "R3 Skill",
+      groupKind: "single",
+      primaryVersionId: "ver:sec-inc",
+      legacySkillIds: ["skill:new-sec-alias", "skill:existing-sec"],
+      versions: [
+        {
+          versionId: "ver:sec-inc",
+          objectId: "obj:r3",
+          skillMdSha256: secSha,
+          packageSha256: null,
+          bodySha256: null,
+          versionLabel: "1.0.0",
+          labelSource: "none",
+          platformVersion: "1.0.0",
+          publishedAt: "2026-12-01T00:00:00Z",
+          downloads: 10,
+          isPrimary: true,
+          selectionReason: "sole-version",
+          legacySkillIds: ["skill:new-sec-alias", "skill:existing-sec"],
+          current: true,
+        },
+      ],
+      sources: [],
+      links: [],
+      downloads: 10,
+      installs: 0,
+    };
+    stg.prepare("INSERT INTO skills VALUES (?, ?)").run(incSkill.id, JSON.stringify(incSkill));
+    stg.prepare("INSERT INTO skill_objects VALUES (?, ?)").run(incObj.objectId, JSON.stringify(incObj));
+    stg.close();
+
+    const prevSkillsDb = process.env.SKILLS_DB_PATH;
+    const prevStagingDb = process.env.CRAWL_STAGING_DB_PATH;
+    process.env.SKILLS_DB_PATH = r3DbPath;
+    process.env.CRAWL_STAGING_DB_PATH = r3StgPath;
+    try {
+      const syncRes = await syncIncrementalObjects({ skipCrawl: true });
+      expect(syncRes.evaluated).toBe(0);
+      expect(syncRes.refreshedMetadata).toBe(1);
+    } finally {
+      if (prevSkillsDb === undefined) delete process.env.SKILLS_DB_PATH;
+      else process.env.SKILLS_DB_PATH = prevSkillsDb;
+      if (prevStagingDb === undefined) delete process.env.CRAWL_STAGING_DB_PATH;
+      else process.env.CRAWL_STAGING_DB_PATH = prevStagingDb;
+    }
+
+    const r3Check = new DatabaseSync(r3DbPath, { readOnly: true });
+    const newAliasRow = r3Check
+      .prepare("SELECT version_id FROM skill_aliases WHERE skill_id = 'skill:new-sec-alias'")
+      .get() as { version_id: string } | undefined;
+    expect(newAliasRow?.version_id).toBe("ver:sec");
+    const existingAliasRow = r3Check
+      .prepare("SELECT version_id FROM skill_aliases WHERE skill_id = 'skill:existing-sec'")
+      .get() as { version_id: string } | undefined;
+    expect(existingAliasRow?.version_id).toBe("ver:sec");
+    const newSrcRow = r3Check
+      .prepare("SELECT version_id FROM object_sources WHERE url = 'https://github.com/alice/r3-sec-new'")
+      .get() as { version_id: string } | undefined;
+    expect(newSrcRow?.version_id).toBe("ver:sec");
+    r3Check.close();
+
+    const mvDbPath = path.join(tmpDir, "r4-multiver-v4.db");
+    const mvStgPath = path.join(tmpDir, "r4-multiver-staging.db");
+    const oldMd = "# Old Version\nOld version distinct skill body.";
+    const newMd = "# New Version\nNew version distinct skill body.";
+    const oldSha = crypto.createHash("sha256").update(oldMd, "utf8").digest("hex");
+    const newSha = crypto.createHash("sha256").update(newMd, "utf8").digest("hex");
+    const mvDb = openV4Db(mvDbPath, false);
+    mvDb.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, language, primary_version_id,
+        downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+      ) VALUES ('obj:mv', 'MultiVer', 'alice', 'Summary', 'en', 'ver:old', 10, 0, 1, 0, 2, '2026-12-01', '2026-12-01', ?)`,
+    ).run(new Uint8Array(772));
+    const insMvVer = mvDb.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+        entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+        markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+        execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+        security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+        access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+        data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+      ) VALUES (
+        ?, 'obj:mv', ?, ?, '2026-12-01', ?, 10,
+        'SKILL.md', '', NULL, NULL, NULL, ?, '[]',
+        '["US"]', '["stock"]', '["value"]', '', '', '["Analyze"]', '[]',
+        'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
+        'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+        'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+        '[]', '[]', '[]', '{}'
+      )`,
+    );
+    insMvVer.run("ver:old", "skill:old-orig", "1.0.0", 1, oldMd);
+    insMvVer.run("ver:new", "skill:new-orig", "2.0.0", 0, newMd);
+    mvDb.prepare(
+      `INSERT INTO object_sources (
+        object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+      ) VALUES ('obj:mv', 'ver:new', 'github', 'https://github.com/alice/r3-shared-branch', 'alice/r3-shared-branch', 'alice', 10, 3, 'MIT', '2026-12-01T00:00:00Z')`,
+    ).run();
+    mvDb.prepare(
+      `INSERT INTO excluded_fingerprints VALUES (
+        'fp:blocked-up', 'obj:blocked', 'skill:blocked', 'Blocked',
+        'https://github.com/evil/blocked-upstream', 'takedown:test', 0, 0, '2026-12-19T00:00:00Z'
+      )`,
+    ).run();
+    mvDb.close();
+
+    const mvStg = new DatabaseSync(mvStgPath);
+    mvStg.exec("CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);");
+    const sOld = {
+      id: "skill:alias-old",
+      name: "MultiVer",
+      description: oldMd,
+      author: "alice",
+      currentVersion: "1.0.0",
+      versions: [{ versionId: "1.0.0", contentHash: oldSha, labelSource: "none", publishedAt: "2026-12-01T00:00:00Z", content: oldMd }],
+      provenance: {
+        sources: [
+          {
+            platform: "github",
+            url: "https://github.com/alice/r3-old-src",
+            path: "SKILL.md",
+            repo: "alice/r3-old-src",
+            crawledAt: "2026-12-20T00:00:00Z",
+            skillMdSha256: oldSha,
+            githubMeta: { stars: 2, downloads: 0, license: "MIT" },
+          },
+          {
+            platform: "github",
+            url: "https://github.com/alice/r3-shared-branch",
+            path: "SKILL.md",
+            repo: "alice/r3-shared-branch",
+            crawledAt: "2026-12-20T00:00:00Z",
+            skillMdSha256: oldSha,
+            githubMeta: { stars: 4, downloads: 0, license: "MIT" },
+          },
+        ],
+      },
+      stats: { firstSeen: "2026-12-01T00:00:00Z", lastUpdated: "2026-12-20T00:00:00Z", totalDownloads: 10, totalInstalls: 0 },
+      package: { rootDir: "", files: [], completeness: "content-only" },
+    };
+    const sNew = {
+      id: "skill:alias-new",
+      name: "MultiVer",
+      description: newMd,
+      author: "alice",
+      currentVersion: "2.0.0",
+      versions: [{ versionId: "2.0.0", contentHash: newSha, labelSource: "none", publishedAt: "2026-12-02T00:00:00Z", content: newMd }],
+      provenance: {
+        sources: [
+          {
+            platform: "github",
+            url: "https://github.com/alice/r3-new-src",
+            path: "SKILL.md",
+            repo: "alice/r3-new-src",
+            crawledAt: "2026-12-20T00:00:00Z",
+            skillMdSha256: newSha,
+            githubMeta: { stars: 3, downloads: 0, license: "MIT" },
+          },
+          {
+            platform: "github",
+            url: "https://github.com/alice/r3-shared-branch",
+            path: "SKILL.md",
+            repo: "alice/r3-shared-branch",
+            crawledAt: "2026-12-20T00:00:00Z",
+            skillMdSha256: newSha,
+            githubMeta: { stars: 5, downloads: 0, license: "MIT" },
+          },
+        ],
+      },
+      stats: { firstSeen: "2026-12-01T00:00:00Z", lastUpdated: "2026-12-20T00:00:00Z", totalDownloads: 10, totalInstalls: 0 },
+      package: { rootDir: "", files: [], completeness: "content-only" },
+    };
+    const mvObj = {
+      objectId: "obj:mv",
+      name: "MultiVer",
+      groupKind: "single",
+      primaryVersionId: "ver:inc-old",
+      legacySkillIds: ["skill:alias-old", "skill:alias-new"],
+      versions: [
+        {
+          versionId: "ver:inc-old",
+          objectId: "obj:mv",
+          skillMdSha256: oldSha,
+          packageSha256: null,
+          bodySha256: null,
+          versionLabel: "1.0.0",
+          labelSource: "none",
+          platformVersion: "1.0.0",
+          publishedAt: "2026-12-01T00:00:00Z",
+          downloads: 10,
+          isPrimary: true,
+          selectionReason: "sole-version",
+          legacySkillIds: ["skill:alias-old"],
+          current: true,
+        },
+        {
+          versionId: "ver:inc-new",
+          objectId: "obj:mv",
+          skillMdSha256: newSha,
+          packageSha256: null,
+          bodySha256: null,
+          versionLabel: "2.0.0",
+          labelSource: "none",
+          platformVersion: "2.0.0",
+          publishedAt: "2026-12-02T00:00:00Z",
+          downloads: 10,
+          isPrimary: false,
+          selectionReason: "older",
+          legacySkillIds: ["skill:alias-new"],
+          current: true,
+        },
+      ],
+      sources: [],
+      links: [],
+      downloads: 10,
+      installs: 0,
+    };
+    const sBlocked = {
+      id: "skill:blocked-up",
+      name: "MultiVer",
+      description: oldMd,
+      author: "evil",
+      currentVersion: "1.0.0",
+      versions: [{ versionId: "1.0.0", contentHash: oldSha, labelSource: "none", publishedAt: "2026-12-01T00:00:00Z", content: oldMd }],
+      provenance: {
+        sources: [
+          {
+            platform: "clawhub",
+            url: "https://clawhub.ai/evil/mirror",
+            upstreamUrl: "https://github.com/evil/blocked-upstream",
+            path: "SKILL.md",
+            crawledAt: "2026-12-20T00:00:00Z",
+            skillMdSha256: oldSha,
+          },
+        ],
+      },
+      stats: { firstSeen: "2026-12-01T00:00:00Z", lastUpdated: "2026-12-20T00:00:00Z", totalDownloads: 10, totalInstalls: 0 },
+      package: { rootDir: "", files: [], completeness: "content-only" },
+    };
+    const blockedObj = {
+      objectId: "obj:blocked-up",
+      name: "MultiVer",
+      groupKind: "single",
+      primaryVersionId: "ver:blocked-up",
+      legacySkillIds: ["skill:blocked-up"],
+      versions: [
+        {
+          versionId: "ver:blocked-up",
+          objectId: "obj:blocked-up",
+          skillMdSha256: oldSha,
+          packageSha256: null,
+          bodySha256: null,
+          versionLabel: "1.0.0",
+          labelSource: "none",
+          platformVersion: "1.0.0",
+          publishedAt: "2026-12-01T00:00:00Z",
+          downloads: 10,
+          isPrimary: true,
+          selectionReason: "sole-version",
+          legacySkillIds: ["skill:blocked-up"],
+          current: true,
+        },
+      ],
+      sources: [],
+      links: [],
+      downloads: 10,
+      installs: 0,
+    };
+    mvStg.prepare("INSERT INTO skills VALUES (?, ?)").run(sOld.id, JSON.stringify(sOld));
+    mvStg.prepare("INSERT INTO skills VALUES (?, ?)").run(sNew.id, JSON.stringify(sNew));
+    mvStg.prepare("INSERT INTO skill_objects VALUES (?, ?)").run(mvObj.objectId, JSON.stringify(mvObj));
+    mvStg.prepare("INSERT INTO skills VALUES (?, ?)").run(sBlocked.id, JSON.stringify(sBlocked));
+    mvStg.prepare("INSERT INTO skill_objects VALUES (?, ?)").run(blockedObj.objectId, JSON.stringify(blockedObj));
+    mvStg.close();
+
+    process.env.SKILLS_DB_PATH = mvDbPath;
+    process.env.CRAWL_STAGING_DB_PATH = mvStgPath;
+    try {
+      const mvRes = await syncIncrementalObjects({ skipCrawl: true });
+      expect(mvRes.evaluated).toBe(0);
+      expect(mvRes.refreshedMetadata).toBe(1);
+      expect(mvRes.skippedExcluded).toBe(1);
+    } finally {
+      if (prevSkillsDb === undefined) delete process.env.SKILLS_DB_PATH;
+      else process.env.SKILLS_DB_PATH = prevSkillsDb;
+      if (prevStagingDb === undefined) delete process.env.CRAWL_STAGING_DB_PATH;
+      else process.env.CRAWL_STAGING_DB_PATH = prevStagingDb;
+    }
+
+    const mvCheck = new DatabaseSync(mvDbPath, { readOnly: true });
+    expect((mvCheck.prepare("SELECT version_id FROM skill_aliases WHERE skill_id = 'skill:alias-old'").get() as { version_id: string }).version_id).toBe("ver:old");
+    expect((mvCheck.prepare("SELECT version_id FROM skill_aliases WHERE skill_id = 'skill:alias-new'").get() as { version_id: string }).version_id).toBe("ver:new");
+    expect((mvCheck.prepare("SELECT version_id FROM object_sources WHERE url = 'https://github.com/alice/r3-old-src'").get() as { version_id: string }).version_id).toBe("ver:old");
+    expect((mvCheck.prepare("SELECT version_id FROM object_sources WHERE url = 'https://github.com/alice/r3-new-src'").get() as { version_id: string }).version_id).toBe("ver:new");
+    const sharedRows = mvCheck
+      .prepare("SELECT version_id, stars FROM object_sources WHERE url = 'https://github.com/alice/r3-shared-branch' ORDER BY version_id ASC")
+      .all() as { version_id: string; stars: number }[];
+    expect(sharedRows).toEqual([
+      { version_id: "ver:new", stars: 5 },
+      { version_id: "ver:old", stars: 4 },
+    ]);
+    expect(mvCheck.prepare("SELECT 1 FROM skill_aliases WHERE skill_id = 'skill:blocked-up'").get()).toBeUndefined();
+    mvCheck.close();
+  });
+});

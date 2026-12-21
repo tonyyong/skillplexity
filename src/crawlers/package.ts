@@ -1,4 +1,4 @@
-import { unzipSync } from "fflate";
+import { Unzip, UnzipInflate } from "fflate";
 import { createHash } from "crypto";
 import type { PackageFile } from "../identity/types.js";
 import { fingerprintText } from "../identity/fingerprint/structural.js";
@@ -23,7 +23,7 @@ export const KEEP_EXT = new Set([
   ".vue", ".svelte", ".astro", ".elm", ".ex", ".exs", ".erl", ".hrl", ".dart", ".gradle",
   ".asm", ".s", ".v", ".sv", ".vhd", ".vhdl",
 
-  ".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".asciidoc", ".org", ".tex", ".wiki",
+  ".md", ".mdx", ".markdown", ".txt", ".rst", ".prompt", ".adoc", ".asciidoc", ".org", ".tex", ".wiki",
 
   ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".config", ".properties",
   ".env", ".xml", ".editorconfig", ".gitignore", ".gitattributes", ".npmrc", ".nvmrc",
@@ -88,12 +88,20 @@ export function normalizeForChecksum(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/[ \t]+$/gm, "").trim();
 }
 
+export function isMarkdownEntryPath(p: string | null | undefined): boolean {
+  if (!p) return false;
+  const clean = p.trim().split("?")[0]?.split("#")[0] ?? "";
+  return /\.(?:md|markdown)$/i.test(clean);
+}
+
 export function findSkillMdPath(paths: string[], entryHint?: string | null): string | null {
-  if (entryHint) {
+  if (entryHint && isMarkdownEntryPath(entryHint)) {
     const h = entryHint.toLowerCase();
-    const exact = paths.find((p) => p.toLowerCase() === h);
+    const exact = paths.find((p) => isMarkdownEntryPath(p) && p.toLowerCase() === h);
     if (exact) return exact;
-    const byBase = paths.find((p) => (p.split("/").pop() || "").toLowerCase() === h);
+    const byBase = paths.find(
+      (p) => isMarkdownEntryPath(p) && (p.split("/").pop() || "").toLowerCase() === h,
+    );
     if (byBase) return byBase;
   }
   if (paths.includes("SKILL.md")) return "SKILL.md";
@@ -127,25 +135,55 @@ export function computePackageHash(files: { path: string; sha256?: string }[]): 
   return sha256Hex(sig);
 }
 
-export function hashEntries(entries: Record<string, Uint8Array>, rootDir = "", entryHint?: string | null): HashedPackage {
-  const allPaths = Object.keys(entries).filter((p) => !p.endsWith("/"));
+const CTRL_CHAR_TEST_RE = /[\u0000-\u001f\u007f-\u009f]/u;
 
-  const firstSegs = new Set(allPaths.map((p) => (p.includes("/") ? p.slice(0, p.indexOf("/")) : "")));
-  const wrapper = firstSegs.size === 1 && !firstSegs.has("") ? [...firstSegs][0] + "/" : "";
+export function cleanArchiveRelPath(raw: string): string | null {
+  if (!raw || raw.startsWith("/") || raw.startsWith("\\") || /^[A-Za-z]:/.test(raw)) return null;
+  if (raw.includes("\0") || CTRL_CHAR_TEST_RE.test(raw)) return null;
+  const norm = raw.replace(/\\/g, "/");
+  if (norm.endsWith("/")) return null;
+  const parts = norm.split("/");
+  if (parts.some((p) => !p || p === "." || p === ".." || p === "__proto__")) return null;
+  return norm;
+}
+
+export function detectArchiveWrapper(safeNonDirPaths: readonly string[], rootDir = ""): string {
+  const rootNorm = rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const hasDirectRoot = rootNorm ? safeNonDirPaths.some((p) => p.startsWith(`${rootNorm}/`)) : false;
+  const firstSegs = new Set(safeNonDirPaths.map((p) => (p.includes("/") ? p.slice(0, p.indexOf("/")) : "")));
+  return !hasDirectRoot && firstSegs.size === 1 && !firstSegs.has("") ? `${[...firstSegs][0]}/` : "";
+}
+
+export function hashEntries(
+  entries: Record<string, Uint8Array>,
+  rootDir = "",
+  entryHint?: string | null,
+  rawArchivePaths?: readonly string[],
+): HashedPackage {
+  const allPaths =
+    rawArchivePaths && rawArchivePaths.length > 0
+      ? [...rawArchivePaths]
+      : Object.keys(entries)
+          .map((p) => cleanArchiveRelPath(p))
+          .filter((p): p is string => p !== null);
+
+  const rootNorm = rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const wrapper = detectArchiveWrapper(allPaths, rootNorm);
 
   const files: PackageFile[] = [];
   const bytesByRel = new Map<string, Uint8Array>();
   let totalSeen = 0;
   for (const [p, data] of Object.entries(entries)) {
-    if (p.endsWith("/")) continue;
+    const cleanP = cleanArchiveRelPath(p);
+    if (!cleanP) continue;
     totalSeen += data.length;
     if (totalSeen > MAX_TOTAL_DECOMPRESSED) break;
     if (files.length >= MAX_FILES) break;
 
-    let rel = wrapper && p.startsWith(wrapper) ? p.slice(wrapper.length) : p;
-    if (rootDir) {
-      if (rel !== rootDir && !rel.startsWith(rootDir + "/")) continue;
-      rel = rel.slice(rootDir.length + 1);
+    let rel = wrapper && cleanP.startsWith(wrapper) ? cleanP.slice(wrapper.length) : cleanP;
+    if (rootNorm) {
+      if (rel !== rootNorm && !rel.startsWith(rootNorm + "/")) continue;
+      rel = rel.slice(rootNorm.length + 1);
     }
     if (!rel) continue;
     const size = data.length;
@@ -211,21 +249,155 @@ export function zipStat(buf: Uint8Array): { entries: number; totalUncompressed: 
   return { entries, totalUncompressed: total };
 }
 
+export interface BoundedUnzipOptions {
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  maxFiles?: number;
+  filter?: (rawName: string) => boolean;
+  failOnFileOversize?: boolean;
+}
+
+export interface BoundedUnzipResult {
+  ok: boolean;
+  oversize: boolean;
+  entries: Record<string, Uint8Array>;
+  allArchivePaths: string[];
+  oversizedFiles: Array<{ rawName: string; size: number }>;
+  exceededTotal: boolean;
+}
+
+export function streamingUnzipBounded(
+  buf: Uint8Array,
+  opts: BoundedUnzipOptions = {},
+): BoundedUnzipResult {
+  const maxFileBytes = opts.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_DECOMPRESSED;
+  const maxFiles = opts.maxFiles ?? MAX_FILES;
+  const failOnFileOversize = opts.failOnFileOversize ?? true;
+  const emptyResult = (oversize: boolean): BoundedUnzipResult => ({
+    ok: false,
+    oversize,
+    entries: {},
+    allArchivePaths: [],
+    oversizedFiles: [],
+    exceededTotal: oversize,
+  });
+
+  const stat = zipStat(buf);
+  if (!stat) return emptyResult(false);
+  if (stat.entries > maxFiles || stat.totalUncompressed > maxTotalBytes) {
+    return emptyResult(true);
+  }
+
+  const entries: Record<string, Uint8Array> = {};
+  const allArchivePaths: string[] = [];
+  const oversizedFiles: Array<{ rawName: string; size: number }> = [];
+  let seenFiles = 0;
+  let totalActual = 0;
+  let exceededTotal = false;
+  let abortedFileOversize = false;
+  let inflateErrored = false;
+
+  try {
+    const uz = new Unzip((file) => {
+      if (exceededTotal || abortedFileOversize || inflateErrored) return;
+      const clean = cleanArchiveRelPath(file.name);
+      if (clean) {
+        allArchivePaths.push(clean);
+      }
+      const isDir = file.name.endsWith("/") || file.name.endsWith("\\");
+      if (isDir) return;
+      seenFiles += 1;
+      if (seenFiles > maxFiles) {
+        exceededTotal = true;
+        return;
+      }
+      if (opts.filter && !opts.filter(file.name)) return;
+
+      const chunks: Uint8Array[] = [];
+      let fileActual = 0;
+      let fileExceeded = false;
+      let errored = false;
+      let recordedOversize = false;
+      file.ondata = (err, data, final) => {
+        if (err) {
+          errored = true;
+          inflateErrored = true;
+          chunks.length = 0;
+          file.terminate();
+          return;
+        }
+        if (data.byteLength > 0) {
+          fileActual += data.byteLength;
+          totalActual += data.byteLength;
+          if (totalActual > maxTotalBytes) {
+            exceededTotal = true;
+            if (!recordedOversize) {
+              recordedOversize = true;
+              oversizedFiles.push({ rawName: file.name, size: fileActual });
+            }
+            chunks.length = 0;
+            file.terminate();
+            return;
+          }
+          if (fileActual > maxFileBytes) {
+            fileExceeded = true;
+            chunks.length = 0;
+            if (failOnFileOversize) {
+              abortedFileOversize = true;
+            }
+            if (!recordedOversize) {
+              recordedOversize = true;
+              oversizedFiles.push({ rawName: file.name, size: fileActual });
+            }
+            file.terminate();
+            return;
+          }
+          if (!fileExceeded) {
+            chunks.push(data);
+          }
+        }
+        if (final && !errored && !exceededTotal && !fileExceeded) {
+          const val = fileActual === 0 ? new Uint8Array(0) : Buffer.concat(chunks, fileActual);
+          Object.defineProperty(entries, file.name, {
+            value: val,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+        }
+      };
+      file.start();
+    });
+    uz.register(UnzipInflate);
+    const chunkSize = 64 * 1024;
+    for (let off = 0; off < buf.length && !exceededTotal && !abortedFileOversize && !inflateErrored; off += chunkSize) {
+      const end = Math.min(off + chunkSize, buf.length);
+      uz.push(buf.subarray(off, end), end >= buf.length);
+    }
+    if (inflateErrored) return emptyResult(false);
+    const oversize = exceededTotal || (failOnFileOversize && abortedFileOversize);
+    return {
+      ok: !oversize,
+      oversize,
+      entries,
+      allArchivePaths,
+      oversizedFiles,
+      exceededTotal,
+    };
+  } catch {
+    return emptyResult(false);
+  }
+}
+
 export type SafeUnzipResult =
   | { ok: true; entries: Record<string, Uint8Array> }
   | { ok: false; oversize: boolean };
 
 export function safeUnzipWithReason(buf: Uint8Array): SafeUnzipResult {
-  const stat = zipStat(buf);
-  if (!stat) return { ok: false, oversize: false };
-  if (stat.entries > MAX_FILES || stat.totalUncompressed > MAX_TOTAL_DECOMPRESSED) {
-    return { ok: false, oversize: true };
-  }
-  try {
-    return { ok: true, entries: unzipSync(buf) };
-  } catch {
-    return { ok: false, oversize: false };
-  }
+  const res = streamingUnzipBounded(buf, { failOnFileOversize: false });
+  if (!res.ok) return { ok: false, oversize: res.oversize };
+  return { ok: true, entries: res.entries };
 }
 
 export function safeUnzip(buf: Uint8Array): Record<string, Uint8Array> | null {

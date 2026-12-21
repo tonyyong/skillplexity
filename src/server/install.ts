@@ -3,12 +3,14 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { SlidingWindowRateLimiter } from "./rate-limit.js";
+import { deriveLegacyAuthTier, isV4CleanDb, parseV4Credentials } from "../core/schema-v4.js";
+import { BENCHMARK_MIRROR_RE, SUPPORTED_AGENTS, type TargetAgent } from "../core/skill-card.js";
+import { extractFrontmatterSignals } from "../core/version-resolver.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_OPT_OUT_PATH = path.join(MODULE_ROOT, "data/opt-out-sources.json");
 
-export const SUPPORTED_AGENTS = ["codex", "claude-code", "openclaw", "antigravity", "pi"] as const;
-export type TargetAgent = (typeof SUPPORTED_AGENTS)[number];
+export { SUPPORTED_AGENTS, type TargetAgent };
 
 export type InstallStatus = "verified" | "link_only" | "unavailable";
 export type InstallReason =
@@ -62,6 +64,7 @@ export interface CanonicalVersionRow {
   file_tree_json: string;
   frontmatter_name: string | null;
   access_profile_json: string | null;
+  skill_card_json: string | null;
 }
 
 export interface VersionSourceRow {
@@ -676,38 +679,126 @@ export class InstallResolver {
       };
     }
 
-    const obj = db
-      .prepare(
-        `SELECT object_id, name, author, summary, primary_version_id, auth_tier, access_pricing, language
-         FROM objects
-         WHERE object_id = ?`,
-      )
-      .get(trimmedObjectId) as CanonicalObjectRow | undefined;
-    if (!obj) {
-      return {
-        ok: false,
-        status: 404,
-        code: "unknown_object",
-        message: "Object not found.",
-      };
-    }
+    let obj: CanonicalObjectRow | undefined;
+    let version: CanonicalVersionRow | undefined;
 
-    const targetVersionId = requestedVersionId ? requestedVersionId.trim() : obj.primary_version_id;
-    const version = db
-      .prepare(
-        `SELECT version_id, object_id, skill_id, version_label, entry_path, root_dir,
-                file_tree_json, frontmatter_name, access_profile_json
-         FROM object_versions
-         WHERE object_id = ? AND version_id = ?`,
-      )
-      .get(obj.object_id, targetVersionId) as CanonicalVersionRow | undefined;
-    if (!version) {
-      return {
-        ok: false,
-        status: 404,
-        code: "unknown_version",
-        message: "Version does not belong to this object.",
+    if (isV4CleanDb(db)) {
+      const rawObj = db
+        .prepare(
+          `SELECT object_id, name, author, summary, primary_version_id, language
+           FROM objects
+           WHERE object_id = ?`,
+        )
+        .get(trimmedObjectId) as
+        | {
+            object_id: string;
+            name: string;
+            author: string;
+            summary: string;
+            primary_version_id: string;
+            language: string;
+          }
+        | undefined;
+      if (!rawObj) {
+        return {
+          ok: false,
+          status: 404,
+          code: "unknown_object",
+          message: "Object not found.",
+        };
+      }
+      const targetVersionId = requestedVersionId ? requestedVersionId.trim() : rawObj.primary_version_id;
+      const rawVer = db
+        .prepare(
+          `SELECT version_id, object_id, skill_id, version_label, entry_path, root_dir,
+                  skill_md, file_tree, access_tier, credentials
+           FROM object_versions
+           WHERE object_id = ? AND version_id = ?`,
+        )
+        .get(rawObj.object_id, targetVersionId) as
+        | {
+            version_id: string;
+            object_id: string;
+            skill_id: string;
+            version_label: string;
+            entry_path: string | null;
+            root_dir: string;
+            skill_md: string;
+            file_tree: string;
+            access_tier: string;
+            credentials: string;
+          }
+        | undefined;
+      if (!rawVer) {
+        return {
+          ok: false,
+          status: 404,
+          code: "unknown_version",
+          message: "Version does not belong to this object.",
+        };
+      }
+      const creds = parseV4Credentials(rawVer.credentials);
+      const fm = extractFrontmatterSignals(rawVer.skill_md || "");
+      obj = {
+        object_id: rawObj.object_id,
+        name: rawObj.name,
+        author: rawObj.author,
+        summary: rawObj.summary,
+        primary_version_id: rawObj.primary_version_id,
+        auth_tier: deriveLegacyAuthTier(rawVer.access_tier, creds),
+        access_pricing: rawVer.access_tier || "free",
+        language: rawObj.language || "en",
       };
+      version = {
+        version_id: rawVer.version_id,
+        object_id: rawVer.object_id,
+        skill_id: rawVer.skill_id,
+        version_label: rawVer.version_label,
+        entry_path: rawVer.entry_path,
+        root_dir: rawVer.root_dir,
+        file_tree_json: rawVer.file_tree,
+        frontmatter_name: fm.name,
+        access_profile_json: null,
+        skill_card_json: null,
+      };
+    } else {
+      obj = db
+        .prepare(
+          `SELECT object_id, name, author, summary, primary_version_id, auth_tier, access_pricing, language
+           FROM objects
+           WHERE object_id = ?`,
+        )
+        .get(trimmedObjectId) as CanonicalObjectRow | undefined;
+      if (!obj) {
+        return {
+          ok: false,
+          status: 404,
+          code: "unknown_object",
+          message: "Object not found.",
+        };
+      }
+
+      const targetVersionId = requestedVersionId ? requestedVersionId.trim() : obj.primary_version_id;
+      const versionCols = new Set(
+        (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+      );
+      const skillCardExpr = versionCols.has("skill_card_json") ? "skill_card_json" : "NULL AS skill_card_json";
+      version = db
+        .prepare(
+          `SELECT version_id, object_id, skill_id, version_label, entry_path, root_dir,
+                  file_tree_json, frontmatter_name, access_profile_json, ${skillCardExpr}
+           FROM object_versions
+           WHERE object_id = ? AND version_id = ?`,
+        )
+        .get(obj.object_id, targetVersionId) as CanonicalVersionRow | undefined;
+      if (!version) {
+        return {
+          ok: false,
+          status: 404,
+          code: "unknown_version",
+          message: "Version does not belong to this object.",
+        };
+      }
     }
 
     const rawSources = db
@@ -1565,8 +1656,13 @@ export class InstallResolver {
       });
     }
 
-    if (hasConflictingPublishers(sources)) {
-      const first = validLinks[0];
+    const hasNonBenchmarkValid = validLinks.some((item) => !BENCHMARK_MIRROR_RE.test(item.src.url));
+    const preferredLinks = hasNonBenchmarkValid
+      ? validLinks.filter((item) => !BENCHMARK_MIRROR_RE.test(item.src.url))
+      : validLinks;
+
+    if (hasConflictingPublishers(preferredLinks.map((item) => item.src))) {
+      const first = preferredLinks[0];
       return buildOk({
         status: "link_only",
         reason: "ambiguous_source",
@@ -1580,7 +1676,7 @@ export class InstallResolver {
     }
 
     if (!agent) {
-      const first = validLinks[0];
+      const first = preferredLinks[0];
       return buildOk({
         status: "link_only",
         reason: "agent_required",
@@ -1597,7 +1693,7 @@ export class InstallResolver {
       plat === "github" ||
       ((plat === "skillsmp" || plat === "skillssh" || plat === "agentskill") && parseGitHubSource(url) !== null);
 
-    const orderedSources = [...validLinks].sort((a, b) => {
+    const orderedSources = [...preferredLinks].sort((a, b) => {
       const priority = (item: typeof a): number => {
         const isGh = isGitHubBacked(item.provider, item.src.url);
         if (agent === "openclaw") {

@@ -6,6 +6,8 @@ import { DEFAULT_V3_THRESHOLDS } from "../../src/core/decision-questions.js";
 import { DEFAULT_DECISION_MODEL } from "../../src/core/gemini-client.js";
 import { DEFAULT_SEARCH_CONFIG } from "../../src/core/search-engine.js";
 import { LINEAGE_THRESHOLD } from "../../src/core/version-resolver.js";
+import { AGENT_SKILLS_DIR, BENCHMARK_MIRROR_RE } from "../../src/core/skill-card.js";
+import { SUPPORTED_AGENTS } from "../../src/server/install.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -41,7 +43,9 @@ describe("repo-wide call-site invariants and docs parity", () => {
 
     const dailyRefresh = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/daily-refresh.ts"), "utf8");
     expect(dailyRefresh).not.toMatch(/is_primary\s*=\s*excluded\.is_primary/);
-    expect(dailyRefresh).toContain("reconcileSkillLanguage(");
+    expect(dailyRefresh).toContain("detectSkillLanguage(");
+    expect(dailyRefresh).toContain("callSinglePassAnthropicCompatible(");
+    expect(dailyRefresh).toContain("buildV4EmbeddingDocument(");
     expect(dailyRefresh).toContain("canonicalizeGitHubUrlPath(");
     expect(dailyRefresh).toContain("repairV3Sources(");
     expect(dailyRefresh).toContain("auditV3Db(");
@@ -81,6 +85,7 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "test:corpus",
       "test:e2e",
       "export-public-db",
+      "migrate-v4",
       "takedown",
     ];
     for (const scriptName of requiredDocumentedScripts) {
@@ -100,6 +105,10 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "SKILLPLEXITY_API_BASE",
       "TELEMETRY_ENABLED",
       "TELEMETRY_LOG_PATH",
+      "OFFLINE_LLM_PROVIDER",
+      "OFFLINE_LLM_API_KEY",
+      "OFFLINE_LLM_BASE_URL",
+      "OFFLINE_LLM_MODEL",
       "PORT",
     ];
     for (const envName of documentedEnvVars) {
@@ -130,6 +139,10 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(readmeEn).not.toContain("Pick your agent (`codex`");
     expect(readmeZh).not.toContain("Pick your agent");
     expect(readmeEn).toContain("packages/cli/");
+    expect(apiMd).toContain("inspect_skills");
+    expect(apiMd).toContain("skill-card@1");
+    expect(readmeEn).toContain("inspect_skills");
+    expect(readmeZh).toContain("inspect_skills");
 
     const pipelineMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/pipeline.md"), "utf8");
     const dailyRefresh = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/daily-refresh.ts"), "utf8");
@@ -139,7 +152,7 @@ describe("repo-wide call-site invariants and docs parity", () => {
       const txt = fs.readFileSync(file, "utf8");
       expect(txt, `${rel} must not reference legacy gemini-decision-1`).not.toContain("gemini-decision-1");
     }
-    expect(dailyRefresh).toContain("model: client.decisionModel");
+    expect(dailyRefresh).toContain("SINGLE_PASS_SEMANTICS_VERSION");
 
     for (const [docName, docText] of [
       ["docs/architecture.md", archMd],
@@ -159,8 +172,61 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(archMd).toContain(`no specific philosophy \`>= ${fmt2(DEFAULT_V3_THRESHOLDS.family)}\``);
     expect(archMd).toContain(`same_skill_lineage >= ${fmt2(LINEAGE_THRESHOLD)}`);
     expect(pipelineMd).toContain(`same_skill_lineage >= ${fmt2(LINEAGE_THRESHOLD)}`);
-    expect(pipelineMd).toContain(
-      `\`is_investment >= ${fmt2(DEFAULT_V3_THRESHOLDS.isInvestment)}\`, \`is_substantive >= ${fmt2(DEFAULT_V3_THRESHOLDS.isSubstantive)}\``,
-    );
+
+    const publicContractDocs = [
+      "docs/api.md",
+      "docs/architecture.md",
+      "docs/skill-lab-api.md",
+      "docs/pipeline.md",
+      "README.md",
+      "README.zh-CN.md",
+      "packages/cli/README.md",
+      "skills/find-investment-skills/SKILL.md",
+      ".github/ISSUE_TEMPLATE/skill-issue.yml",
+    ];
+    for (const rel of publicContractDocs) {
+      const txt = fs.readFileSync(path.join(PROJECT_ROOT, rel), "utf8");
+      expect(txt, `${rel} must use accessTier instead of accessPricing`).not.toContain("accessPricing");
+      expect(txt, `${rel} must use accessTiers instead of accessPricings`).not.toContain("accessPricings");
+      expect(txt, `${rel} must use --access-tier instead of --pricing`).not.toContain("--pricing");
+      expect(txt, `${rel} must not use runtime.pricing`).not.toContain("runtime.pricing");
+    }
+    expect(apiMd).toContain("accessTier");
+    expect(apiMd).toContain("rankScore");
+    expect(apiMd).toContain("demotedReason");
+    expect(archMd).toContain("accessTier");
+    expect(archMd).toContain("githubStarsBoost");
+    expect(archMd).toContain("queryLanguageBoost");
+
+    const discoverySkillMd = fs.readFileSync(path.join(PROJECT_ROOT, "skills/find-investment-skills/SKILL.md"), "utf8");
+    expect(discoverySkillMd).not.toContain("sampleInput");
+    expect(discoverySkillMd).not.toContain("possible_stub");
+    expect(discoverySkillMd).not.toContain("prompt_guide");
+    const cliReadme = fs.readFileSync(path.join(PROJECT_ROOT, "packages/cli/README.md"), "utf8");
+    expect(cliReadme).not.toContain("|quality|");
+
+    const skillLabMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/skill-lab-api.md"), "utf8");
+    for (const agent of SUPPORTED_AGENTS) {
+      expect(apiMd, `agent ${agent} missing from docs/api.md`).toContain(`\`${agent}\``);
+      expect(skillLabMd, `agent ${agent} missing from docs/skill-lab-api.md`).toContain(`\`${agent}\``);
+      expect(Object.hasOwn(AGENT_SKILLS_DIR, agent), `agent ${agent} missing from AGENT_SKILLS_DIR`).toBe(true);
+    }
+
+    const webApp = fs.readFileSync(path.join(PROJECT_ROOT, "web/app.js"), "utf8");
+    const cliJs = fs.readFileSync(path.join(PROJECT_ROOT, "packages/cli/lib/cli.js"), "utf8");
+    expect(cliJs).not.toContain('"quality"');
+    const mcpTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/server/mcp.ts"), "utf8");
+    expect(webApp).not.toContain("function buildSourceInstallOptions");
+    expect(cliJs).toContain(BENCHMARK_MIRROR_RE.source);
+    expect(mcpTs).not.toContain("code_and_doc");
+    expect(mcpTs).not.toContain("static_only");
+
+    const instrMatch = /instructions:\s*"([^"]+)"/.exec(mcpTs);
+    expect(instrMatch?.[1]?.length ?? 999).toBeLessThanOrEqual(420);
+    expect(instrMatch?.[1]?.length ?? 0).toBeGreaterThan(50);
+    for (const toolDescMatch of mcpTs.matchAll(/server\.registerTool\(\s*"[^"]+",\s*\{[\s\S]*?description:\s*"([^"]+)"/g)) {
+      expect(toolDescMatch[1].length).toBeLessThanOrEqual(420);
+      expect(apiMd).toContain(toolDescMatch[1]);
+    }
   });
 });

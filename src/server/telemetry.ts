@@ -23,6 +23,7 @@ export type TelemetryEventName =
   | "install_resolve"
   | "mcp_search"
   | "mcp_get_skill"
+  | "mcp_inspect_skills"
   | "mcp_rpc"
   | "catalog_meta"
   | "copy_install"
@@ -56,7 +57,7 @@ const BOT_UA_RE =
 const CURL_UA_RE = /\b(?:curl|wget|httpie)\b/i;
 const PYTHON_UA_RE = /\b(?:python-requests|python-httpx|python-urllib|aiohttp|python\/)\b/i;
 const NODE_UA_RE = /\b(?:undici|node-fetch|axios|got\/|node)\b/i;
-const MCP_UA_RE = /\b(?:modelcontextprotocol|mcp|claude|codex|cursor|windsurf|opencode|openclaw|antigravity)\b/i;
+const MCP_UA_RE = /\b(?:modelcontextprotocol|mcp|claude|codex|gemini(?:-?cli)?|cursor|windsurf|opencode|openclaw|antigravity|hermes)\b/i;
 const BROWSER_UA_RE = /\b(?:mozilla\/|chrome\/|safari\/|firefox\/|edg\/)\b/i;
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/;
@@ -84,6 +85,7 @@ const ALLOWED_ISSUE_CATEGORIES = new Set([
   "broken_link",
   "install_error",
   "wrong_metadata",
+  "access_tier",
   "access_pricing",
   "takedown",
   "other",

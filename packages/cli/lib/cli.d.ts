@@ -30,9 +30,10 @@ export interface SearchCliOptions {
   query: string;
   market?: string;
   assetClass?: string;
+  executionMode?: string;
   contentType?: string;
   family?: string;
-  accessPricing?: string;
+  accessTier?: string;
   language?: string;
   updatedWithin?: string;
   sort?: string;

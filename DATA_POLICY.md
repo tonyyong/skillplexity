@@ -4,10 +4,10 @@ Skillplexity operates as a public search index and structured catalog for invest
 
 ## 1. What Skillplexity Indexes
 
-When running the daily ingestion pipeline, Skillplexity collects publicly accessible listings from supported sources (GitHub, ClawHub, SkillHub, SkillsMP) to:
+When running the daily ingestion pipeline, Skillplexity collects publicly accessible listings from supported sources (GitHub, SkillHub, ClawHub, ModelScope, Skills.sh, AgentSkill.sh) to:
 
 1. **Deduplicate & Track Versions**: Group mirror listings and version updates across platforms into a single canonical Skill Object.
-2. **Classify & Enrich**: Generate structured, multi-dimensional investment metadata (Skill Category, Market, Asset Class, Investment Philosophy, Access Model, Language, Environment Variables) and semantic embeddings for search.
+2. **Classify & Enrich**: Generate structured, multi-dimensional investment metadata (Execution Mode, Data Input, Market, Asset Class, Investment Philosophy, Access Tier, Language, Environment Variables) and semantic embeddings for search.
 3. **Link Back to Upstream**: Surface the author's name, upstream platform, declared license, and direct source URL on every skill page.
 
 ## 2. Safeguards Against Unauthorized Redistribution
@@ -38,7 +38,7 @@ Send a removal request to **`takedown@skillplexity.com`** (or the maintainer con
    npm run takedown -- --id <objectId-or-url> --reason "author-opt-out"
    ```
 2. **Complete Deletion**: The command immediately deletes:
-   * All rows in `objects`, `object_versions`, `object_facets`, `object_sources`, `legacy_id_map`, and `objects_fts` in SQLite;
+   * All catalog records, version entries, source listings, and search index entries for that skill in SQLite;
    * Any associated local or self-hosted object-storage artifacts (if configured by the operator).
-3. **Permanent Re-Crawl Block**: The skill's content fingerprints (`clean_package_sha256`, `skill_md_sha256`), `object_id`, and canonical `source_url` are written to `excluded_fingerprints` (and `data/opt-out-sources.json`) so future daily crawls will **never** re-ingest that skill or repository.
+3. **Permanent Re-Crawl Block**: The skill's content fingerprints, canonical object ID, and canonical source URL are recorded in the exclusion list (`data/opt-out-sources.json` and the local SQLite exclusion table) so future daily crawls will **never** re-ingest that skill or repository.
 4. **Live Redeploy**: The updated database is deployed to production and reflected in the next public index release.

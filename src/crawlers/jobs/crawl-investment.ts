@@ -6,6 +6,7 @@ import { computeStructuralFingerprint } from "../../identity/fingerprint/structu
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
 import { loadCorpus, mergeUpsertSkills, getExistingUrls } from "../corpus.js";
+import { isMarkdownEntryPath } from "../package.js";
 import { isInvestmentRelevant as seedRelevant, loadDiscoveryQueries } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
 
@@ -24,7 +25,12 @@ export function encodeGithubPath(filePath: string): string {
   return filePath.split("/").map((seg) => encodeURIComponent(seg)).join("/");
 }
 
-function isValidSkill(content: string): boolean {
+function isValidSkill(content: string, filePath?: string): boolean {
+  if (filePath !== undefined && !isMarkdownEntryPath(filePath)) return false;
+  if (/^\s*(?:from\s+[\w.]+\s+import\s+|import\s+[\w.]+|def\s+\w+\s*\(|class\s+\w+\s*[:(])/m.test(content)) {
+    const hasFrontmatter = /^\s*---\r?\n[\s\S]*?\r?\n---/.test(content);
+    if (!hasFrontmatter) return false;
+  }
   if (!/^#{1,6}\s+/m.test(content)) return false;
   return content.length > 300;
 }
@@ -146,6 +152,7 @@ async function main() {
   const discovery = loadDiscoveryQueries();
 
   const tryIngest = async (repoFullName: string, filePath: string, htmlUrl: string, itemName: string): Promise<boolean> => {
+    if (!isMarkdownEntryPath(filePath)) return false;
     const rp = `${repoFullName.toLowerCase()}|${filePath.toLowerCase()}`;
     if (known.has(htmlUrl) || knownRepoPath.has(rp)) return false;
     if (seenUrls.has(htmlUrl) || seenRepoPath.has(rp)) return false;
@@ -153,7 +160,7 @@ async function main() {
     seenRepoPath.add(rp);
     const rawUrl = toRawUrl(htmlUrl);
     const content = rawUrl ? await fetchContent(rawUrl) : null;
-    if (!content || !isValidSkill(content) || !isInvestmentRelevant(itemName, content)) return false;
+    if (!content || !isValidSkill(content, filePath) || !isInvestmentRelevant(itemName, content)) return false;
     rawSkills.push({
       url: htmlUrl,
       content,

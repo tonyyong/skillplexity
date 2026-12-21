@@ -126,6 +126,29 @@ export async function verifyCorpusMatrix(
     await assertOk("GET /browse/facets", new Request(`${base}/browse/facets`));
     await assertOk("GET /api/objects/search", new Request(`${base}/api/objects/search?limit=10`));
 
+    const mcpListRes = await assertOk(
+      "POST /mcp tools/list",
+      new Request(`${base}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "tools/list", params: {} }),
+      }),
+    );
+    if (mcpListRes) {
+      const listPayload = (await mcpListRes.json()) as {
+        result?: { tools?: { name: string; description?: string }[] };
+      };
+      for (const tool of listPayload.result?.tools ?? []) {
+        if ((tool.description ?? "").length > 420) {
+          failures.push({
+            objectId: "global",
+            stage: "POST /mcp tools/list",
+            detail: `${tool.name} description exceeds 420 chars (${tool.description?.length})`,
+          });
+        }
+      }
+    }
+
     const mcpSearchRes = await assertOk(
       "POST /mcp search_skills",
       new Request(`${base}/mcp`, {
@@ -140,9 +163,48 @@ export async function verifyCorpusMatrix(
       }),
     );
     if (mcpSearchRes) {
-      const payload = (await mcpSearchRes.json()) as { error?: unknown; result?: { isError?: boolean } };
+      const payload = (await mcpSearchRes.json()) as {
+        error?: unknown;
+        result?: { isError?: boolean; content?: { text?: string }[] };
+      };
       if (payload.error || payload.result?.isError) {
         failures.push({ objectId: "global", stage: "POST /mcp search_skills", detail: JSON.stringify(payload) });
+      } else {
+        try {
+          const parsedSearch = JSON.parse(payload.result?.content?.[0]?.text ?? "{}") as {
+            results?: { card?: Record<string, unknown> }[];
+          };
+          for (const r of parsedSearch.results ?? []) {
+            const c = r.card ?? {};
+            if (c.installReadiness !== undefined && c.installReadiness !== "unavailable") {
+              failures.push({
+                objectId: "global",
+                stage: "POST /mcp search_skills",
+                detail: `unexpected routine installReadiness=${JSON.stringify(c.installReadiness)}`,
+              });
+            }
+            if (c.liveTrading === "unverified") {
+              failures.push({
+                objectId: "global",
+                stage: "POST /mcp search_skills",
+                detail: "liveTrading=unverified leaked into search card",
+              });
+            }
+            if ("language" in c || "scriptsCount" in c) {
+              failures.push({
+                objectId: "global",
+                stage: "POST /mcp search_skills",
+                detail: "noisy language/scriptsCount leaked into search card",
+              });
+            }
+          }
+        } catch (e) {
+          failures.push({
+            objectId: "global",
+            stage: "POST /mcp search_skills",
+            detail: `invalid JSON payload: ${e instanceof Error ? e.message : String(e)}`,
+          });
+        }
       }
     }
 
@@ -171,10 +233,10 @@ export async function verifyCorpusMatrix(
       const wikiRes = await assertOk("GET /objects/:id/wiki", new Request(`${base}/objects/${encodedId}/wiki`), objectId);
       let entryPath = "SKILL.md";
       if (wikiRes) {
-        const wiki = (await wikiRes.json()) as { entryPath?: string; taxonomy?: { accessPricing?: string } };
+        const wiki = (await wikiRes.json()) as { entryPath?: string; taxonomy?: { accessTier?: string } };
         if (wiki.entryPath) entryPath = wiki.entryPath;
-        if (!wiki.taxonomy?.accessPricing) {
-          failures.push({ objectId, stage: "GET /objects/:id/wiki", detail: "missing taxonomy.accessPricing" });
+        if (!wiki.taxonomy?.accessTier) {
+          failures.push({ objectId, stage: "GET /objects/:id/wiki", detail: "missing taxonomy.accessTier" });
         }
       }
 
@@ -211,8 +273,8 @@ export async function verifyCorpusMatrix(
         }
       }
 
-      const mcpGetRes = await assertOk(
-        "POST /mcp get_skill",
+      const mcpInspectRes = await assertOk(
+        "POST /mcp inspect_skills",
         new Request(`${base}/mcp`, {
           method: "POST",
           headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -220,15 +282,45 @@ export async function verifyCorpusMatrix(
             jsonrpc: "2.0",
             id: 2,
             method: "tools/call",
-            params: { name: "get_skill", arguments: { objectId } },
+            params: { name: "inspect_skills", arguments: { objectIds: [objectId] } },
           }),
         }),
         objectId,
       );
-      if (mcpGetRes) {
-        const mcpJson = (await mcpGetRes.json()) as { error?: unknown; result?: { isError?: boolean } };
-        if (mcpJson.error || mcpJson.result?.isError) {
-          failures.push({ objectId, stage: "POST /mcp get_skill", detail: JSON.stringify(mcpJson) });
+      if (mcpInspectRes) {
+        const mcpJson = (await mcpInspectRes.json()) as {
+          error?: unknown;
+          result?: {
+            isError?: boolean;
+            content?: { type?: string; text?: string }[];
+          };
+        };
+        const firstText = mcpJson.result?.content?.[0]?.text ?? "";
+        if (
+          mcpJson.error ||
+          mcpJson.result?.isError ||
+          !firstText.includes("## 1. Capability & Fit") ||
+          !firstText.includes("## 4. Install & Source")
+        ) {
+          failures.push({ objectId, stage: "POST /mcp inspect_skills", detail: JSON.stringify(mcpJson) });
+        } else {
+          if (firstText.includes("**Sample input**:")) {
+            failures.push({
+              objectId,
+              stage: "POST /mcp inspect_skills",
+              detail: "deprecated Sample input line present in rendered card",
+            });
+          }
+          if (
+            firstText.includes("SKILL.md only)") &&
+            firstText.includes("**Mutation scope & live trading**: unverified")
+          ) {
+            failures.push({
+              objectId,
+              stage: "POST /mcp inspect_skills",
+              detail: "contradictory unverified mutation scope on doc_only card",
+            });
+          }
         }
       }
 

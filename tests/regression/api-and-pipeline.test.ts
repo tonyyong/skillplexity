@@ -59,7 +59,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     optionsSkillId = optRow.skill_id;
 
     wdb
-      .prepare("UPDATE object_versions SET zip_key = ?, file_tree_json = ? WHERE version_id = ?")
+      .prepare("UPDATE object_versions SET zip_key = ?, file_tree = ? WHERE version_id = ?")
       .run(
         testZipPath,
         JSON.stringify([
@@ -128,10 +128,15 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     expect(byFamilyJson.data.length).toBeGreaterThan(0);
     expect(byFamilyJson.data.every((x) => x.taxonomy.families.includes("Neutral"))).toBe(true);
 
-    const byPricing = await app.request("/objects/search?accessPricing=paid");
-    const byPricingJson = (await byPricing.json()) as { data: { taxonomy: { accessPricing: string } }[] };
-    expect(byPricingJson.data.length).toBe(1);
-    expect(byPricingJson.data[0].taxonomy.accessPricing).toBe("paid");
+    const byAccessTier = await app.request("/objects/search?accessTier=paid");
+    const byAccessTierJson = (await byAccessTier.json()) as { data: { taxonomy: { accessTier: string } }[] };
+    expect(byAccessTierJson.data.length).toBe(1);
+    expect(byAccessTierJson.data[0].taxonomy.accessTier).toBe("paid");
+
+    const byLegacyAlias = await app.request("/objects/search?accessPricing=paid");
+    const byLegacyAliasJson = (await byLegacyAlias.json()) as { data: { taxonomy: { accessTier: string } }[] };
+    expect(byLegacyAliasJson.data.length).toBe(1);
+    expect(byLegacyAliasJson.data[0].taxonomy.accessTier).toBe("paid");
 
     const byLang = await app.request("/objects/search?language=es");
     const byLangJson = (await byLang.json()) as { data: { language: string }[] };
@@ -203,11 +208,11 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     const customDb = new DatabaseSync(testDbPath);
     const origVer = customDb
-      .prepare("SELECT entry_path, file_tree_json FROM object_versions WHERE version_id = ?")
-      .get(secPrevVersionId) as { entry_path: string; file_tree_json: string };
+      .prepare("SELECT entry_path, file_tree FROM object_versions WHERE version_id = ?")
+      .get(secPrevVersionId) as { entry_path: string; file_tree: string };
     try {
       customDb
-        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree = ? WHERE version_id = ?")
         .run(
           "valuation_skill.md",
           JSON.stringify([
@@ -247,8 +252,8 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
       expect(wrappedCompanionRes.status).toBe(403);
     } finally {
       customDb
-        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
-        .run(origVer.entry_path, origVer.file_tree_json, secPrevVersionId);
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree = ? WHERE version_id = ?")
+        .run(origVer.entry_path, origVer.file_tree, secPrevVersionId);
       customDb.close();
     }
 
@@ -273,7 +278,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     delete process.env.ENABLE_FILE_INSPECTION;
     delete process.env.PACKAGE_DOWNLOAD_TOKEN;
 
-    const browse = await app.request("/browse?limit=5&accessPricing=free");
+    const browse = await app.request("/browse?limit=5&accessTier=free");
     expect(browse.status).toBe(200);
     const browseJson = (await browse.json()) as { total: number; data: { id: string; objectId: string }[] };
     expect(browseJson.total).toBeGreaterThan(0);
@@ -281,9 +286,14 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     const facets = await app.request("/browse/facets");
     expect(facets.status).toBe(200);
-    const facetsJson = (await facets.json()) as { total: number; accessPricings: unknown[]; markets: unknown[] };
+    const facetsJson = (await facets.json()) as {
+      total: number;
+      accessTiers: unknown[];
+      markets: unknown[];
+    };
     expect(facetsJson.total).toBe(15);
-    expect(facetsJson.accessPricings.length).toBe(4);
+    expect(facetsJson.accessTiers.length).toBe(4);
+    expect("accessPricings" in facetsJson).toBe(false);
 
     const skillRes = await app.request(`/skills/${encodeURIComponent(optionsSkillId)}`);
     expect(skillRes.status).toBe(200);
@@ -369,7 +379,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
         secPrimary,
       );
     wdb
-      .prepare("UPDATE object_versions SET root_dir = 'skills/v2', frontmatter_name = 'sec-edgar' WHERE version_id = ?")
+      .prepare("UPDATE object_versions SET root_dir = 'skills/v2', skill_md = '---\nname: sec-edgar\n---\n# SEC EDGAR v2\n' WHERE version_id = ?")
       .run(secPrimary);
 
     const optPrimary = (
@@ -467,8 +477,8 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
         .prepare(
           `INSERT INTO object_sources (
             object_id, version_id, platform, url, raw_id, author, downloads,
-            stars, forks, license, safety_json, ai_eval_json, fetched_at
-          ) VALUES (?, ?, 'github', ?, '', 'demo-quant', 10, NULL, NULL, 'MIT', NULL, NULL, '2026-12-01T00:00:00Z')`,
+            stars, license, fetched_at
+          ) VALUES (?, ?, 'github', ?, '', 'demo-quant', 10, NULL, 'MIT', '2026-12-01T00:00:00Z')`,
         )
         .run(
           secObjectId,
@@ -476,7 +486,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
           `https://github.com/demo-quant/sec-edgar/blob/${commitV1}/skills/v1/SKILL.md`,
         );
       wdb2
-        .prepare("UPDATE object_versions SET root_dir = 'skills/v1', frontmatter_name = 'sec-edgar' WHERE version_id = ?")
+        .prepare("UPDATE object_versions SET root_dir = 'skills/v1', skill_md = '---\nname: sec-edgar\n---\n# SEC EDGAR v1\n' WHERE version_id = ?")
         .run(secPrevVersionId);
       wdb2.close();
 

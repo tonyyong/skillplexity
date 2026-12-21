@@ -106,6 +106,15 @@ export function normalizeUrlKey(rawUrl: string): string {
   try {
     const u = new URL(rawUrl.trim());
     const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "github.com") {
+      const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (parts.length >= 2) {
+        const owner = parts[0].toLowerCase();
+        const repo = parts[1].toLowerCase();
+        const rest = parts.slice(2).join("/");
+        return rest ? `${host}/${owner}/${repo}/${rest}` : `${host}/${owner}/${repo}`;
+      }
+    }
     const cleanPath = u.pathname.replace(/\/+$/, "").toLowerCase();
     return `${host}${cleanPath}`;
   } catch {
@@ -130,7 +139,7 @@ export function canonicalSourceKey(platform: string, rawUrl: string): string {
       if (subPath.length > 0 && subPath[subPath.length - 1].toLowerCase() === "skill.md") {
         subPath = subPath.slice(0, -1);
       }
-      return `github:${owner}/${repo}/${subPath.join("/").toLowerCase()}`;
+      return `github:${owner}/${repo}/${subPath.join("/")}`;
     }
 
     if (host.endsWith("clawhub.ai") && parts.length >= 2) {
@@ -194,6 +203,7 @@ export interface VersionRecordView {
   versionLabel: string;
   publishedAt: string;
   downloads: number;
+  stars?: number;
   platforms: string[];
   sourceKeys: string[];
   upstreamUrls: string[];
@@ -211,6 +221,31 @@ export interface CrossPlatformCandidate {
   reasons: string[];
   sharedFiles: string[];
   score: number;
+}
+
+function extractSkillDirSlug(sourceKey: string): string | null {
+  const parts = sourceKey.split("/").filter(Boolean);
+  const last = parts[parts.length - 1]?.toLowerCase() ?? "";
+  if (!last || last.length < 4 || last.includes(":") || GENERIC_SLUGS.has(last)) return null;
+  return last;
+}
+
+function hasIncompatibleSkillSlugs(a: VersionRecordView, b: VersionRecordView): boolean {
+  const slugsA = new Set<string>();
+  const slugsB = new Set<string>();
+  for (const k of a.sourceKeys) {
+    const s = extractSkillDirSlug(k);
+    if (s) slugsA.add(s);
+  }
+  for (const k of b.sourceKeys) {
+    const s = extractSkillDirSlug(k);
+    if (s) slugsB.add(s);
+  }
+  if (slugsA.size === 0 || slugsB.size === 0) return false;
+  for (const s of slugsA) {
+    if (slugsB.has(s)) return false;
+  }
+  return true;
 }
 
 export function matchDeterministicObject(
@@ -240,6 +275,10 @@ export function matchDeterministicObject(
     for (const ex of existing) {
       if (ex.objectId === incoming.objectId) continue;
       if (ex.skillMdSha256 && ex.skillMdSha256 === incoming.skillMdSha256) {
+        const bothHaveTrees = incoming.files.length > 0 && ex.files.length > 0;
+        if (bothHaveTrees && hasIncompatibleSkillSlugs(incoming, ex) && authorFilePathJaccard(incoming.files, ex.files) < 0.2) {
+          continue;
+        }
         return { target: ex, rule: "same-skill-md" };
       }
     }
@@ -416,12 +455,13 @@ export async function judgeCrossPlatformLineage(
   };
 }
 
+export const PRIMARY_VERSION_STAR_WEIGHT = 5;
+
 export function comparePrimaryVersion(
-  a: { versionLabel: string; authorFileCount: number; downloads: number; publishedAt: string },
-  b: { versionLabel: string; authorFileCount: number; downloads: number; publishedAt: string },
+  a: { versionLabel: string; authorFileCount: number; downloads: number; stars?: number; publishedAt: string },
+  b: { versionLabel: string; authorFileCount: number; downloads: number; stars?: number; publishedAt: string },
   decisionHint?: "a_newer" | "b_newer" | "same_or_unclear",
 ): number {
-
   const semver = compareVersionLabels(a.versionLabel || null, b.versionLabel || null);
   if (semver !== null && semver !== 0) {
     return semver > 0 ? -1 : 1;
@@ -431,8 +471,20 @@ export function comparePrimaryVersion(
   if (a.authorFileCount !== b.authorFileCount) {
     return b.authorFileCount - a.authorFileCount;
   }
-  if (a.downloads !== b.downloads) {
-    return b.downloads - a.downloads;
+  const aStars = typeof a.stars === "number" && Number.isFinite(a.stars) && a.stars > 0 ? a.stars : 0;
+  const bStars = typeof b.stars === "number" && Number.isFinite(b.stars) && b.stars > 0 ? b.stars : 0;
+  const aDownloads = Number.isFinite(a.downloads) && a.downloads > 0 ? a.downloads : 0;
+  const bDownloads = Number.isFinite(b.downloads) && b.downloads > 0 ? b.downloads : 0;
+  const aAuthority = aStars * PRIMARY_VERSION_STAR_WEIGHT + aDownloads;
+  const bAuthority = bStars * PRIMARY_VERSION_STAR_WEIGHT + bDownloads;
+  if (aAuthority !== bAuthority) {
+    return bAuthority - aAuthority;
+  }
+  if (aStars !== bStars) {
+    return bStars - aStars;
+  }
+  if (aDownloads !== bDownloads) {
+    return bDownloads - aDownloads;
   }
   return b.publishedAt.localeCompare(a.publishedAt);
 }

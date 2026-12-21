@@ -33,9 +33,173 @@ export function parseGenericSkill(raw: RawSkill): ParsedSkill {
   };
 }
 
+const DECORATIVE_HEADING_RE = /^(?:[\u2500-\u257f=*_~#-]{4,}|#?\s*-\*-\s*coding\s*:.*-\*-|#!\/usr\/bin\/env\b.*)$/i;
+const BANNER_CHAR_RE = /[\u2500-\u257f=*_~#-]/;
+const WS_CHAR_RE = /\s/;
+
+function consumeLeadingBanner(raw: string): number {
+  let i = 0;
+  let lastAfterRun = 0;
+  const n = raw.length;
+  while (i < n) {
+    let runEnd = i;
+    while (runEnd < n && BANNER_CHAR_RE.test(raw[runEnd])) runEnd += 1;
+    if (runEnd - i < 3) break;
+    i = runEnd;
+    while (i < n && WS_CHAR_RE.test(raw[i])) i += 1;
+    lastAfterRun = i;
+  }
+  return lastAfterRun;
+}
+
+function consumeTrailingBanner(raw: string): number {
+  let i = raw.length;
+  let lastBeforeRun = raw.length;
+  while (i > 0) {
+    let wsStart = i;
+    while (wsStart > 0 && WS_CHAR_RE.test(raw[wsStart - 1])) wsStart -= 1;
+    let runStart = wsStart;
+    while (runStart > 0 && BANNER_CHAR_RE.test(raw[runStart - 1])) runStart -= 1;
+    if (wsStart - runStart < 3) break;
+    lastBeforeRun = runStart;
+    i = runStart;
+  }
+  return lastBeforeRun;
+}
+
+function isBannerWrapped(raw: string): boolean {
+  const lead = consumeLeadingBanner(raw);
+  if (lead === 0) return false;
+  const trail = consumeTrailingBanner(raw);
+  if (trail === raw.length || trail <= lead) return false;
+  return raw.slice(lead, trail).trim().length > 0;
+}
+
+function stripDecorativeBanners(raw: string): string {
+  const start = consumeLeadingBanner(raw);
+  const end = consumeTrailingBanner(raw);
+  if (end <= start) return "";
+  return raw.slice(start, end).trim();
+}
+
+export function decodeEscapedUnicode(raw: string): string {
+  if (!raw.includes("\\u")) return raw;
+  return raw.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    if (code < 0x20 || (code >= 0xd800 && code <= 0xdfff)) return _m;
+    return String.fromCharCode(code);
+  });
+}
+
+export function stripFrontmatterAndFences(content: string): string {
+  const noBom = content.replace(/^\uFEFF/, "");
+  const body = noBom.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (const line of body.split(/\r?\n/)) {
+    if (!inFence) {
+      const openMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (openMatch) {
+        inFence = true;
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        continue;
+      }
+      out.push(line);
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        inFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+function cleanHeadingCandidate(raw: string): string | null {
+  const decoded = decodeEscapedUnicode(raw).trim().replace(/^#+\s*/, "").trim();
+  if (!decoded || DECORATIVE_HEADING_RE.test(decoded)) return null;
+  const unbannered = stripDecorativeBanners(decoded);
+  if (!unbannered || DECORATIVE_HEADING_RE.test(unbannered)) return null;
+  return unbannered;
+}
+
+export function extractCleanSkillTitle(content: string, fallback?: string | null): string | null {
+  const stripped = stripFrontmatterAndFences(content);
+  for (const match of stripped.matchAll(/^#\s+(.+)$/gm)) {
+    const candidate = cleanHeadingCandidate(match[1]);
+    if (candidate) return candidate;
+  }
+  const fmMatch = content.replace(/^\uFEFF/, "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (fmMatch?.[1]) {
+    const fmName = extractFrontmatterField(fmMatch[1], "name");
+    if (fmName) {
+      const cleaned = cleanHeadingCandidate(fmName);
+      if (cleaned) return cleaned;
+    }
+  }
+  if (fallback) {
+    const cleaned = cleanHeadingCandidate(fallback);
+    if (cleaned) return cleaned;
+  }
+  return null;
+}
+
+export function repairCorruptedSkillName(
+  currentName: string,
+  skillMd: string,
+  frontmatterName?: string | null,
+): string {
+  const decodedCurrent = decodeEscapedUnicode(currentName).trim();
+  const rawBase = decodedCurrent || currentName.trim();
+  const baseName = DECORATIVE_HEADING_RE.test(rawBase)
+    ? rawBase
+    : isBannerWrapped(rawBase)
+      ? stripDecorativeBanners(rawBase) || rawBase
+      : rawBase;
+  if (!skillMd) return baseName;
+  if (/^(?:skill|readme|index|unnamed skill)$/i.test(baseName) || DECORATIVE_HEADING_RE.test(baseName)) {
+    const cleanFm = frontmatterName ? cleanHeadingCandidate(frontmatterName) : null;
+    const extracted = extractCleanSkillTitle(skillMd, cleanFm);
+    if (extracted && !/^(?:skill|readme|index|unnamed skill)$/i.test(extracted) && !DECORATIVE_HEADING_RE.test(extracted)) {
+      return extracted;
+    }
+    if (cleanFm && !/^(?:skill|readme|index|unnamed skill)$/i.test(cleanFm) && !DECORATIVE_HEADING_RE.test(cleanFm)) {
+      return cleanFm;
+    }
+  }
+  const rawMatch = skillMd.match(/^#\s+(.+)$/m);
+  if (!rawMatch) return baseName;
+  const rawHeading = rawMatch[1].trim();
+  const rawHeadingDecoded = decodeEscapedUnicode(rawHeading).trim();
+  if (rawHeading !== currentName.trim() && rawHeadingDecoded !== rawBase) {
+    return baseName;
+  }
+  const stripped = stripFrontmatterAndFences(skillMd);
+  let firstCleanHeading: string | null = null;
+  for (const m of stripped.matchAll(/^#\s+(.+)$/gm)) {
+    const c = cleanHeadingCandidate(m[1]);
+    if (c) {
+      firstCleanHeading = c;
+      break;
+    }
+  }
+  if (firstCleanHeading === baseName && !DECORATIVE_HEADING_RE.test(baseName)) {
+    return baseName;
+  }
+  if (firstCleanHeading) return firstCleanHeading;
+  const cleanFm = frontmatterName ? cleanHeadingCandidate(frontmatterName) : null;
+  if (cleanFm) return cleanFm;
+  const extracted = extractCleanSkillTitle(skillMd, null);
+  return extracted ?? baseName;
+}
+
 function extractName(content: string): string {
-  const match = content.match(/^#\s+(.+)$/m);
-  return match ? match[1].trim() : "Unnamed Skill";
+  return extractCleanSkillTitle(content) ?? "Unnamed Skill";
 }
 
 function extractFrontmatterField(block: string, key: string): string | null {

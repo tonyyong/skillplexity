@@ -3,15 +3,15 @@
 [English](./README.md) | **简体中文**
 
 [![Live Catalog](https://img.shields.io/badge/Live-skillplexity.com-e0623a?style=flat-square)](https://skillplexity.com)
-[![Curated Skills](https://img.shields.io/badge/Skills-9%2C300%2B-3fb950?style=flat-square)](https://skillplexity.com)
+[![Curated Skills](https://img.shields.io/badge/Skills-10%2C000%2B-3fb950?style=flat-square)](https://skillplexity.com)
 [![Remote MCP](https://img.shields.io/badge/MCP-skillplexity.com%2Fmcp-58a6ff?style=flat-square)](https://skillplexity.com/#/connect)
-[![Platforms](https://img.shields.io/badge/Platforms-6-a371f7?style=flat-square)](https://skillplexity.com)
+[![Platforms](https://img.shields.io/badge/Crawlers-6%20active%20(7%20platforms)-a371f7?style=flat-square)](https://skillplexity.com)
 [![Languages](https://img.shields.io/badge/Languages-6-2dd4bf?style=flat-square)](https://skillplexity.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=flat-square)](./LICENSE)
 
 **面向投资与金融研究领域的开源 Investor Skill Library 与 AI Agent Skill 搜索引擎。**
 
-**9,300+ 精选投资 Skill** · **覆盖 6 大上游平台** · **6 语言跨语种发现** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)** · 接入指南：**[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
+**10,000+ 精选投资 Skill** · **6 大活跃抓取源（覆盖 7 平台）** · **6 语言跨语种发现** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)** · 接入指南：**[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
 
 ![Skillplexity — Investor Skill Library](./docs/assets/homepage.png)
 
@@ -36,7 +36,7 @@ npx skills add tonyyong/skillplexity --skill find-investment-skills
 
 ### 2. 直连远端 Remote MCP（`https://skillplexity.com/mcp`）
 
-只读 Streamable HTTP MCP 服务端点，提供 `search_skills` 和 `get_skill` 两个工具，开箱即用：
+只读 Streamable HTTP MCP 服务端点，提供 `search_skills`（精简初筛 JSON）与 `inspect_skills`（基于 `skill-card@1` 实时动态投影的单通道四段式 Mini Skill Card Markdown）两个工具，开箱即用：
 
 ```bash
 # Claude Code（一行命令接入）
@@ -58,12 +58,25 @@ codex mcp add skillplexity --url https://skillplexity.com/mcp
 }
 ```
 
+**Gemini CLI**（`~/.gemini/settings.json`）使用 `httpUrl` 并建议配置 `"trust": true`（Skillplexity 的两个 MCP 工具均为严格只读；注意不要在 `--approval-mode plan` 下运行，Gemini CLI 的 Plan Mode 目前会隐藏 MCP 工具）：
+
+```json
+{
+  "mcpServers": {
+    "skillplexity": {
+      "httpUrl": "https://skillplexity.com/mcp",
+      "trust": true
+    }
+  }
+}
+```
+
 ### 3. 命令行工具（`npx skillplexity`）
 
 直接在终端中搜索目录、查看所需环境变量与各平台原生安装命令（源码位于 [`packages/cli`](./packages/cli)）：
 
 ```bash
-npx skillplexity search "US options volatility" --pricing free
+npx skillplexity search "US options volatility" --access-tier free
 npx skillplexity info obj:02647b4accaf8859
 ```
 
@@ -73,7 +86,7 @@ npx skillplexity info obj:02647b4accaf8859
 # 搜索可信投资 Skill
 curl -fsSG https://skillplexity.com/api/objects/search \
   --data-urlencode "q=hedge fund 13F institutional holdings" \
-  --data "market=US&accessPricing=free&limit=5"
+  --data "market=US&accessTier=free&limit=5"
 
 # 解析 Codex / Claude Code / Antigravity / Pi / OpenClaw 可验证的上游安装命令
 curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
@@ -96,17 +109,17 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
 
 ## 核心功能一览
 
-* **9,300+ 精选可信投资 Skill**：每日自动从 GitHub、SkillHub、ClawHub、AgentSkill.sh、ModelScope、Skills.sh 并行增量更新，自动剔除非投资噪声、空壳与不可用占位包。
+* **10,000+ 精选可信投资 Skill**：每日自动从 6 大活跃抓取源（GitHub、SkillHub、ClawHub、AgentSkill.sh、ModelScope、Skills.sh；含历史 SkillsMP 共 7 个已索引平台）并行增量更新，自动剔除非投资噪声、空壳与不可用占位包。
 * **7 大投资维度精准筛选**：
-  * **Skill 类型**：`Tools（工具）` · `Methodology（方法论）` · `Hybrid（复合）`
-  * **市场**：`A 股（CN_A）` · `港股（HK）` · `美股（US）` · `加拿大（CA）` · `全球（Global）`
-  * **资产类别**：`股票` · `基金 / ETF` · `债券` · `期权` · `期货` · `大宗商品` · `加密货币` · `外汇`
-  * **投资流派**：`价值` · `成长` · `指数` · `套利` · `择时` · `技术图表` · `信息驱动` · `另类投资` · `Neutral`
+  * **执行模式**：`可执行脚本（Runnable script）` · `API / CLI 指南` · `方法论指南`
+  * **市场**：`A 股（CN_A）` · `港股（HK）` · `美股（US）` · `日本（JP）` · `欧洲（EU）` · `英国（UK）` · `加拿大（CA）` · `全球（Global）`
+  * **资产类别**：`股票` · `基金 / ETF` · `REIT` · `债券` · `期权` · `期货` · `大宗商品` · `加密货币` · `外汇` · `宏观（Macro）`
+  * **投资流派**：`价值` · `成长` · `指数` · `量化（Quantitative）` · `套利` · `择时` · `技术图表` · `信息驱动` · `另类投资` · `Neutral`
   * **使用门槛**：`免费`（免 Key 开箱即用）· `需免费 Key`（需免费 API Key）· `免费+增值`（含免费额度 + 付费升级）· `需付费 API`（需付费 API/订阅）
   * **语言**：`English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **更新时间**：`24 小时内` · `7 天内` · `30 天内` · `3 个月内`
 * **6 语言高精度混合搜索（中 / 英 / 日 / 韩 / 西 / 法）**：同时理解跨语种金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声；Web 端提供完整中英双语界面并按浏览器语言自动适配。
-* **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
+* **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install` / `npx -y clawhub@latest install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
 * **主文档预览与目录结构检查**：在网页端直接预览每个 Skill 的主入口文档（`SKILL.md` 或自定义主文件）及完整目录结构，并直达上游原作者出处。
 * **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
 * **详情页一键报错与结构化访问日志**：每个 Skill 详情页内置中英双语**「反馈问题」**面板（覆盖失效链接、安装报错、元数据/使用门槛误差与作者下架申请）并自动预填 GitHub Issue；服务端同时提供零数据库、隐私脱敏的 Cloud Logging 结构化访问日志（全覆盖 Web、CLI、REST 与 MCP）。
@@ -126,7 +139,7 @@ npm run dev
 
 打开 `http://localhost:3000/` 即可体验——项目自带轻量演示库，零 API 密钥即可体验浏览、7 维筛选、接入指南与详情查看。
 
-拉取完整 9,300+ 条公开元数据索引库，或启用语义混合搜索：
+拉取完整 10,000+ 条公开元数据索引库，或启用语义混合搜索：
 
 ```bash
 cp .env.example .env
@@ -141,6 +154,7 @@ npm test
 npm run typecheck
 npm run lint
 npm run audit-db          # 全库 SQLite 数据一致性门禁
+npm run migrate-v4        # 多分片 legacy v3 -> Clean-Slate v4 全库迁移与原子合并
 npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
 npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机，中英双语）
 ```
@@ -152,16 +166,40 @@ npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机
 供希望二次开发或自部署的开发者参考：
 
 * **极简轻量内核**：基于 Node 24 原生 `node:sqlite` 与 Hono 构建，生产运行时仅 4 个依赖（`hono`、`fflate`、`tsx`、`@modelcontextprotocol/sdk`）+ 零构建依赖的原生前端 SPA。
-* **两阶段混合搜索与防刷护栏**：结合多语种 SQLite FTS5 全文检索、768 维语义召回与分页懒校验，内置页深与并发预算护栏，兼顾精准度与稳定性。
-* **自动化并行增量管道**：每日并行完成 6 源增量发现、跨平台版本归并、单次结构化分类、增量分批落盘与变更日报生成。
+* **两阶段混合搜索与防刷护栏**：在线 Stage 1 使用 768 维语义召回 + 实体反查加权（`+0.06`），Stage 2 按 50 条窗口做分页懒校验（SQLite FTS5 仅作离线兜底），内置页深与并发预算护栏，兼顾精准度与稳定性。
+* **自动化并行增量管道**：每日并行完成 6 源增量发现、跨平台版本归并、Single-Pass 1 MB 结构化提取、增量分批落盘与变更日报生成。
+
+### 仓库目录结构
+
+```text
+skillplexity/
+├── docs/                 # 架构图、管道文档、HTTP API、数据 Schema 与部署文档
+├── src/
+│   ├── server/           # Hono HTTP 服务、Skill Lab REST API、远端 MCP (/mcp)、限流与日志
+│   ├── core/             # SQLite 层、Clean-Slate v4 Schema/投影、Single-Pass 1 MB 提取、混合搜索、Gemini 客户端、版本归并
+│   ├── pipeline/         # 每日增量刷新（v4）、多分片迁移合并、并行抓取、索引下载、源修复、4 层验库、下架 CLI
+│   ├── crawlers/         # 6 大活跃上游抓取器、>20MB 子目录回退与静态访问扫描
+│   ├── access/           # 外部 API 与依赖静态扫描（skill-access@1）
+│   └── identity/         # 规范化类型、指纹与 Semver 工具
+├── packages/cli/         # 零依赖 `npx skillplexity` CLI（`search` 与 `info`）
+├── skills/               # 官方发现 Skill（find-investment-skills）
+├── data/curation/        # 6 语言本体相关性种子词、屏蔽词与发现查询词
+├── web/                  # 原生零构建 SPA（投资 Skill 库、接入指南、详情页、每日更新）
+├── data/demo/            # 轻量合成演示库（零 Key 本地启动与 CI）
+├── deploy/               # macOS launchd 每日刷新模板
+├── tests/                # 单元测试、回归测试与部署冒烟测试
+└── Dockerfile            # 极简 Node 24 容器镜像
+```
 
 ---
 
 ## 文档导航
 
 * **[系统架构与原理图](./docs/architecture.md)** — 系统全景、混合搜索流程、多维分类与访问门槛矩阵、跨平台版本归并及数据 Schema。
+* **[AI 模型与静态扫描输入输出规范](./docs/ai-pipeline-and-models.md)** — 全量 ZIP 静态扫描器与全部 4 处活跃离线/在线模型调用（Single-Pass 大模型、文档 Embedding、查询 Embedding、Decision API，以及在线 0-LLM 卡片投影）的完整输入输出契约。
+* **[数据 Schema 规范（Clean-Slate v4）](./docs/data-schema.md)** — SQLite 核心表、字段长度上限、下载/安装/Star 口径、MECE 分类体系与 `distillSkillMd` 算法说明。
 * **[每日增量管道](./docs/pipeline.md)** — 增量抓取、临时库到生产库同步、结构化分类与下架工具。
-* **[HTTP API 与 Remote MCP 文档](./docs/api.md)** — 全量 REST 接口、5 大 Agent 安装解析、远端 `/mcp` 工具及下游服务契约。
+* **[HTTP API 与 Remote MCP 文档](./docs/api.md)** — 全量 REST 接口、11 大 Agent 安装解析、远端 `/mcp` 工具及下游服务契约。
 * **[Skill Lab API 规范](./docs/skill-lab-api.md)** — 面向 Agent 的发现、来源核验、本地安装与 MCP 接入设计规范。
 * **[部署与运维指南](./docs/deployment.md)** — 本地启动、Docker、Google Cloud Run 及 macOS `launchd` 定时任务。
 

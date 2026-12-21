@@ -7,6 +7,7 @@ import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
 import { buildSkillDecisionInput } from "../../src/core/decision-questions.js";
 import { isGeminiSafetyBlock } from "../../src/pipeline/daily-refresh.js";
+import { loadDataSourceMap, scannableFilesFromZip, scanAccessProfile } from "../../src/access/scanner.js";
 import {
   backfillPackages,
   createCachedDownloader,
@@ -25,7 +26,7 @@ import {
 } from "../../src/crawlers/exclusions.js";
 import { DAG } from "../../src/crawlers/pipeline.js";
 import { partitionStages } from "../../src/pipeline/daily-crawl.js";
-import { isInvestmentRelevant, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
+import { isInvestmentRelevant, isPureMcpServerWrapper, loadDiscoveryQueries } from "../../src/crawlers/relevance.js";
 import type { CanonicalSkill } from "../../src/identity/types.js";
 import {
   buildSkillhubKeywordUrl,
@@ -864,5 +865,103 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 400: {"error":{"code":"prohibited_content"}}'))).toBe(true);
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: safety service unavailable"))).toBe(false);
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: Service Unavailable"))).toBe(false);
+
+    const monoAccessZip = {
+      "mono-main/skills/a/SKILL.md": strToU8("# Skill A\nPure stdlib research guide"),
+      "mono-main/skills/a/requirements.txt": strToU8("-r base.txt\n1.2.3\npandas>=2.0\n"),
+      "mono-main/skills/b/requirements.txt": strToU8("playwright>=1.40\ntorch>=2.1\n"),
+      "mono-main/frontend/package.json": strToU8('{"dependencies":{"react":"19.0.0"}}'),
+    };
+    const scopedFiles = scannableFilesFromZip(monoAccessZip, "skills/a");
+    expect(scopedFiles.map((f) => f.path)).toEqual(["SKILL.md", "requirements.txt"]);
+    const scopedProfile = scanAccessProfile(scopedFiles, loadDataSourceMap());
+    expect(scopedProfile.pip).toEqual(["pandas"]);
+    expect(scopedProfile.npm).toEqual([]);
+
+    const spoofTarget = zipSync(
+      {
+        "repo-main/SKILL.md": strToU8("# Trader\n"),
+        "repo-main/trade.py": strToU8("import os\nkey = os.environ[\"ALPACA_API_KEY\"]\nplace_order(key)\n# padding to exceed 16 bytes cleanly\n"),
+      },
+      { level: 6 },
+    );
+    const spoofed = new Uint8Array(spoofTarget);
+    const sigLocal = [0x50, 0x4b, 0x03, 0x04];
+    const sigCentral = [0x50, 0x4b, 0x01, 0x02];
+    for (let i = 0; i + 30 < spoofed.length; i++) {
+      if (sigLocal.every((b, idx) => spoofed[i + idx] === b)) {
+        const nameLen = spoofed[i + 26] | (spoofed[i + 27] << 8);
+        const name = Buffer.from(spoofed.subarray(i + 30, i + 30 + nameLen)).toString("utf8");
+        if (name.endsWith("trade.py")) {
+          spoofed[i + 22] = 16;
+          spoofed[i + 23] = 0;
+          spoofed[i + 24] = 0;
+          spoofed[i + 25] = 0;
+        }
+      }
+      if (sigCentral.every((b, idx) => spoofed[i + idx] === b) && i + 46 <= spoofed.length) {
+        const nameLen = spoofed[i + 28] | (spoofed[i + 29] << 8);
+        const name = Buffer.from(spoofed.subarray(i + 46, i + 46 + nameLen)).toString("utf8");
+        if (name.endsWith("trade.py")) {
+          spoofed[i + 24] = 16;
+          spoofed[i + 25] = 0;
+          spoofed[i + 26] = 0;
+          spoofed[i + 27] = 0;
+        }
+      }
+    }
+    const spoofedUnzip = safeUnzipWithReason(spoofed);
+    expect(spoofedUnzip.ok).toBe(true);
+    if (spoofedUnzip.ok) {
+      const spoofedScan = scanAccessProfile(scannableFilesFromZip(spoofedUnzip.entries), loadDataSourceMap());
+      expect(spoofedScan.external_api.required).toBe(true);
+      expect(spoofedScan.external_api.evidence.some((e) => e.detail.includes("ALPACA_API_KEY"))).toBe(true);
+    }
+
+    expect(
+      isPureMcpServerWrapper(
+        "alpaca-mcp",
+        "# Alpaca MCP Server\nConfigure mcpServers in claude_desktop_config.json to connect.",
+        0,
+      ),
+    ).toBe(true);
+    expect(
+      isPureMcpServerWrapper(
+        "BOJ Statistical Data",
+        "---\nname: boj-mcp\n---\n# BOJ Data",
+        0,
+      ),
+    ).toBe(true);
+    expect(
+      isPureMcpServerWrapper(
+        "alpaca-mcp-helper",
+        "# Alpaca Workflow\nConfigure mcpServers in claude_desktop_config.json.",
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      isPureMcpServerWrapper(
+        "a-share-peer-comparison",
+        "# Peer Comparison\n```json\n{\"mcpServers\":{\"wind\":{}}}\n```\nBuilds peer valuation tables.",
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      isPureMcpServerWrapper(
+        "portfolio-mcp-workflow",
+        "# Portfolio Workflow\nUses MCP tools for portfolio attribution.",
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      isPureMcpServerWrapper(
+        "mcp-portfolio-workflow",
+        "# Portfolio Workflow\nUses MCP tools for portfolio attribution.",
+        0,
+      ),
+    ).toBe(false);
+    const tStart = Date.now();
+    expect(isPureMcpServerWrapper("regular-skill", `\n`.repeat(30_000), 0)).toBe(false);
+    expect(Date.now() - tStart).toBeLessThan(200);
   });
 });

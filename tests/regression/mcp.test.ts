@@ -4,9 +4,12 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEMO_DB_PATH } from "../../src/core/db.js";
+import { openV4Db } from "../../src/core/schema-v4.js";
 import type { GeminiV3Client } from "../../src/core/gemini-client.js";
 import { createV3App } from "../../src/server/api.js";
-import type { ProviderProbeFetcher } from "../../src/server/install.js";
+import { InstallResolver, type ProviderProbeFetcher } from "../../src/server/install.js";
+import { createSkillplexityMcpHandler } from "../../src/server/mcp.js";
+import { SlidingWindowRateLimiter } from "../../src/server/rate-limit.js";
 
 const COMMIT_SEC = "c".repeat(40);
 
@@ -62,16 +65,12 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         secPrimaryVersionId,
       );
     wdb
-      .prepare("UPDATE object_versions SET root_dir = 'skills/edgar', frontmatter_name = 'sec-edgar', access_profile_json = ? WHERE version_id = ?")
+      .prepare(
+        "UPDATE object_versions SET root_dir = 'skills/edgar', outbound_hosts = ?, package_dependencies = ? WHERE version_id = ?",
+      )
       .run(
-        JSON.stringify({
-          schema_version: "skill-access@1",
-          external_api: { required: false, evidence: [{ kind: "internal-secret", detail: "DO_NOT_LEAK" }] },
-          domains: ["sec.gov"],
-          data_sources: [],
-          pip: ["sec-edgar-downloader"],
-          npm: [],
-        }),
+        JSON.stringify(["sec.gov"]),
+        JSON.stringify({ pip: ["sec-edgar-downloader"], npm: [], systemRequirements: [] }),
         secPrimaryVersionId,
       );
 
@@ -79,8 +78,8 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       .prepare(
         `INSERT INTO object_sources (
           object_id, version_id, platform, url, raw_id, author, downloads,
-          stars, forks, license, safety_json, ai_eval_json, fetched_at
-        ) VALUES (?, ?, 'clawhub', 'https://clawhub.ai/demo-quant/sec-edgar', '', 'demo-quant', 10, NULL, NULL, 'MIT', NULL, NULL, '2026-12-01T00:00:00Z')`,
+          stars, license, fetched_at
+        ) VALUES (?, ?, 'clawhub', 'https://clawhub.ai/demo-quant/sec-edgar', '', 'demo-quant', 10, NULL, 'MIT', '2026-12-01T00:00:00Z')`,
       )
       .run(secObjectId, secPrevVersionId);
 
@@ -89,7 +88,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       .get() as { object_id: string; primary_version_id: string };
     unscannedObjectId = optRow.object_id;
     wdb
-      .prepare("UPDATE object_versions SET access_profile_json = NULL WHERE version_id = ?")
+      .prepare("UPDATE object_versions SET analysis_scope = 'doc_only' WHERE version_id = ?")
       .run(optRow.primary_version_id);
     wdb
       .prepare("UPDATE object_sources SET url = 'https://clawhub.ai/vol-research/us-options-iv-surface', author = 'vol-research' WHERE object_id = ?")
@@ -156,7 +155,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("supports MCP initialize and lists read-only search_skills and get_skill tools", async () => {
+  it("supports MCP initialize and lists read-only search_skills and inspect_skills tools", async () => {
     const initRes = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 1,
@@ -170,10 +169,12 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(initRes.status).toBe(200);
     expect(initRes.headers.get("content-type")).toContain("application/json");
     const initJson = (await initRes.json()) as {
-      result?: { serverInfo?: { name: string }; protocolVersion?: string };
+      result?: { serverInfo?: { name: string }; protocolVersion?: string; instructions?: string };
     };
     expect(initJson.result?.serverInfo?.name).toBe("skillplexity");
     expect(initJson.result?.protocolVersion).toBeTruthy();
+    expect(initJson.result?.instructions).toBeTruthy();
+    expect((initJson.result?.instructions ?? "").length).toBeLessThanOrEqual(420);
 
     const listRes = await mcpPost(app, {
       jsonrpc: "2.0",
@@ -183,15 +184,94 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     });
     expect(listRes.status).toBe(200);
     const listJson = (await listRes.json()) as {
-      result?: { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] };
+      result?: {
+        tools: {
+          name: string;
+          description?: string;
+          inputSchema?: { properties?: Record<string, { description?: string; maximum?: number }> };
+          annotations?: { readOnlyHint?: boolean };
+        }[];
+      };
     };
     const names = listJson.result?.tools.map((t) => t.name) ?? [];
-    expect(names).toEqual(["search_skills", "get_skill"]);
+    expect(names).toEqual(["search_skills", "inspect_skills"]);
     expect(listJson.result?.tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
+    for (const tool of listJson.result?.tools ?? []) {
+      const props = tool.inputSchema?.properties ?? {};
+      for (const [key, prop] of Object.entries(props)) {
+        expect(prop.description, `${tool.name}.${key} must declare description`).toBeTruthy();
+      }
+    }
+    const searchTool = listJson.result?.tools.find((t) => t.name === "search_skills");
+    expect(searchTool?.inputSchema?.properties?.limit?.maximum).toBe(20);
+    expect((searchTool?.description ?? "").length).toBeLessThanOrEqual(420);
+    expect(searchTool?.description).toContain("investmentPhilosophy");
+    expect(Object.keys(searchTool?.inputSchema?.properties ?? {}).sort()).toEqual(["limit", "page", "query"]);
+    const inspectTool = listJson.result?.tools.find((t) => t.name === "inspect_skills");
+    expect((inspectTool?.description ?? "").length).toBeLessThanOrEqual(420);
+    expect(inspectTool?.description).toContain("never install unconfirmed");
   });
 
-  it("matches REST /api/objects/search IDs and order for EN/ZH queries, filters, abstention, and paging", async () => {
-    const restEn = await app.request("/api/objects/search?q=EDGAR&market=US&accessPricing=free&authTier=no&limit=5&page=1");
+  it("accepts search_skills limit up to 20 and rejects limit above 20 or legacy filter keys", async () => {
+    const okRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: { name: "search_skills", arguments: { query: "EDGAR", limit: 20 } },
+    });
+    expect(okRes.status).toBe(200);
+    const okJson = (await okRes.json()) as {
+      error?: unknown;
+      result?: { structuredContent?: unknown; content?: { text: string }[] };
+    };
+    expect(okJson.error).toBeUndefined();
+    expect(okJson.result?.structuredContent).toBeUndefined();
+    const okPayload = JSON.parse(okJson.result?.content?.[0]?.text ?? "{}") as { results?: unknown[] };
+    expect(Array.isArray(okPayload.results)).toBe(true);
+
+    const badRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 22,
+      method: "tools/call",
+      params: { name: "search_skills", arguments: { query: "EDGAR", limit: 21 } },
+    });
+    expect(badRes.status).toBe(200);
+    const badJson = (await badRes.json()) as { error?: { code?: number }; result?: { isError?: boolean } };
+    expect(badJson.error?.code === -32602 || badJson.result?.isError === true).toBe(true);
+
+    const extraKeyRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 23,
+      method: "tools/call",
+      params: { name: "search_skills", arguments: { query: "EDGAR", language: "zh" } },
+    });
+    expect(extraKeyRes.status).toBe(200);
+    const extraKeyJson = (await extraKeyRes.json()) as { error?: { code?: number }; result?: { isError?: boolean } };
+    expect(extraKeyJson.error?.code === -32602 || extraKeyJson.result?.isError === true).toBe(true);
+
+    const overPageRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 24,
+      method: "tools/call",
+      params: { name: "search_skills", arguments: { query: "EDGAR", page: 11 } },
+    });
+    expect(overPageRes.status).toBe(200);
+    const overPageJson = (await overPageRes.json()) as { error?: { code?: number }; result?: { isError?: boolean } };
+    expect(overPageJson.error?.code === -32602 || overPageJson.result?.isError === true).toBe(true);
+
+    const overQueryRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 25,
+      method: "tools/call",
+      params: { name: "search_skills", arguments: { query: "a".repeat(301) } },
+    });
+    expect(overQueryRes.status).toBe(200);
+    const overQueryJson = (await overQueryRes.json()) as { error?: { code?: number }; result?: { isError?: boolean } };
+    expect(overQueryJson.error?.code === -32602 || overQueryJson.result?.isError === true).toBe(true);
+  });
+
+  it("matches REST /api/objects/search IDs and order for EN/ZH queries, abstention, and paging", async () => {
+    const restEn = await app.request("/api/objects/search?q=EDGAR&limit=8&page=1");
     expect(restEn.status).toBe(200);
     const restEnJson = (await restEn.json()) as { data: { objectId: string }[] };
 
@@ -203,10 +283,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         name: "search_skills",
         arguments: {
           query: "EDGAR",
-          market: "US",
-          accessPricing: "free",
-          authTier: "no",
-          limit: 5,
+          limit: 8,
           page: 1,
         },
       },
@@ -214,18 +291,27 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(mcpEn.status).toBe(200);
     const mcpEnJson = (await mcpEn.json()) as {
       result?: {
-        structuredContent?: {
-          results: { objectId: string; versionId: string }[];
-          abstained: boolean;
-          page: number;
-          hasMore: boolean;
-        };
+        structuredContent?: unknown;
+        content?: { type: string; text: string }[];
       };
     };
-    const mcpIds = mcpEnJson.result?.structuredContent?.results.map((r) => r.objectId) ?? [];
+    expect(mcpEnJson.result?.structuredContent).toBeUndefined();
+    const mcpEnPayload = JSON.parse(mcpEnJson.result?.content?.[0]?.text ?? "{}") as {
+      results: {
+        objectId: string;
+        markets: string[];
+        assetClasses: string[];
+        card?: { executionMode: string; dataInput: string; installReadiness: string };
+      }[];
+      abstained: boolean;
+      page: number;
+      hasMore: boolean;
+    };
+    const mcpIds = mcpEnPayload.results.map((r) => r.objectId);
     expect(mcpIds).toEqual(restEnJson.data.map((d) => d.objectId));
     expect(mcpIds).toContain(secObjectId);
-    expect(mcpEnJson.result?.structuredContent?.abstained).toBe(false);
+    expect(mcpEnPayload.abstained).toBe(false);
+    expect(mcpEnPayload.results[0]?.card?.executionMode).toBeTruthy();
 
     const mcpZh = await mcpPost(app, {
       jsonrpc: "2.0",
@@ -233,15 +319,19 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       method: "tools/call",
       params: {
         name: "search_skills",
-        arguments: { query: "\u4f30\u503c", market: "CN_A", limit: 5, page: 1 },
+        arguments: { query: "\u4f30\u503c", limit: 5, page: 1 },
       },
     });
     expect(mcpZh.status).toBe(200);
     const mcpZhJson = (await mcpZh.json()) as {
-      result?: { structuredContent?: { results: { objectId: string }[]; abstained: boolean } };
+      result?: { content?: { text: string }[] };
     };
-    expect(mcpZhJson.result?.structuredContent?.abstained).toBe(false);
-    expect(mcpZhJson.result?.structuredContent?.results.some((r) => r.objectId === hostileObjectId)).toBe(true);
+    const mcpZhPayload = JSON.parse(mcpZhJson.result?.content?.[0]?.text ?? "{}") as {
+      results: { objectId: string }[];
+      abstained: boolean;
+    };
+    expect(mcpZhPayload.abstained).toBe(false);
+    expect(mcpZhPayload.results.some((r) => r.objectId === hostileObjectId)).toBe(true);
 
     const mcpMiss = await mcpPost(app, {
       jsonrpc: "2.0",
@@ -249,25 +339,30 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       method: "tools/call",
       params: {
         name: "search_skills",
-        arguments: { query: "POLYGON_API_KEY", assetClass: "bond", limit: 5, page: 1 },
+        arguments: { query: "nonexistent_quantum_banana_xyz_999", limit: 5, page: 1 },
       },
     });
     const mcpMissJson = (await mcpMiss.json()) as {
-      result?: { structuredContent?: { results: unknown[]; abstained: boolean; hasMore: boolean } };
+      result?: { content?: { text: string }[] };
     };
-    expect(mcpMissJson.result?.structuredContent?.abstained).toBe(true);
-    expect(mcpMissJson.result?.structuredContent?.results).toEqual([]);
-    expect(mcpMissJson.result?.structuredContent?.hasMore).toBe(false);
+    const mcpMissPayload = JSON.parse(mcpMissJson.result?.content?.[0]?.text ?? "{}") as {
+      results: unknown[];
+      abstained: boolean;
+      hasMore: boolean;
+    };
+    expect(mcpMissPayload.abstained).toBe(true);
+    expect(mcpMissPayload.results).toEqual([]);
+    expect(mcpMissPayload.hasMore).toBe(false);
   });
 
-  it("returns verified install, null unscanned deps, link_only fallback, inert malicious catalog text, and no package leaks", async () => {
+  it("returns single-channel Mini Skill Card Markdown, verified install, batch inspect, and no package leaks", async () => {
     const verifiedRes = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 10,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: secObjectId, versionId: secPrimaryVersionId, agent: "codex" },
+        name: "inspect_skills",
+        arguments: { objectIds: [secObjectId], versionId: secPrimaryVersionId, agent: "codex" },
       },
     });
     expect(verifiedRes.status).toBe(200);
@@ -277,66 +372,99 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(verifiedRaw).not.toContain("zip_key");
     const verifiedJson = JSON.parse(verifiedRaw) as {
       result?: {
-        structuredContent?: {
-          objectClassification: { accessPricing: string; authTier: string; envVars: string[] };
-          versionScan: { dependencies: { pip: string[]; npm: string[] } | null };
-          installation: { status: string; argv: string[] | null };
-        };
+        content?: { type: string; text: string }[];
+        structuredContent?: unknown;
       };
     };
-    expect(verifiedJson.result?.structuredContent?.installation.status).toBe("verified");
-    expect(verifiedJson.result?.structuredContent?.installation.argv).toEqual([
-      "npx",
-      "skills",
-      "add",
-      `https://github.com/demo-quant/sec-edgar/tree/${COMMIT_SEC}/skills/edgar`,
-      "-a",
-      "codex",
-    ]);
-    expect(verifiedJson.result?.structuredContent?.versionScan.dependencies).toEqual({
-      pip: ["sec-edgar-downloader"],
-      npm: [],
-    });
+    expect(verifiedJson.result?.structuredContent).toBeUndefined();
+    const verifiedText = verifiedJson.result?.content?.[0]?.text ?? "";
+    expect(verifiedText).toContain("## 1. Capability & Fit");
+    expect(verifiedText).toContain("## 2. Trust & Safety");
+    expect(verifiedText).toContain("## 3. Requirements & Credentials");
+    expect(verifiedText).toContain("## 4. Install & Source");
+    expect(verifiedText).toContain(`npx skills add https://github.com/demo-quant/sec-edgar/tree/${COMMIT_SEC}/skills/edgar -a codex`);
+    expect(verifiedText).toContain("pinned commit");
+    expect(verifiedText).toContain("sec-edgar-downloader");
+    expect(verifiedText).toContain("**Source info**");
 
-    const unscannedRes = await mcpPost(app, {
+    const noAgentRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 101,
+      method: "tools/call",
+      params: {
+        name: "inspect_skills",
+        arguments: { objectIds: [secObjectId], versionId: secPrimaryVersionId },
+      },
+    });
+    const noAgentJson = (await noAgentRes.json()) as {
+      result?: {
+        content?: { text: string }[];
+        structuredContent?: unknown;
+      };
+    };
+    expect(noAgentJson.result?.structuredContent).toBeUndefined();
+    const noAgentText = noAgentJson.result?.content?.[0]?.text ?? "";
+    expect(noAgentText).toContain(`npx skills add https://github.com/demo-quant/sec-edgar/tree/${COMMIT_SEC}/skills/edgar\``);
+
+    const batchRes = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 11,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: unscannedObjectId, agent: "codex" },
+        name: "inspect_skills",
+        arguments: { objectIds: [unscannedObjectId, hostileObjectId, "obj:nonexistent"], agent: "codex" },
       },
     });
-    const unscannedJson = (await unscannedRes.json()) as {
+    const batchJson = (await batchRes.json()) as {
       result?: {
-        structuredContent?: {
-          versionScan: { dependencies: unknown };
-          installation: { status: string; reason: string | null; argv: unknown };
-        };
+        content?: { type: string; text: string }[];
+        structuredContent?: unknown;
       };
     };
-    expect(unscannedJson.result?.structuredContent?.versionScan.dependencies).toBeNull();
-    expect(unscannedJson.result?.structuredContent?.installation.status).toBe("link_only");
-    expect(unscannedJson.result?.structuredContent?.installation.reason).toBe("unsupported_agent");
-    expect(unscannedJson.result?.structuredContent?.installation.argv).toBeNull();
+    expect(batchJson.result?.structuredContent).toBeUndefined();
+    const batchText = batchJson.result?.content?.[0]?.text ?? "";
+    expect(batchText).toContain("npx -y clawhub@latest install");
+    expect(batchText).toContain("--dir .agents/skills");
+    expect(batchText).toContain("## Inspection Errors");
+    expect(batchText).toContain("`obj:nonexistent`: unknown_object");
 
-    const hostileRes = await mcpPost(app, {
+    const geminiRes = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 111,
+      method: "tools/call",
+      params: {
+        name: "inspect_skills",
+        arguments: { objectIds: [unscannedObjectId], agent: "gemini-cli" },
+      },
+    });
+    const geminiJson = (await geminiRes.json()) as {
+      result?: {
+        isError?: boolean;
+        content?: { text: string }[];
+        structuredContent?: unknown;
+      };
+    };
+    expect(geminiJson.result?.isError).not.toBe(true);
+    expect(geminiJson.result?.structuredContent).toBeUndefined();
+    expect(geminiJson.result?.content?.[0]?.text ?? "").toContain("--dir .agents/skills");
+
+    const allFailBatch = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 12,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: hostileObjectId, agent: "codex" },
+        name: "inspect_skills",
+        arguments: { objectIds: ["obj:missing1", "obj:missing2"] },
       },
     });
-    const hostileJson = (await hostileRes.json()) as {
-      result?: {
-        structuredContent?: {
-          installation: { status: string; argv: unknown };
-        };
-      };
+    const allFailJson = (await allFailBatch.json()) as {
+      result?: { isError?: boolean; content: { text: string }[] };
     };
-    expect(hostileJson.result?.structuredContent?.installation.argv).toBeNull();
+    expect(allFailJson.result?.isError).toBe(true);
+    const allFailPayload = JSON.parse(allFailJson.result?.content[0]?.text ?? "{}") as {
+      errors?: { objectId: string }[];
+    };
+    expect(allFailPayload.errors?.map((e) => e.objectId)).toEqual(["obj:missing1", "obj:missing2"]);
   });
 
   it("separates protocol errors from tool errors and enforces Origin, strict schemas, methods, and shared quotas", async () => {
@@ -402,8 +530,8 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       id: 23,
       method: "tools/call",
       params: {
-        name: "get_skill",
-        arguments: { objectId: secObjectId, versionId: "v2" },
+        name: "inspect_skills",
+        arguments: { objectIds: [secObjectId], versionId: "v2" },
       },
     });
     expect(toolErr.status).toBe(200);
@@ -444,9 +572,10 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       );
       expect(r2.status).toBe(200);
       const r2Json = (await r2.json()) as {
-        result?: { structuredContent?: { results: { objectId: string }[] } };
+        result?: { content?: { text: string }[] };
       };
-      expect(r2Json.result?.structuredContent?.results.some((x) => x.objectId === secObjectId)).toBe(true);
+      const r2Payload = JSON.parse(r2Json.result?.content?.[0]?.text ?? "{}") as { results: { objectId: string }[] };
+      expect(r2Payload.results.some((x) => x.objectId === secObjectId)).toBe(true);
 
       const r3 = await mcpPost(
         limited.app,
@@ -462,6 +591,204 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       expect(Number(r3.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
     } finally {
       limited.db.close();
+    }
+  });
+
+  it("paginates safety-filtered search across pages and strips unvalidated methods on link_only inspect", async () => {
+    const db = openV4Db(testDbPath, false);
+    try {
+      const secRow = db
+        .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
+        .get(secObjectId) as { primary_version_id: string };
+      const hostRow = db
+        .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
+        .get(hostileObjectId) as { primary_version_id: string };
+
+      db.prepare(
+        "UPDATE object_versions SET mutation_scope = 'external_mutation', execution_mode = 'runnable_script', scripts_count = 1, analysis_scope = 'static_scripts_only', package_source = 'zip', implementation_quality = 'code_implementation' WHERE version_id = ?",
+      ).run(hostRow.primary_version_id);
+      db.prepare(
+        "UPDATE object_versions SET mutation_scope = 'read_only', execution_mode = 'runnable_script', scripts_count = 1, analysis_scope = 'static_scripts_only', package_source = 'zip', implementation_quality = 'code_implementation' WHERE version_id = ?",
+      ).run(secRow.primary_version_id);
+
+      const mcpHandler = createSkillplexityMcpHandler({
+        db,
+        installResolver: new InstallResolver({
+          fetchProvider: () => Promise.resolve({ status: 404, bodyText: "" }),
+        }),
+        ingressLimiter: new SlidingWindowRateLimiter({ maxRequests: 100, windowMs: 60_000 }),
+        executeSearch: (_query, _filters, page) =>
+          Promise.resolve(
+            page === 1
+              ? {
+                  page,
+                  results: Array.from({ length: 40 }, () => ({
+                    objectId: hostileObjectId,
+                    versionId: hostRow.primary_version_id,
+                    name: "Hostile",
+                    summary: "Mutating",
+                    markets: ["GLOBAL"],
+                    assetClasses: ["stock"],
+                    language: "zh",
+                    accessTier: "free",
+                  })),
+                  hasMore: true,
+                  abstained: false,
+                }
+              : {
+                  page,
+                  results: [
+                    {
+                      objectId: secObjectId,
+                      versionId: secRow.primary_version_id,
+                      name: "SEC EDGAR",
+                      summary: "Safe",
+                      markets: ["US"],
+                      assetClasses: ["stock"],
+                      language: "en",
+                      accessTier: "free",
+                    },
+                  ],
+                  hasMore: false,
+                  abstained: false,
+                },
+          ),
+      });
+
+      const pageSearchRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 30,
+            method: "tools/call",
+            params: {
+              name: "search_skills",
+              arguments: { query: "SEC EDGAR", limit: 5, page: 2 },
+            },
+          }),
+        }),
+      );
+      expect(pageSearchRes.status).toBe(200);
+      const pageSearchJson = (await pageSearchRes.json()) as {
+        result?: { content?: { text: string }[] };
+      };
+      const pageSearchPayload = JSON.parse(pageSearchJson.result?.content?.[0]?.text ?? "{}") as {
+        results: { objectId: string }[];
+        hasMore: boolean;
+        page: number;
+      };
+      expect(pageSearchPayload.results.map((r) => r.objectId)).toEqual([secObjectId]);
+      expect(pageSearchPayload.hasMore).toBe(false);
+      expect(pageSearchPayload.page).toBe(2);
+
+      const pageOneRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 32,
+            method: "tools/call",
+            params: {
+              name: "search_skills",
+              arguments: { query: "SEC EDGAR", limit: 5, page: 1 },
+            },
+          }),
+        }),
+      );
+      expect(pageOneRes.status).toBe(200);
+      const pageOneJson = (await pageOneRes.json()) as {
+        result?: { content?: { text: string }[] };
+      };
+      const pageOnePayload = JSON.parse(pageOneJson.result?.content?.[0]?.text ?? "{}") as {
+        results: { objectId: string }[];
+        hasMore: boolean;
+      };
+      expect(pageOnePayload.results.length).toBeGreaterThan(0);
+      expect(pageOnePayload.hasMore).toBe(true);
+
+      const inspectRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 31,
+            method: "tools/call",
+            params: {
+              name: "inspect_skills",
+              arguments: { objectIds: [secObjectId], agent: "openclaw" },
+            },
+          }),
+        }),
+      );
+      expect(inspectRes.status).toBe(200);
+      const inspectJson = (await inspectRes.json()) as {
+        result?: {
+          content?: { text: string }[];
+          structuredContent?: unknown;
+        };
+      };
+      expect(inspectJson.result?.structuredContent).toBeUndefined();
+      expect(inspectJson.result?.content?.[0]?.text ?? "").not.toContain("stale-mirror.example");
+
+      const orderDocRow = db
+        .prepare("SELECT object_id, primary_version_id, name, summary FROM objects ORDER BY object_id ASC LIMIT 1")
+        .get() as { object_id: string; primary_version_id: string; name: string; summary: string };
+      db.prepare(
+        "UPDATE object_versions SET skill_md = ?, analysis_scope = 'doc_only', scripts_count = 0, execution_mode = 'methodology_guide' WHERE version_id = ?",
+      ).run("Use exchange.create_order() for live trades.", orderDocRow.primary_version_id);
+      const orderInspectRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 33,
+            method: "tools/call",
+            params: {
+              name: "inspect_skills",
+              arguments: { objectIds: [orderDocRow.object_id], agent: "openclaw" },
+            },
+          }),
+        }),
+      );
+      expect(orderInspectRes.status).toBe(200);
+      const orderInspectJson = (await orderInspectRes.json()) as {
+        result?: { content?: { text: string }[] };
+      };
+      const orderText = orderInspectJson.result?.content?.[0]?.text ?? "";
+      expect(orderText).toContain("SKILL.md only (not runtime-tested)");
+      expect(orderText).not.toContain("unverified (bundled scripts not AI-reviewed)");
+
+      db.prepare("UPDATE object_versions SET quick_start_hints = ? WHERE version_id = ?").run(
+        JSON.stringify(['node --eval="process.exitCode=1" dir/run.py']),
+        hostRow.primary_version_id,
+      );
+      const staleInspectRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 34,
+            method: "tools/call",
+            params: {
+              name: "inspect_skills",
+              arguments: { objectIds: [hostileObjectId], agent: "openclaw" },
+            },
+          }),
+        }),
+      );
+      expect(staleInspectRes.status).toBe(200);
+      const staleInspectJson = (await staleInspectRes.json()) as {
+        result?: { content?: { text: string }[] };
+      };
+      expect(staleInspectJson.result?.content?.[0]?.text ?? "").not.toContain("**Quick start**");
+    } finally {
+      db.close();
     }
   });
 });

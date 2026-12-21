@@ -28,6 +28,7 @@ describe("structured access telemetry and event logging", () => {
     expect(classifyClient("curl/8.7.1")).toEqual({ client: "curl" });
     expect(classifyClient("Googlebot/2.1")).toEqual({ client: "bot" });
     expect(classifyClient("Claude-Code-MCP/1.0")).toEqual({ client: "mcp-client" });
+    expect(classifyClient("GeminiCLI/0.1.0")).toEqual({ client: "mcp-client" });
 
     const webHeaders = new Headers({ "x-skillplexity-channel": "web", "user-agent": "Mozilla/5.0" });
     expect(detectChannel(webHeaders)).toBe("web");
@@ -243,16 +244,16 @@ describe("structured access telemetry and event logging", () => {
             jsonrpc: "2.0",
             id: 2,
             method: "tools/call",
-            params: { name: "get_skill", arguments: { objectId: firstObjId } },
+            params: { name: "inspect_skills", arguments: { objectIds: [firstObjId] } },
           }),
         }),
       );
       expect(mcpGetRes.status).toBe(200);
       expect(events.at(-1)).toMatchObject({
-        event: "mcp_get_skill",
+        event: "mcp_inspect_skills",
         channel: "mcp",
-        objectId: firstObjId,
-        found: true,
+        foundCount: 1,
+        errorCount: 0,
         status: 200,
       });
 

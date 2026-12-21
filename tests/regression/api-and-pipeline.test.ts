@@ -59,7 +59,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     optionsSkillId = optRow.skill_id;
 
     wdb
-      .prepare("UPDATE object_versions SET zip_key = ?, file_tree_json = ? WHERE version_id = ?")
+      .prepare("UPDATE object_versions SET zip_key = ?, file_tree = ? WHERE version_id = ?")
       .run(
         testZipPath,
         JSON.stringify([
@@ -208,11 +208,11 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     const customDb = new DatabaseSync(testDbPath);
     const origVer = customDb
-      .prepare("SELECT entry_path, file_tree_json FROM object_versions WHERE version_id = ?")
-      .get(secPrevVersionId) as { entry_path: string; file_tree_json: string };
+      .prepare("SELECT entry_path, file_tree FROM object_versions WHERE version_id = ?")
+      .get(secPrevVersionId) as { entry_path: string; file_tree: string };
     try {
       customDb
-        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree = ? WHERE version_id = ?")
         .run(
           "valuation_skill.md",
           JSON.stringify([
@@ -252,8 +252,8 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
       expect(wrappedCompanionRes.status).toBe(403);
     } finally {
       customDb
-        .prepare("UPDATE object_versions SET entry_path = ?, file_tree_json = ? WHERE version_id = ?")
-        .run(origVer.entry_path, origVer.file_tree_json, secPrevVersionId);
+        .prepare("UPDATE object_versions SET entry_path = ?, file_tree = ? WHERE version_id = ?")
+        .run(origVer.entry_path, origVer.file_tree, secPrevVersionId);
       customDb.close();
     }
 
@@ -379,7 +379,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
         secPrimary,
       );
     wdb
-      .prepare("UPDATE object_versions SET root_dir = 'skills/v2', frontmatter_name = 'sec-edgar' WHERE version_id = ?")
+      .prepare("UPDATE object_versions SET root_dir = 'skills/v2', skill_md = '---\nname: sec-edgar\n---\n# SEC EDGAR v2\n' WHERE version_id = ?")
       .run(secPrimary);
 
     const optPrimary = (
@@ -477,8 +477,8 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
         .prepare(
           `INSERT INTO object_sources (
             object_id, version_id, platform, url, raw_id, author, downloads,
-            stars, forks, license, safety_json, ai_eval_json, fetched_at
-          ) VALUES (?, ?, 'github', ?, '', 'demo-quant', 10, NULL, NULL, 'MIT', NULL, NULL, '2026-12-01T00:00:00Z')`,
+            stars, license, fetched_at
+          ) VALUES (?, ?, 'github', ?, '', 'demo-quant', 10, NULL, 'MIT', '2026-12-01T00:00:00Z')`,
         )
         .run(
           secObjectId,
@@ -486,7 +486,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
           `https://github.com/demo-quant/sec-edgar/blob/${commitV1}/skills/v1/SKILL.md`,
         );
       wdb2
-        .prepare("UPDATE object_versions SET root_dir = 'skills/v1', frontmatter_name = 'sec-edgar' WHERE version_id = ?")
+        .prepare("UPDATE object_versions SET root_dir = 'skills/v1', skill_md = '---\nname: sec-edgar\n---\n# SEC EDGAR v1\n' WHERE version_id = ?")
         .run(secPrevVersionId);
       wdb2.close();
 

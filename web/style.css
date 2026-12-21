@@ -278,6 +278,24 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .report-note { font-size: 12px; color: var(--text-faint); margin-top: 8px; }
 .report-note a { color: var(--accent); }
 
+.risk-banner { border-radius: var(--radius); padding: 12px 16px; margin: 0 0 14px; font-size: 13.5px; line-height: 1.5; border: 1px solid; }
+.risk-banner strong { display: block; margin-bottom: 4px; }
+.risk-banner.suspicious { background: rgba(248, 81, 73, 0.12); border-color: rgba(248, 81, 73, 0.55); color: #ff7b72; }
+.risk-banner.warning { background: rgba(210, 153, 34, 0.12); border-color: rgba(210, 153, 34, 0.55); color: #e3b341; }
+.copy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.skill-card-panel { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 18px; }
+.skill-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.skill-card-title { font-size: 14px; font-weight: 700; color: var(--text); margin: 0; }
+.skill-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.skill-card-sec { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; min-width: 0; }
+.skill-card-sec h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); margin: 0 0 8px; font-weight: 700; }
+.skill-card-dl { margin: 0; display: grid; gap: 6px; font-size: 12.5px; line-height: 1.45; color: var(--text-dim); }
+.skill-card-dl div { min-width: 0; overflow-wrap: anywhere; }
+.skill-card-dl strong { color: var(--text); font-weight: 600; }
+.skill-card-list { margin: 4px 0 0; padding-left: 16px; }
+.skill-card-list li { margin: 2px 0; }
+.skill-card-code { font-family: var(--mono); font-size: 11.5px; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
+
 @media (max-width: 640px) {
   .nav { padding: 10px 14px; gap: 8px 10px; flex-wrap: wrap; }
   .nav-links { order: 3; width: 100%; gap: 6px; flex-wrap: wrap; }

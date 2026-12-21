@@ -22,6 +22,7 @@ const VALID_ASSETS = new Set([
   "fx",
   "macro",
 ]);
+const VALID_EXECUTION_MODES = new Set(["runnable_script", "api_or_cli_guide", "methodology_guide"]);
 const VALID_TYPES = new Set(["tool", "knowledge", "hybrid"]);
 const VALID_FAMILIES = new Set([
   "value",
@@ -38,7 +39,7 @@ const VALID_FAMILIES = new Set([
 const VALID_ACCESS_TIERS = new Set(["free", "free_with_key", "freemium", "paid"]);
 const VALID_LANGUAGES = new Set(["en", "zh", "es", "fr", "ja", "ko", "other"]);
 const VALID_UPDATED = new Set(["1d", "7d", "30d", "90d"]);
-const VALID_SORTS = new Set(["downloads", "quality", "recent"]);
+const VALID_SORTS = new Set(["downloads", "recent"]);
 
 const SAFE_OBJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,159}$/;
 const SAFE_VERSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,159}$/;
@@ -346,12 +347,13 @@ export function helpText(subcommand) {
       "Options:",
       "  --market <value>      CN_A | HK | US | JP | EU | UK | CA | GLOBAL",
       "  --asset <value>       stock | fund_etf | reit | bond | option | futures | commodity | crypto | fx | macro",
-      "  --type <value>        tool | knowledge | hybrid",
+      "  --execution-mode <v>  runnable_script | api_or_cli_guide | methodology_guide",
+      "  --type <value>        tool | knowledge | hybrid (legacy alias)",
       "  --family <value>      value | growth | indexing | quantitative | arbitrage | market-timing | charting | information | alternatives | Neutral",
       "  --access-tier <value> free | free_with_key | freemium | paid",
       "  --lang <value>        en | zh | es | fr | ja | ko | other",
       "  --updated <value>     1d | 7d | 30d | 90d",
-      "  --sort <value>        downloads | quality | recent (browse mode)",
+      "  --sort <value>        downloads | recent (browse mode)",
       "  --limit <1..50>       Number of results per page (default: 10)",
       "  --page <n>            1-based page number (1..10 in search mode, 1..500 in browse mode)",
       "  --json                Output raw JSON response",
@@ -460,6 +462,7 @@ export function parseCliArgs(argv, env = process.env) {
       query: "",
       market: undefined,
       assetClass: undefined,
+      executionMode: undefined,
       contentType: undefined,
       family: undefined,
       accessTier: undefined,
@@ -507,6 +510,9 @@ export function parseCliArgs(argv, env = process.env) {
           case "--asset":
           case "--asset-class":
             opts.assetClass = parseStrictEnum(flag, nextVal(), VALID_ASSETS);
+            break;
+          case "--execution-mode":
+            opts.executionMode = parseStrictEnum(flag, nextVal(), VALID_EXECUTION_MODES);
             break;
           case "--type":
           case "--content-type":
@@ -926,6 +932,7 @@ export async function runCli(argv, io = {}) {
       if (opts.query) params.set("q", opts.query);
       if (opts.market) params.set("market", opts.market);
       if (opts.assetClass) params.set("assetClass", opts.assetClass);
+      if (opts.executionMode) params.set("executionMode", opts.executionMode);
       if (opts.contentType) params.set("contentType", opts.contentType);
       if (opts.family) params.set("family", opts.family);
       if (opts.accessTier) params.set("accessTier", opts.accessTier);

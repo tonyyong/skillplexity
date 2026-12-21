@@ -23,7 +23,7 @@ export const KEEP_EXT = new Set([
   ".vue", ".svelte", ".astro", ".elm", ".ex", ".exs", ".erl", ".hrl", ".dart", ".gradle",
   ".asm", ".s", ".v", ".sv", ".vhd", ".vhdl",
 
-  ".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".asciidoc", ".org", ".tex", ".wiki",
+  ".md", ".mdx", ".markdown", ".txt", ".rst", ".prompt", ".adoc", ".asciidoc", ".org", ".tex", ".wiki",
 
   ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".config", ".properties",
   ".env", ".xml", ".editorconfig", ".gitignore", ".gitattributes", ".npmrc", ".nvmrc",
@@ -88,12 +88,20 @@ export function normalizeForChecksum(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/[ \t]+$/gm, "").trim();
 }
 
+export function isMarkdownEntryPath(p: string | null | undefined): boolean {
+  if (!p) return false;
+  const clean = p.trim().split("?")[0]?.split("#")[0] ?? "";
+  return /\.(?:md|markdown)$/i.test(clean);
+}
+
 export function findSkillMdPath(paths: string[], entryHint?: string | null): string | null {
-  if (entryHint) {
+  if (entryHint && isMarkdownEntryPath(entryHint)) {
     const h = entryHint.toLowerCase();
-    const exact = paths.find((p) => p.toLowerCase() === h);
+    const exact = paths.find((p) => isMarkdownEntryPath(p) && p.toLowerCase() === h);
     if (exact) return exact;
-    const byBase = paths.find((p) => (p.split("/").pop() || "").toLowerCase() === h);
+    const byBase = paths.find(
+      (p) => isMarkdownEntryPath(p) && (p.split("/").pop() || "").toLowerCase() === h,
+    );
     if (byBase) return byBase;
   }
   if (paths.includes("SKILL.md")) return "SKILL.md";

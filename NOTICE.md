@@ -4,7 +4,7 @@
 
 The **MIT License** in [`LICENSE`](./LICENSE) covers **only** the original software, database schema, taxonomy definitions, search engine, pipeline code, frontend interface, and documentation created by the Skillplexity project.
 
-Skillplexity is an **indexing, classification, and discovery engine** for publicly listed investment AI agent skills across public platforms (such as GitHub, ClawHub, SkillHub, and SkillsMP).
+Skillplexity is an **indexing, classification, and discovery engine** for publicly listed investment AI agent skills across public platforms (such as GitHub, SkillHub, ClawHub, ModelScope, Skills.sh, and AgentSkill.sh).
 
 * **Ownership**: All third-party `SKILL.md` files, bundled scripts, assets, and upstream descriptions remain the intellectual property of their respective authors and are governed by their original upstream licenses.
 * **No Sub-Licensing**: Indexing a skill in Skillplexity does **not** re-license that skill under the MIT License or claim any affiliation with, endorsement by, or ownership over the upstream project.

@@ -20,17 +20,25 @@ import {
 import { GeminiV3Client } from "../core/gemini-client.js";
 import { extractFrontmatterSignals } from "../core/version-resolver.js";
 import {
+  computeObjectStars,
   deriveLegacyAuthTier,
   deriveLegacyContentType,
   getV4TableColumns,
+  hasTable,
   isV4CleanDb,
   normalizeV4Markets,
   parseStringArray,
   parseV4Credentials,
   parseV4PackageDependencies,
+  projectSkillCardFromV4,
   type V4ObjectRow,
   type V4VersionRow,
 } from "../core/schema-v4.js";
+import {
+  deriveInstallSummaryFromSources,
+  filterUserFacingConfigEnvVars,
+  normalizeDataProviders,
+} from "../core/skill-card.js";
 import {
   HybridSearchEngine,
   tokenizeForFts,
@@ -109,7 +117,7 @@ function splitAddedCounts(raw: Record<string, unknown>): {
 function normalizeUpdateReport(input: unknown): Record<string, unknown> {
   const raw = asPlainObject(input);
   const { addedCount, newCount, updatedCount } = splitAddedCounts(raw);
-  const isV3Incremental = raw.pipeline === "daily-refresh-v3";
+  const isV3Incremental = raw.pipeline === "daily-refresh-v3" || raw.pipeline === "daily-refresh-v4";
   const rawDeleted = Array.isArray(raw.deleted) ? (raw.deleted as unknown[]).filter(isPlainObject) : null;
   const hasInvalidDeleted = Array.isArray(raw.deleted) && rawDeleted !== null && rawDeleted.length !== raw.deleted.length;
   if (!rawDeleted) {
@@ -336,7 +344,12 @@ function authModesFromTier(tier: string): string[] {
   return ["none"];
 }
 
-function cardToSearchResult(card: V3ObjectCard, likelihood?: number): Record<string, unknown> {
+function cardToSearchResult(
+  card: V3ObjectCard,
+  likelihood?: number,
+  rankScore?: number,
+  demotedReason?: string[],
+): Record<string, unknown> {
   return {
     objectId: card.objectId,
     primarySkillId: card.primarySkillId,
@@ -347,9 +360,19 @@ function cardToSearchResult(card: V3ObjectCard, likelihood?: number): Record<str
     summary: card.summary,
     downloads: card.downloads,
     installs: card.installs,
+    ...(card.stars !== undefined ? { stars: card.stars } : {}),
     language: card.language,
     qualityScore: card.qualityScore,
     ...(likelihood !== undefined ? { likelihood: Number(likelihood.toFixed(3)) } : {}),
+    ...(rankScore !== undefined ? { rankScore: Number(rankScore.toFixed(3)) } : {}),
+    ...(demotedReason && demotedReason.length > 0 ? { demotedReason } : {}),
+    ...(card.executionMode !== undefined ? { executionMode: card.executionMode } : {}),
+    ...(card.dataInput !== undefined ? { dataInput: card.dataInput } : {}),
+    ...(card.families.length > 0 ? { investmentPhilosophy: card.families } : {}),
+    ...(card.implementationQuality !== undefined ? { implementationQuality: card.implementationQuality } : {}),
+    ...(card.liveTrading === "live_broker_order" || card.liveTrading === "paper_or_backtest"
+      ? { liveTrading: card.liveTrading }
+      : {}),
     versions: Array.from({ length: card.versionCount }, (_, i) => ({
       versionId: i === 0 ? card.primaryVersionId : `v${i + 1}`,
     })),
@@ -386,7 +409,7 @@ function mimeForPath(filePath: string): string {
 function mapV4VersionToLegacyRow(v: V4VersionRow): VersionRow {
   const pkgs = parseV4PackageDependencies(v.package_dependencies);
   const outboundHosts = parseStringArray(v.outbound_hosts);
-  const providers = parseStringArray(v.data_providers);
+  const providers = normalizeDataProviders(parseStringArray(v.data_providers));
   const creds = parseV4Credentials(v.credentials);
   const accessProfile = JSON.stringify({
     schema_version: "skill-access@1",
@@ -435,9 +458,14 @@ function resolveObjectAndVersion(
       .prepare("SELECT * FROM objects WHERE object_id = ?")
       .get(idOrObjectId) as V4ObjectRow | undefined;
     if (!rawObj) {
-      const verDirect = db
+      let verDirect = db
         .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
-        .get(idOrObjectId) as { object_id: string; version_id: string } | undefined;
+        .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined;
+      if (!verDirect && hasTable(db, "skill_aliases")) {
+        verDirect = db
+          .prepare("SELECT object_id, version_id FROM skill_aliases WHERE skill_id = ? LIMIT 1")
+          .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined;
+      }
       if (!verDirect) return null;
       objectId = verDirect.object_id;
       if (!mappedVersionId && verDirect.version_id) mappedVersionId = verDirect.version_id;
@@ -581,7 +609,7 @@ function getFacetsForObject(db: DatabaseSync, objectId: string, versionId?: stri
     const envVars = [
       ...new Set([
         ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
-        ...parseStringArray(row.config_env_vars),
+        ...filterUserFacingConfigEnvVars(parseStringArray(row.config_env_vars)),
       ]),
     ].sort();
     map.set("env_var", envVars);
@@ -628,8 +656,12 @@ const SPA_CSP =
 interface QuerySearchExecution {
   cards: V3ObjectCard[];
   likelihoodById: Map<string, number>;
+  rankScoreById?: Map<string, number>;
+  demotedReasonById?: Map<string, string[]>;
   nearMatchCards?: V3ObjectCard[];
   nearMatchLikelihoodById?: Map<string, number>;
+  nearMatchRankScoreById?: Map<string, number>;
+  nearMatchDemotedReasonById?: Map<string, string[]>;
   page: number;
   limit: number;
   total: number;
@@ -824,7 +856,24 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/health", (c) => {
-    const count = (db.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
+    let count: number;
+    if (isV4CleanDb(db)) {
+      const verCols = getV4TableColumns(db, "object_versions");
+      const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
+      count = (
+        db
+          .prepare(
+            `SELECT count(*) AS c FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock'`,
+          )
+          .get() as { c: number }
+      ).c;
+    } else {
+      count = (
+        db.prepare(`SELECT count(*) AS c FROM objects o WHERE ${getV3PublicVisibleClause(db)}`).get() as {
+          c: number;
+        }
+      ).c;
+    }
     return c.json({
       ok: true,
       engine: "skill-library-v3",
@@ -928,6 +977,12 @@ export function createV3App(opts: V3AppOptions = {}): {
           sr.items.map((h) => h.objectId),
         );
         const likelihoodById = new Map(sr.items.map((h) => [h.objectId, h.likelihood]));
+        const rankScoreById = new Map<string, number>();
+        const demotedReasonById = new Map<string, string[]>();
+        for (const h of sr.items) {
+          if (h.rankScore !== undefined) rankScoreById.set(h.objectId, h.rankScore);
+          if (h.demotedReason && h.demotedReason.length > 0) demotedReasonById.set(h.objectId, h.demotedReason);
+        }
         const nearMatchCards =
           sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
             ? hydrateV3CardsByIds(
@@ -939,11 +994,29 @@ export function createV3App(opts: V3AppOptions = {}): {
           sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
             ? new Map(sr.nearMatches.map((h) => [h.objectId, h.likelihood]))
             : undefined;
+        const nearMatchRankScoreById =
+          sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
+            ? new Map(
+                sr.nearMatches
+                  .filter((h): h is typeof h & { rankScore: number } => h.rankScore !== undefined)
+                  .map((h) => [h.objectId, h.rankScore]),
+              )
+            : undefined;
+        const nearMatchDemotedReasonById =
+          sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
+            ? new Map(
+                sr.nearMatches
+                  .filter((h): h is typeof h & { demotedReason: string[] } => Boolean(h.demotedReason?.length))
+                  .map((h) => [h.objectId, h.demotedReason]),
+              )
+            : undefined;
         return {
           cards,
           likelihoodById,
+          rankScoreById,
+          demotedReasonById,
           ...(nearMatchCards && nearMatchCards.length > 0
-            ? { nearMatchCards, nearMatchLikelihoodById }
+            ? { nearMatchCards, nearMatchLikelihoodById, nearMatchRankScoreById, nearMatchDemotedReasonById }
             : {}),
           page: sr.page,
           limit: sr.pageSize,
@@ -1016,6 +1089,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         db,
         ftsIds.map((r) => r.object_id),
       ).filter((c) => {
+        if (filters.executionMode && c.executionMode !== filters.executionMode) return false;
         if (filters.contentType && c.contentType !== filters.contentType) return false;
         if (filters.authTier && c.authTier !== filters.authTier) return false;
         if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
@@ -1042,7 +1116,18 @@ export function createV3App(opts: V3AppOptions = {}): {
     }
     const sqlClauses = ["objects_fts MATCH ?", getV3PublicVisibleClause(db)];
     const sqlParams: (string | number)[] = [expr];
-    if (filters.contentType) {
+    if (filters.executionMode) {
+      const mappedLegacy =
+        filters.executionMode === "runnable_script"
+          ? "tool"
+          : filters.executionMode === "methodology_guide"
+            ? "knowledge"
+            : filters.executionMode === "api_or_cli_guide"
+              ? "hybrid"
+              : filters.executionMode;
+      sqlClauses.push("o.content_type = ?");
+      sqlParams.push(mappedLegacy);
+    } else if (filters.contentType) {
       sqlClauses.push("o.content_type = ?");
       sqlParams.push(filters.contentType);
     }
@@ -1118,11 +1203,11 @@ export function createV3App(opts: V3AppOptions = {}): {
     const page = q ? Math.min(MAX_SEARCH_PAGE, rawPage) : Math.min(MAX_BROWSE_PAGE, rawPage);
     const limit = Math.max(1, Math.min(50, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
     const sortParam = c.req.query("sort");
-    const sort: "downloads" | "quality" | "recent" =
-      sortParam === "quality" || sortParam === "recent" ? sortParam : "downloads";
+    const sort: "downloads" | "recent" = sortParam === "recent" ? "recent" : "downloads";
 
     const filters: SearchFilters = {
       market: c.req.query("market") || undefined,
+      executionMode: c.req.query("executionMode") || undefined,
       contentType: c.req.query("contentType") || undefined,
       family: c.req.query("family") || undefined,
       authTier: c.req.query("authTier") || undefined,
@@ -1133,6 +1218,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     };
     const activeFilters = compactFilters({
       market: filters.market,
+      executionMode: filters.executionMode,
       contentType: filters.contentType,
       family: filters.family,
       authTier: filters.authTier,
@@ -1229,7 +1315,26 @@ export function createV3App(opts: V3AppOptions = {}): {
       ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
       ...(out.stage1Ms !== undefined ? { stage1Ms: out.stage1Ms } : {}),
       ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
-      data: out.cards.map((card) => cardToSearchResult(card, out.likelihoodById.get(card.objectId))),
+      ...(out.nearMatchCards && out.nearMatchCards.length > 0
+        ? {
+            nearMatches: out.nearMatchCards.map((card) =>
+              cardToSearchResult(
+                card,
+                out.nearMatchLikelihoodById?.get(card.objectId),
+                out.nearMatchRankScoreById?.get(card.objectId),
+                out.nearMatchDemotedReasonById?.get(card.objectId),
+              ),
+            ),
+          }
+        : {}),
+      data: out.cards.map((card) =>
+        cardToSearchResult(
+          card,
+          out.likelihoodById.get(card.objectId),
+          out.rankScoreById?.get(card.objectId),
+          out.demotedReasonById?.get(card.objectId),
+        ),
+      ),
     });
   };
 
@@ -1243,13 +1348,21 @@ export function createV3App(opts: V3AppOptions = {}): {
       telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "objects_resolve", found: false }, { status: 400, latencyMs: Date.now() - t0 });
       return c.json({ error: "Missing skillId" }, 400);
     }
-    const leg = isV4CleanDb(db)
-      ? (db
-          .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
-          .get(skillId) as { object_id: string; version_id: string | null } | undefined)
-      : (db
-          .prepare("SELECT object_id, version_id FROM legacy_id_map WHERE skill_id = ?")
-          .get(skillId) as { object_id: string; version_id: string | null } | undefined);
+    let leg: { object_id: string; version_id: string | null } | undefined;
+    if (isV4CleanDb(db)) {
+      leg = db
+        .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
+        .get(skillId) as { object_id: string; version_id: string | null } | undefined;
+      if (!leg && hasTable(db, "skill_aliases")) {
+        leg = db
+          .prepare("SELECT object_id, version_id FROM skill_aliases WHERE skill_id = ? LIMIT 1")
+          .get(skillId) as { object_id: string; version_id: string | null } | undefined;
+      }
+    } else {
+      leg = db
+        .prepare("SELECT object_id, version_id FROM legacy_id_map WHERE skill_id = ?")
+        .get(skillId) as { object_id: string; version_id: string | null } | undefined;
+    }
     if (!leg) {
       telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "objects_resolve", skillId, found: false }, { status: 404, latencyMs: Date.now() - t0 });
       return c.json({ error: "Not found" }, 404);
@@ -1266,12 +1379,15 @@ export function createV3App(opts: V3AppOptions = {}): {
       return limited;
     }
     const objectId = c.req.param("objectId") ?? "";
-    const resolved = resolveObjectAndVersion(db, objectId);
+    const versionIdParam = c.req.query("versionId") || undefined;
+    const agentParam = c.req.query("agent") || undefined;
+    const requestedAgent = agentParam && isSupportedAgent(agentParam) ? agentParam : undefined;
+    const resolved = resolveObjectAndVersion(db, objectId, versionIdParam);
     if (!resolved) {
       telemetry.emitFromHeaders("skill_view", c.req.raw.headers, { route: "object", objectId, found: false }, { status: 404, latencyMs: Date.now() - t0 });
       return c.json({ error: "Object not found" }, 404);
     }
-    const { obj, allVersions } = resolved;
+    const { obj, version: primaryVersion, allVersions } = resolved;
     const sources = db
       .prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY stars DESC, downloads DESC")
       .all(obj.object_id) as unknown as SourceRow[];
@@ -1284,6 +1400,39 @@ export function createV3App(opts: V3AppOptions = {}): {
       platformsByVer.set(s.version_id, arr);
     }
 
+    let skillCard: ReturnType<typeof projectSkillCardFromV4> | null = null;
+    let objectStars = computeObjectStars(activeSources);
+    if (isV4CleanDb(db)) {
+      const objRow = db
+        .prepare("SELECT * FROM objects WHERE object_id = ?")
+        .get(obj.object_id) as V4ObjectRow | undefined;
+      const verRow = db
+        .prepare("SELECT * FROM object_versions WHERE object_id = ? AND version_id = ?")
+        .get(obj.object_id, primaryVersion.version_id) as V4VersionRow | undefined;
+      if (objRow && verRow) {
+        const storedStars = (objRow as V4ObjectRow & { stars?: number }).stars;
+        if (typeof storedStars === "number" && storedStars > 0) objectStars = storedStars;
+        skillCard = projectSkillCardFromV4(objRow, verRow, activeSources, requestedAgent ?? null);
+      }
+    }
+    const primaryFiles = parseJsonSafe<PackageFileItem[]>(primaryVersion.file_tree_json, []);
+    const installMethods = skillCard
+      ? skillCard.install.methods
+      : deriveInstallSummaryFromSources(
+          activeSources.map((s) => ({
+            versionId: s.version_id,
+            platform: s.platform,
+            url: s.url,
+            rawId: s.raw_id,
+            author: s.author,
+            stars: s.stars,
+            downloads: s.downloads,
+          })),
+          primaryVersion.version_id,
+          requestedAgent ?? null,
+          obj.name,
+        ).methods;
+
     telemetry.emitFromHeaders(
       "skill_view",
       c.req.raw.headers,
@@ -1295,10 +1444,18 @@ export function createV3App(opts: V3AppOptions = {}): {
       objectId: obj.object_id,
       name: obj.name,
       author: obj.author || null,
+      language: obj.language || "en",
+      firstSeen: obj.first_seen || null,
+      primarySkillId: primaryVersion.skill_id,
+      hasSkillMd: Boolean(primaryVersion.skill_md),
       groupKind: obj.group_kind,
       primaryVersionId: obj.primary_version_id,
       downloads: obj.downloads,
       installs: obj.installs,
+      stars: objectStars,
+      ...(skillCard ? { skillCard } : {}),
+      installMethods,
+      files: primaryFiles,
       links: parseJsonSafe<unknown[]>(obj.links_json, []),
       decisionMeta: parseJsonSafe<Record<string, unknown>>(obj.decision_meta_json, {}),
       versions: allVersions.map((v) => ({
@@ -1620,9 +1777,13 @@ export function createV3App(opts: V3AppOptions = {}): {
     const facets = getFacetsForObject(db, obj.object_id, version.version_id);
     const files = parseJsonSafe<PackageFileItem[]>(version.file_tree_json, []);
     const fp = parseJsonSafe<Record<string, unknown>>(version.fingerprint_json, {});
-    const allObjSources = db
-      .prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY stars DESC, downloads DESC")
-      .all(obj.object_id) as unknown as SourceRow[];
+    const allObjSources = installResolver.filterActiveSources(
+      db,
+      obj.object_id,
+      db
+        .prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY stars DESC, downloads DESC")
+        .all(obj.object_id) as unknown as SourceRow[],
+    );
     const verSources = allObjSources.filter((s) => s.version_id === version.version_id);
     const sources = verSources.length > 0 ? verSources : allObjSources;
 
@@ -1908,9 +2069,16 @@ export function createV3App(opts: V3AppOptions = {}): {
     telemetry,
     executeSearch: async (query, filters, page, limit): Promise<SearchExecutionResult> => {
       const out = await executeQuerySearch(query, filters, page, limit);
-      const mapCards = (cards: V3ObjectCard[], scoreMap: Map<string, number>) =>
+      const mapCards = (
+        cards: V3ObjectCard[],
+        scoreMap: Map<string, number>,
+        rankMap?: Map<string, number>,
+        demotedMap?: Map<string, string[]>,
+      ) =>
         cards.map((card) => {
           const likelihood = scoreMap.get(card.objectId);
+          const rankScore = rankMap?.get(card.objectId);
+          const demotedReason = demotedMap?.get(card.objectId);
           return {
             objectId: card.objectId,
             versionId: card.primaryVersionId,
@@ -1921,14 +2089,21 @@ export function createV3App(opts: V3AppOptions = {}): {
             accessTier: card.accessTier,
             language: card.language,
             ...(likelihood !== undefined ? { likelihood: Number(likelihood.toFixed(3)) } : {}),
+            ...(rankScore !== undefined ? { rankScore: Number(rankScore.toFixed(3)) } : {}),
+            ...(demotedReason && demotedReason.length > 0 ? { demotedReason } : {}),
           };
         });
       const nearMatches =
         out.nearMatchCards && out.nearMatchCards.length > 0
-          ? mapCards(out.nearMatchCards, out.nearMatchLikelihoodById ?? new Map<string, number>())
+          ? mapCards(
+              out.nearMatchCards,
+              out.nearMatchLikelihoodById ?? new Map<string, number>(),
+              out.nearMatchRankScoreById,
+              out.nearMatchDemotedReasonById,
+            )
           : undefined;
       return {
-        results: mapCards(out.cards, out.likelihoodById),
+        results: mapCards(out.cards, out.likelihoodById, out.rankScoreById, out.demotedReasonById),
         ...(nearMatches && nearMatches.length > 0 ? { nearMatches } : {}),
         page: out.page,
         hasMore: out.hasMore,

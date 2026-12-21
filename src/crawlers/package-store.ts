@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,8 @@ export interface PersistedZip {
 
 export function persistZip(id: string, buf: Uint8Array): PersistedZip {
   fs.mkdirSync(packagesDir(), { recursive: true });
-  const name = `${safeId(id)}.zip`;
+  const sha12 = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
+  const name = `${safeId(id)}-${sha12}.zip`;
   const abs = path.join(packagesDir(), name);
   fs.writeFileSync(abs, buf);
   return { zipPath: `data/corpus/packages/${name}`, zipSize: buf.byteLength };

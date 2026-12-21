@@ -6,17 +6,21 @@ import { formatEmbeddingDocument } from "./gemini-client.js";
 import { tokenizeForFts, type SearchDocumentSummary } from "./search-engine.js";
 import {
   capCardRuntimeArrays,
+  cleanCardWarnings,
   deriveInstallSummaryFromSources,
+  filterUserFacingConfigEnvVars,
   isLowTrustMirrorUrl,
   MAX_DRIFT_NOTE_CHARS,
   MAX_EXPECTED_INPUT_CHARS,
   MAX_EXPECTED_OUTPUT_CHARS,
-  MAX_SAMPLE_INPUT_CHARS,
   MAX_SECURITY_NOTE_CHARS,
   MAX_SUMMARY_CHARS,
   normalizeDataInput,
+  normalizeDataProviders,
   normalizeImplQuality,
+  reconcileCredentials,
   resolveUpstreamUpdatedAt,
+  sanitizeQuickStartHint,
   SKILL_CARD_SCHEMA_VERSION,
   truncateAtWordBoundary,
   type ExternalDependencies,
@@ -66,7 +70,7 @@ export const INVESTMENT_PHILOSOPHY_TAXONOMY = [
   {
     id: "quantitative",
     description:
-      "quantitative investing, multi-factor models, systematic stock screening, statistical/algorithmic strategy backtesting, risk parity, mean-variance optimization",
+      "quantitative investing, multi-factor models, statistical or algorithmic trading strategies, systematic backtesting, risk parity, mean-variance or mathematical portfolio optimization",
   },
   {
     id: "arbitrage",
@@ -82,7 +86,8 @@ export const INVESTMENT_PHILOSOPHY_TAXONOMY = [
   },
   {
     id: "information",
-    description: "news intelligence, filings monitoring, transcripts, sentiment, whale/insider/social tracking",
+    description:
+      "news intelligence, regulatory filings monitoring, earnings transcripts, sentiment analysis, whale/insider/social tracking (not raw market-quote or financial-statement data API wrappers)",
   },
   {
     id: "alternatives",
@@ -118,6 +123,55 @@ export type V4ImplQuality = (typeof V4_IMPL_QUALITIES)[number];
 
 export const V4_SECURITY_STATUSES = ["clean", "suspicious", "uninspected"] as const;
 export type V4SecurityStatus = (typeof V4_SECURITY_STATUSES)[number];
+
+export const V4_LANGUAGES = ["en", "zh", "ja", "ko", "es", "fr", "other"] as const;
+export type V4Language = (typeof V4_LANGUAGES)[number];
+
+const FENCED_CODE_RE = /```[\s\S]*?```/g;
+const INLINE_CODE_RE = /`[^`\n]+`/g;
+const HANGUL_RE = /[\uac00-\ud7af]/g;
+const KANA_RE = /[\u3041-\u3096\u30a1-\u30fa]/g;
+const HAN_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
+const PT_WORDS_RE =
+  /\b(?:não|ção|ções|com|dos|das|uma|pelo|pela|mercado|carteira|investimento|estratégia|risco|financeiro|ações|múltiplos)\b/g;
+const PT_ACCENTS_RE = /[ãõçê]/gi;
+const FR_WORDS_RE =
+  /\b(?:avec|pour|dans|les|des|une|sur|par|sont|être|données|marché|portefeuille|stratégie|risque|financier|action|actions)\b/g;
+const FR_ACCENTS_RE = /[àâçéèêëîïôùûüœæ]/gi;
+const ES_WORDS_RE =
+  /\b(?:para|con|los|las|del|una|por|como|datos|mercado|cartera|inversión|estrategia|riesgo|financiero|acciones)\b/g;
+const ES_ACCENTS_RE = /[áéíóúñ¿¡]/gi;
+const OTHER_SCRIPTS_RE = /[\u0400-\u04ff\u0600-\u06ff\u0900-\u097f\u0e00-\u0e7f]/g;
+
+export function detectSkillLanguage(name: string, skillMd: string): V4Language {
+  const safeName = name || "";
+  const body = (skillMd || "").replace(FENCED_CODE_RE, " ").replace(INLINE_CODE_RE, " ");
+  const nHangul = (safeName.match(HANGUL_RE) ?? []).length;
+  const nKana = (safeName.match(KANA_RE) ?? []).length;
+  const nHan = (safeName.match(HAN_RE) ?? []).length;
+  const bHangul = (body.match(HANGUL_RE) ?? []).length;
+  const bKana = (body.match(KANA_RE) ?? []).length;
+  const bHan = (body.match(HAN_RE) ?? []).length;
+
+  if (nHangul >= 2 || (bHangul >= 12 && bHangul >= bKana && bHangul >= bHan)) return "ko";
+  if (nKana >= 2) return "ja";
+  if (bKana >= 12 && (bHan < 40 || bKana >= bHan * 0.15)) return "ja";
+  if (nHan >= 2 || bHan >= 12) return "zh";
+
+  const combined = `${safeName}\n${body}`;
+  const lower = combined.toLowerCase();
+  const ptHits = (lower.match(PT_WORDS_RE) ?? []).length;
+  const ptAcc = (combined.match(PT_ACCENTS_RE) ?? []).length;
+  const frHits = (lower.match(FR_WORDS_RE) ?? []).length;
+  const frAcc = (combined.match(FR_ACCENTS_RE) ?? []).length;
+  const esHits = (lower.match(ES_WORDS_RE) ?? []).length;
+  const esAcc = (combined.match(ES_ACCENTS_RE) ?? []).length;
+  if (ptHits >= 5 && ptAcc >= 2 && ptHits >= esHits) return "other";
+  if (frHits >= 8 && frAcc >= 3 && frHits > esHits) return "fr";
+  if (esHits >= 8 && esAcc >= 2 && esHits > frHits) return "es";
+  if ((combined.match(OTHER_SCRIPTS_RE) ?? []).length >= 15) return "other";
+  return "en";
+}
 
 export const V4_MUTATION_SCOPES = ["read_only", "local_write", "external_mutation", "unverified"] as const;
 export type V4MutationScope = (typeof V4_MUTATION_SCOPES)[number];
@@ -164,7 +218,6 @@ export interface V4VersionRow {
   asset_classes: string;
   investment_philosophy: string;
   expected_input: string;
-  sample_input: string;
   expected_output: string;
   capabilities: string;
   limitations: string;
@@ -279,7 +332,6 @@ export function initV4Schema(db: DatabaseSync): void {
       asset_classes TEXT NOT NULL DEFAULT '[]',
       investment_philosophy TEXT NOT NULL DEFAULT '["Neutral"]',
       expected_input TEXT NOT NULL DEFAULT '' CHECK (length(expected_input) <= ${MAX_EXPECTED_INPUT_CHARS}),
-      sample_input TEXT NOT NULL DEFAULT '' CHECK (length(sample_input) <= ${MAX_SAMPLE_INPUT_CHARS}),
       expected_output TEXT NOT NULL DEFAULT '' CHECK (length(expected_output) <= ${MAX_EXPECTED_OUTPUT_CHARS}),
       capabilities TEXT NOT NULL DEFAULT '[]',
       limitations TEXT NOT NULL DEFAULT '[]',
@@ -351,6 +403,13 @@ export function initV4Schema(db: DatabaseSync): void {
       run_date TEXT PRIMARY KEY,
       generated_at TEXT NOT NULL,
       report_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS skill_aliases (
+      skill_id TEXT PRIMARY KEY,
+      object_id TEXT NOT NULL,
+      version_id TEXT,
+      FOREIGN KEY (object_id) REFERENCES objects(object_id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS meta (
@@ -431,9 +490,6 @@ export function initV4Schema(db: DatabaseSync): void {
   if (!verCols.has("expected_input")) {
     db.exec("ALTER TABLE object_versions ADD COLUMN expected_input TEXT NOT NULL DEFAULT '';");
   }
-  if (!verCols.has("sample_input")) {
-    db.exec("ALTER TABLE object_versions ADD COLUMN sample_input TEXT NOT NULL DEFAULT '';");
-  }
   if (!verCols.has("expected_output")) {
     db.exec("ALTER TABLE object_versions ADD COLUMN expected_output TEXT NOT NULL DEFAULT '';");
   }
@@ -463,6 +519,17 @@ export function initV4Schema(db: DatabaseSync): void {
   }
   if (!verCols.has("security_note")) {
     db.exec("ALTER TABLE object_versions ADD COLUMN security_note TEXT NOT NULL DEFAULT '';");
+  }
+  if (verCols.has("sample_input")) {
+    db.exec("BEGIN;");
+    try {
+      db.exec("ALTER TABLE object_versions DROP COLUMN sample_input;");
+      db.exec("COMMIT;");
+      invalidateTableColumnsCache(db);
+    } catch (err) {
+      db.exec("ROLLBACK;");
+      throw err;
+    }
   }
   const ftsCols = new Set(
     (db.prepare("PRAGMA table_info(objects_fts)").all() as { name: string }[]).map((r) => r.name),
@@ -504,7 +571,7 @@ export function initV4Schema(db: DatabaseSync): void {
         const envVars = [
           ...new Set([
             ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
-            ...parseStringArray(r.config_env_vars),
+            ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
           ]),
         ];
         upsertV4FtsRow(db, {
@@ -535,12 +602,30 @@ export function initV4Schema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_v4_versions_clean_sha ON object_versions(clean_package_sha256);
     CREATE INDEX IF NOT EXISTS idx_v4_sources_obj ON object_sources(object_id);
     CREATE INDEX IF NOT EXISTS idx_v4_excluded_url ON excluded_fingerprints(source_url);
+    CREATE INDEX IF NOT EXISTS idx_skill_aliases_object ON skill_aliases(object_id);
     INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', 'v4-clean');
   `);
 }
 
 export function openV4Db(dbPath: string, readOnly = false): DatabaseSync {
   if (!readOnly) {
+    if (fs.existsSync(dbPath)) {
+      const probe = new DatabaseSync(dbPath, { readOnly: true });
+      let isLegacyV3 = false;
+      try {
+        const hasFacets = Boolean(
+          probe.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'object_facets'").get(),
+        );
+        if (hasFacets && !isV4CleanDb(probe)) {
+          isLegacyV3 = true;
+        }
+      } finally {
+        probe.close();
+      }
+      if (isLegacyV3) {
+        throw new Error(`Refusing to open legacy v3 database with openV4Db in write mode: ${dbPath}`);
+      }
+    }
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
   const db = new DatabaseSync(dbPath, { readOnly });
@@ -548,6 +633,16 @@ export function openV4Db(dbPath: string, readOnly = false): DatabaseSync {
     initV4Schema(db);
   }
   return db;
+}
+
+export function hasTable(db: DatabaseSync, tableName: string): boolean {
+  try {
+    return Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName),
+    );
+  } catch {
+    return false;
+  }
 }
 
 const v4DbCache = new WeakMap<DatabaseSync, boolean>();
@@ -589,8 +684,17 @@ export function parseV4Credentials(raw: string | null | undefined): SkillCardCre
       const rec = item as Record<string, unknown>;
       if (typeof rec.provider !== "string" || !rec.provider.trim()) continue;
       const rationale = typeof rec.rationale === "string" ? rec.rationale : "";
+      const rationaleImpliesOptional =
+        /\b(?:optional|fail[- ]open|works?\s+(?:keyless|without)|skipped\s+automatically\s+without)\b/i.test(
+          rationale,
+        );
+      const rationaleStartsOptional =
+        /^\s*(?:optional|fail[- ]open|works?\s+(?:keyless|without)|skipped\s+automatically\s+without)\b/i.test(
+          rationale,
+        );
+      const rationaleStatesRequired = /\b(?:required|mandatory|must)\b/i.test(rationale);
       const requiredByRationale =
-        /^\s*(?:required|mandatory|must)\b/i.test(rationale) && !/\boptional\b/i.test(rationale);
+        /^\s*(?:required|mandatory|must)\b/i.test(rationale) && !rationaleImpliesOptional;
       out.push({
         provider: rec.provider.trim(),
         envVar: typeof rec.envVar === "string" && rec.envVar.trim() ? rec.envVar.trim() : null,
@@ -605,7 +709,12 @@ export function parseV4Credentials(raw: string | null | undefined): SkillCardCre
           rec.accessTier === "paid"
             ? rec.accessTier
             : "free_with_key",
-        required: rec.required === true || requiredByRationale,
+        required:
+          rec.required === true
+            ? !(rationaleStartsOptional && !rationaleStatesRequired)
+            : rationaleImpliesOptional
+              ? false
+              : requiredByRationale,
         rationale,
         evidenceSource:
           rec.evidenceSource === "static_text+llm_verified" ||
@@ -615,7 +724,7 @@ export function parseV4Credentials(raw: string | null | undefined): SkillCardCre
             : "static_only",
       });
     }
-    return out;
+    return reconcileCredentials(out);
   } catch {
     return [];
   }
@@ -699,6 +808,7 @@ export function normalizeV4Markets(markets: readonly string[]): string[] {
     if (clean && !unique.includes(clean)) unique.push(clean);
   }
   const specific = unique.filter((m) => m !== "GLOBAL");
+  if (unique.length === 0) return [];
   if (specific.length === 0 || specific.length >= 4) {
     return ["GLOBAL"];
   }
@@ -773,13 +883,57 @@ export function projectSkillCardFromV4(
   const limitations = parseStringArray(ver.limitations);
   const warnings = parseStringArray(ver.warnings);
   const credentials = parseV4Credentials(ver.credentials);
-  const configEnvVars = parseStringArray(ver.config_env_vars);
+  const configEnvVars = filterUserFacingConfigEnvVars(parseStringArray(ver.config_env_vars));
   const scriptRuntimes = parseStringArray(ver.script_runtimes);
   const packageDependencies = parseV4PackageDependencies(ver.package_dependencies);
   const externalDependencies = parseV4ExternalDependencies(ver.external_dependencies);
-  const dataProviders = parseStringArray(ver.data_providers);
+  const dataProviders = normalizeDataProviders(parseStringArray(ver.data_providers));
   const outboundHosts = parseStringArray(ver.outbound_hosts);
-  const quickStartHints = parseStringArray(ver.quick_start_hints);
+  const fileTreePaths = new Set<string>();
+  const fileTreeBasenames = new Set<string>();
+  try {
+    const parsedTree = JSON.parse(ver.file_tree || "[]") as unknown;
+    if (Array.isArray(parsedTree)) {
+      for (const item of parsedTree) {
+        const rawPath =
+          typeof item === "string"
+            ? item
+            : item && typeof item === "object" && typeof (item as { path?: unknown }).path === "string"
+              ? (item as { path: string }).path
+              : "";
+        const norm = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
+        if (!norm) continue;
+        fileTreePaths.add(norm);
+        const base = path.posix.basename(norm);
+        if (base) fileTreeBasenames.add(base);
+      }
+    }
+  } catch {
+  }
+  const SCRIPT_PATH_TOKEN_RE = /(?:^|[\s"'=])((?:\.\/)?(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:py|sh|bash|js|mjs|cjs|ts|tsx|jsx|rb|r|go|pl|php|lua|ps1|cmd|bat))(?=$|[\s"'])/gi;
+  const SCRIPT_RUNNER_FIRST_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|node(?:js)?|tsx|ts-node|bun|bunx|deno|bash|sh|ruby|perl|rscript|go|uv|\.{1,2}\/|scripts\/)/i;
+  const quickStartHints =
+    ver.scripts_count === 0
+      ? []
+      : parseStringArray(ver.quick_start_hints)
+          .map((h) => sanitizeQuickStartHint(h))
+          .filter((h): h is string => {
+            if (!h) return false;
+            if (fileTreePaths.size === 0) return true;
+            const matches = [...h.matchAll(SCRIPT_PATH_TOKEN_RE)];
+            const firstTok = h.trim().split(/\s+/)[0] ?? "";
+            if (matches.length === 0) {
+              return !SCRIPT_RUNNER_FIRST_RE.test(firstTok);
+            }
+            return matches.every((m) => {
+              const norm = m[1].replace(/^\.\//, "");
+              if (!norm) return true;
+              if (fileTreePaths.has(norm)) return true;
+              if (!norm.includes("/") && fileTreeBasenames.has(norm)) return true;
+              return false;
+            });
+          })
+          .slice(0, 2);
 
   const hasManifest = ver.has_manifest === 1;
   const completenessStatus = deriveCompletenessStatus({
@@ -801,6 +955,7 @@ export function projectSkillCardFromV4(
     })),
     ver.version_id,
     agent,
+    repairCorruptedSkillName(obj.name, ver.skill_md),
   );
 
   const upstreamUpdatedAt = resolveUpstreamUpdatedAt(
@@ -822,13 +977,7 @@ export function projectSkillCardFromV4(
       : ver.scripts_count > 0 && ver.analysis_scope === "static_scripts_only"
         ? "uninspected"
         : "clean";
-  const cleanedWarnings = warnings.filter(
-    (w) =>
-      w !== "source_zip_missing_locally" &&
-      w !== "stub_or_mock_script" &&
-      w !== "partial_or_hardcoded_script" &&
-      w !== "doc_code_mismatch",
-  );
+  const cleanedWarnings = cleanCardWarnings(warnings);
 
   const cappedRuntime = capCardRuntimeArrays({
     credentials,
@@ -847,7 +996,6 @@ export function projectSkillCardFromV4(
     purpose: {
       summary: obj.summary,
       ...((ver.expected_input || "").trim() ? { expectedInput: ver.expected_input.trim() } : {}),
-      ...((ver.sample_input || "").trim() ? { sampleInput: ver.sample_input.trim() } : {}),
       ...((ver.expected_output || "").trim() ? { expectedOutput: ver.expected_output.trim() } : {}),
       capabilities,
       limitations,
@@ -881,7 +1029,6 @@ export function projectSkillCardFromV4(
       externalDependencies,
       outboundHosts: cappedRuntime.outboundHosts,
       mutationScope: (ver.mutation_scope || "read_only") as SkillCardSideEffect,
-      localWritePaths: [],
     },
     install: {
       readiness: installSummary.readiness,
@@ -890,7 +1037,7 @@ export function projectSkillCardFromV4(
     },
     domain: {
       finance: {
-        markets: markets.length > 0 ? markets : ["GLOBAL"],
+        markets,
         assetClasses,
         investmentPhilosophy: investmentPhilosophy.length > 0 ? investmentPhilosophy : ["Neutral"],
         dataProviders,
@@ -1351,7 +1498,9 @@ export function buildV4EmbeddingDocument(input: {
 }
 
 export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[] {
+  const objCols = getV4TableColumns(db, "objects");
   const verCols = getV4TableColumns(db, "object_versions");
+  const starsExpr = objCols.has("stars") ? "o.stars" : "0 AS stars";
   const philExpr = verCols.has("investment_philosophy")
     ? "v.investment_philosophy"
     : verCols.has("invest_families")
@@ -1367,7 +1516,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
 
   const rows = db
     .prepare(
-      `SELECT o.object_id, o.name, o.summary, o.language, o.downloads, o.last_updated, o.embedding,
+      `SELECT o.object_id, o.primary_version_id, o.name, o.summary, o.language, o.downloads, ${starsExpr}, o.last_updated, o.embedding,
               v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
               ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
               ${philExpr} AS investment_philosophy,
@@ -1378,10 +1527,12 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
     )
     .all() as {
       object_id: string;
+      primary_version_id: string;
       name: string;
       summary: string;
       language: string;
       downloads: number;
+      stars: number;
       last_updated: string;
       embedding: Uint8Array;
       execution_mode: string;
@@ -1403,12 +1554,61 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       skill_md: string;
     }[];
 
+  const srcRows = db
+    .prepare("SELECT object_id, version_id, platform, url, raw_id, author, stars, downloads FROM object_sources")
+    .all() as {
+      object_id: string;
+      version_id: string | null;
+      platform: string;
+      url: string;
+      raw_id: string;
+      author: string;
+      stars: number | null;
+      downloads: number;
+    }[];
+  const sourcesByObj = new Map<
+    string,
+    {
+      versionId: string | null;
+      platform: string;
+      url: string;
+      rawId: string;
+      author: string;
+      stars: number | null;
+      downloads: number;
+    }[]
+  >();
+  for (const s of srcRows) {
+    const arr = sourcesByObj.get(s.object_id) ?? [];
+    arr.push({
+      versionId: s.version_id,
+      platform: s.platform,
+      url: s.url,
+      rawId: s.raw_id,
+      author: s.author,
+      stars: s.stars,
+      downloads: s.downloads,
+    });
+    sourcesByObj.set(s.object_id, arr);
+  }
+
   return rows.map((r) => {
     const creds = parseV4Credentials(r.credentials);
+    const objSources = sourcesByObj.get(r.object_id) ?? [];
+    const installSummary = deriveInstallSummaryFromSources(
+      objSources,
+      r.primary_version_id,
+      null,
+      repairCorruptedSkillName(r.name, r.skill_md),
+    );
+    const resolvedStars =
+      typeof r.stars === "number" && Number.isFinite(r.stars) && r.stars > 0
+        ? Math.trunc(r.stars)
+        : computeObjectStars(objSources);
     const envVars = [
       ...new Set([
         ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
-        ...parseStringArray(r.config_env_vars),
+        ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
       ]),
     ];
     return {
@@ -1422,6 +1622,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       lastUpdated: r.last_updated,
       cardMode: r.execution_mode,
       cardDataInput: normalizeDataInput(r.data_input),
+      installReadiness: installSummary.readiness,
       scriptsCount: typeof r.scripts_count === "number" && Number.isFinite(r.scripts_count) ? r.scripts_count : 0,
       securityStatus: r.security_status || "clean",
       implementationQuality: normalizeImplQuality(r.implementation_quality),
@@ -1433,10 +1634,11 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       markets: normalizeV4Markets(parseStringArray(r.markets)),
       assetClasses: parseStringArray(r.asset_classes),
       families: parseStringArray(r.investment_philosophy),
-      dataProviders: parseStringArray(r.data_providers),
+      dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
       tags: [],
       envVars,
       downloads: r.downloads,
+      stars: resolvedStars,
       skillMdHead: (r.skill_md || "").slice(0, 500),
       embedding: r.embedding,
     };

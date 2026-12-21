@@ -39,17 +39,18 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 | `q` | string | Optional search query (up to 300 chars). Omit for `< 5 ms` pure SQLite browse mode; provide for 2-stage hybrid search (or offline FTS5 fallback). |
 | `page` | integer | 1-based page number (default `1`, max `10` in search mode, max `500` in browse mode). |
 | `limit` | integer | Page size, `1..50` (default `24`). |
-| `sort` | enum | `downloads` (default), `quality`, `recent` (applies to browse mode). |
-| `contentType` | enum | `tool`, `knowledge`, `hybrid`. |
-| `market` | enum | `CN_A`, `HK`, `US`, `CA`, `GLOBAL`. |
-| `assetClass` | enum | `stock`, `fund_etf`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`. |
-| `family` | enum | `value`, `growth`, `indexing`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral`. |
+| `sort` | enum | `downloads` (default), `recent` (applies to browse mode). |
+| `executionMode` | enum | `runnable_script`, `api_or_cli_guide`, `methodology_guide`. |
+| `contentType` | enum | Legacy compat alias: `tool`, `knowledge`, `hybrid`. |
+| `market` | enum | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`. |
+| `assetClass` | enum | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`. |
+| `family` | enum | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral`. |
 | `accessTier` | enum | Third-party external API / credential access tier filter (Skillplexity itself is free): `free`, `free_with_key`, `freemium`, `paid`. |
 | `authTier` | enum | Legacy/compat filter: `no`, `optional`, `yes`. |
 | `language` | enum | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other`. |
 | `updatedWithin` | enum | Rolling freshness window: `1d`, `7d`, `30d`, `90d`. |
 
-**Response (`200 OK`)**:
+**Response (`200 OK`)** *(additive `v4-clean` fields `stars`, `executionMode`, `dataInput`, `investmentPhilosophy`, `implementationQuality`, `liveTrading`, `rankScore`, `demotedReason`, and abstention `nearMatches` appear alongside legacy `taxonomy.*` fields)*:
 ```json
 {
   "mode": "search",
@@ -73,16 +74,19 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
       "lastUpdated": "2026-11-20T00:00:00.000Z",
       "summary": "...",
       "downloads": 1420,
-      "installs": 0,
+      "stars": 84,
       "language": "en",
-      "qualityScore": 3,
+      "executionMode": "runnable_script",
+      "dataInput": "built_in_fetcher",
+      "investmentPhilosophy": ["arbitrage"],
+      "implementationQuality": "code_implementation",
       "likelihood": 0.941,
+      "rankScore": 0.971,
       "versions": [{ "versionId": "ver:..." }],
       "taxonomy": {
         "contentType": "hybrid",
         "authTier": "no",
         "authModes": ["none"],
-        "costStatus": "free",
         "accessTier": "free",
         "toolCoverageMarkets": ["US"],
         "methodMarkets": ["US"],
@@ -96,7 +100,7 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 ```
 
 ### `GET /api/objects/:objectId` (alias: `GET /objects/:objectId`)
-Returns canonical object metadata, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `entryPath`, `hasOwnFiles`), and active upstream `sources[]` (opted-out and takedown sources filtered out).
+Returns canonical object metadata, canonical non-double-counted `stars`, `language`, `firstSeen`, `primarySkillId`, `hasSkillMd`, package `files[]` inventory, embedded real-time projected `skillCard` (`SkillCardV1` — accepts optional `?agent=` for tailored install commands and `?versionId=` to inspect a specific tracked version), top-level `installMethods`, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `entryPath`, `hasOwnFiles`), and active upstream `sources[]` (opted-out and takedown sources filtered out). Direct lookups remain readable for `suspicious` / `stub_or_mock` objects so the Web UI can display prominent security/quality warning banners (and disable install copying for `suspicious`).
 
 ### `GET /api/objects/:objectId/install` (alias: `GET /objects/:objectId/install`)
 Read-only installation source resolver. Returns `Cache-Control: no-store`.
@@ -148,17 +152,17 @@ Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`content
 Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.
 
 ### `POST /api/events`
-Lightweight structured SPA telemetry beacon (returns `204 No Content`, `Cache-Control: no-store`). Accepts bounded JSON payloads (`<= 4 KB`, same-origin or allowed `Origin`, rate-limited) for strict enumerated client events:
+Lightweight structured SPA telemetry beacon (returns `204 No Content`, `Cache-Control: no-store`). Accepts bounded JSON or `text/plain` `sendBeacon` payloads (`<= 4 KB`, same-origin or allowed `Origin`, rate-limited at `120/min` per client and `600/min` global) for strict enumerated client events:
 * `page_view` — `{ event, page: "library" | "object" | "connect" | "updates", objectId?, versionId?, uiLang? }`
 * `copy_install` — `{ event, target, objectId?, provider?, uiLang? }`
 * `outbound_click` — `{ event, kind: "upstream" | "cli_docs" | "report_issue", objectId?, provider? }`
 * `issue_report_open` — `{ event, objectId, versionId?, category, provider?, uiLang? }`
 
-All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-line structured JSON (`logType: "skillplexity_event"`). Search queries (`q`) are sanitized and truncated to 200 characters for search/demand diagnostics; raw IP addresses (including IP-literal referers), cookies, and authorization tokens are never logged.
+Catalog read routes enforce a `240/min` per-client quota; online hybrid search enforces a global `60/min` Gemini budget guard with automatic offline FTS5 fallback. `GET /` serves the SPA (or `{ name, status, startupMs }` JSON fallback when static assets are absent), static files under `web/` are served directly, and unmatched non-API paths return `404 { "error": "Not found" }` (the SPA uses hash routing `#/...`). All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-line structured JSON (`logType: "skillplexity_event"`). Search queries (`q`) are sanitized and truncated to 200 characters for search/demand diagnostics; raw IP addresses (including IP-literal referers), cookies, and authorization tokens are never logged.
 
 ---
 
-## 3. Remote MCP Endpoint (`/mcp` — External Contract v2.1)
+## 3. Remote MCP Endpoint (`/mcp` — External Contract v2.2)
 
 Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com/mcp` (stateless JSON responses). Both tools return **single-channel `content[0].text`** only (no `outputSchema` / `structuredContent` duplication) to prevent context doubling in harnesses such as OpenClaw and Hermes while keeping tool descriptions strictly `<= 420` characters so lazy `tool_search` discovery never truncates critical rules.
 
@@ -170,19 +174,19 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
 
 ### 3.2 Server Definition (`initialize` & `tools/list`)
 
-#### `initialize` Response Metadata (`instructions`: 212 chars)
+#### `initialize` Response Metadata (`instructions`: 385 chars)
 
 ```json
 {
   "serverInfo": {
     "name": "skillplexity",
-    "version": "2.1.0"
+    "version": "2.2.0"
   },
-  "instructions": "Investment skill discovery & pre-install audit (skill-card@1). Always search_skills then inspect_skills first. Rely on indexed cards—never clone repos, web-fetch source URLs, or install without user confirmation."
+  "instructions": "Investment skill discovery & pre-install audit (skill-card@1). Call search_skills (1-2 queries), then inspect_skills (top 2-3). Use indexed cards only—never probe, clone, web-fetch source URLs, or install unconfirmed. Keep install commands, Quick Start args & env vars verbatim (incl. nearMatches); disclose uninspected, doc_code_mismatch & live_broker_order caveats even on SKILL.md-only guides."
 }
 ```
 
-#### Exposed `tools/list` Definition (`search_skills`: 394 chars, `inspect_skills`: 394 chars)
+#### Exposed `tools/list` Definition (`search_skills`: <= 420 chars, `inspect_skills`: <= 420 chars)
 
 ```json
 {
@@ -190,7 +194,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
     {
       "name": "search_skills",
       "title": "Search Investment Skills",
-      "description": "Search investment AI skills by a short core goal (market, asset, task; 3-12 words; never pack negative filters into query). Prefer 1-2 queries, then call inspect_skills on top 2-3 hits. Returns compact triage cards (markets, assetClasses, investmentPhilosophy, dataProviders, accessTier, executionMode, dataInput, installReadiness, liveTrading). On abstained=true, inspect nearMatches directly.",
+      "description": "Search investment AI skills by short core goal (market, asset, task; 3-12 words; no negative filters). Prefer 1-2 queries, then inspect_skills on top 2-3 hits. Returns compact triage cards (executionMode, dataInput, accessTier, markets, assetClasses, investmentPhilosophy, dataProviders, rankScore, demotedReason, warning flags). On abstained=true, inspect nearMatches directly.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -228,7 +232,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
     {
       "name": "inspect_skills",
       "title": "Inspect Skills & Resolve Pre-Install Cards",
-      "description": "Batch-inspect 1..5 skills by objectIds (prefer 2-3 per call) and pass your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, expected/sample input, security, runtime/credentials, tailored install commands). Never web-fetch source URLs or install without user confirmation.",
+      "description": "Batch-inspect 1..5 objectIds (prefer 2-3) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -270,7 +274,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
 
 ### 3.3 `search_skills` Output Data Schema (Single-Channel Compact JSON)
 
-Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typically ~3.5–4.5 KB for 8 hits). Excludes `security_status = 'suspicious'` and `implementation_quality = 'stub_or_mock'`; deprioritizes `doc_code_mismatch` (`-0.10`) and `uninspected` (`-0.03`). Intentionally omits `language` (doc authoring language does not constrain agent compatibility) and `scriptsCount` (`executionMode` already separates scripts from guides) so host agents focus on goal-refinement dimensions.
+Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typically ~3.0–4.0 KB for 8 hits). Excludes `security_status = 'suspicious'` and `implementation_quality = 'stub_or_mock'`. Match gating uses raw `likelihood >= 0.68` only (boosts never admit non-matching hits or prevent abstention). Post-match ordering ranks by `rankScore = likelihood + queryLanguageBoost (+0.02 when doc language matches query language) + githubStarsBoost (0.02 * log10(1 + stars) / (log10(1 + stars) + 2.5), < 0.02) - doc_code_mismatch (-0.10) - unavailable (-0.08) - uninspected (-0.03)`, exposing optional `demotedReason` when penalties apply. Intentionally omits `language`, `scriptsCount`, `liveTrading: "unverified"`, and routine `installReadiness` values so host agents focus on goal-refinement and actionable warning signals.
 
 #### Field-by-Field Definition & Source Mapping
 
@@ -286,13 +290,15 @@ Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typica
 | `item.markets` | `string[]` | Always | `object_versions.markets` | Target market scope (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`). |
 | `item.assetClasses` | `string[]` | Always | `object_versions.asset_classes` | Covered asset classes (`stock`, `fund_etf`, `reit`, `bond`, `option`, etc.). |
 | `item.accessTier` | `string` | Always | `object_versions.access_tier` | Third-party API/key requirement (`free`, `free_with_key`, `freemium`, `paid`). |
-| `item.likelihood` | `number` | Online search | Stage 2 `gemini-decision-2` `noul` (`0..1`) | Calibrated relevance probability (raw unpenalized score). |
+| `item.likelihood` | `number` | Online search | Stage 2 `gemini-decision-2` `noul` (`0..1`) | Calibrated relevance probability (raw unpenalized Match score). |
+| `item.rankScore` | `number` | Online search | `HybridSearchEngine` post-match rank | Effective sort score after symmetric language boost (`+0.02`), monotonic GitHub stars boost (`< +0.02`), and quality/install penalties. |
+| `item.demotedReason` | `string[]` | Only when penalized | `computeDemotedReasons` | Explains why a high-`likelihood` hit ranked lower (`doc_code_mismatch`, `uninspected`, `unavailable`). |
 | `item.card.executionMode` | `enum` | Always | `object_versions.execution_mode` | `runnable_script` \| `api_or_cli_guide` \| `methodology_guide`. |
 | `item.card.dataInput` | `enum` | Always | `object_versions.data_input` | `built_in_fetcher` \| `requires_user_data` \| `hybrid` \| `none`. |
-| `item.card.installReadiness` | `enum` | Always | Live `deriveInstallSummaryFromSources` | `direct_git` \| `npx_zero_install` \| `needs_cli_bootstrap` \| `unavailable`. |
+| `item.card.installReadiness` | `enum` | Only if `"unavailable"` | Live `deriveInstallSummaryFromSources` | Emitted solely as `"unavailable"` warning flag (routine values omitted). |
 | `item.card.investmentPhilosophy` | `string[]` | Only if non-`Neutral` | `object_versions.investment_philosophy` | Style triage (`indexing`, `value`, `quantitative`, `charting`, etc.). |
-| `item.card.dataProviders` | `string[]` | Only if non-empty (`<= 4`) | `object_versions.data_providers` | Key upstream data sources (`Yahoo Finance`, `AkShare / EastMoney`, `SEC EDGAR`, `Tushare Pro`). |
-| `item.card.liveTrading` | `enum` | Only if `!== "none"` | `object_versions.live_trading` | `paper_or_backtest` \| `live_broker_order` \| `unverified`. |
+| `item.card.dataProviders` | `string[]` | Only if non-empty (`<= 4`) | `object_versions.data_providers` (canonicalized) | Key upstream data sources (`Yahoo Finance`, `AkShare`, `EastMoney`, `SEC EDGAR`, `Tushare Pro`). |
+| `item.card.liveTrading` | `enum` | Only if confirmed active | `object_versions.live_trading` | `paper_or_backtest` \| `live_broker_order` (`"unverified"` and `"none"` omitted). |
 | `item.card.implementationQuality` | `enum` | Only if abnormal | `object_versions.implementation_quality` | `doc_code_mismatch` \| `uninspected` (omitted for `code_implementation` / `no_code`). |
 | `item.card.systemRequirements` | `string[]` | Only if non-empty | `object_versions.package_dependencies.systemRequirements` | Hard OS/terminal constraints (e.g., Windows/MT5). |
 
@@ -311,12 +317,11 @@ Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typica
       "assetClasses": ["fund_etf"],
       "accessTier": "free",
       "likelihood": 0.91,
+      "rankScore": 0.93,
       "card": {
         "executionMode": "methodology_guide",
         "dataInput": "none",
-        "installReadiness": "direct_git",
-        "investmentPhilosophy": ["indexing"],
-        "liveTrading": "unverified"
+        "investmentPhilosophy": ["indexing"]
       }
     },
     {
@@ -327,10 +332,10 @@ Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typica
       "assetClasses": [],
       "accessTier": "free",
       "likelihood": 0.84,
+      "rankScore": 0.86,
       "card": {
         "executionMode": "runnable_script",
         "dataInput": "hybrid",
-        "installReadiness": "direct_git",
         "dataProviders": ["Yahoo Finance"]
       }
     }
@@ -355,10 +360,10 @@ Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typica
       "assetClasses": ["stock"],
       "accessTier": "free",
       "likelihood": 0.61,
+      "rankScore": 0.63,
       "card": {
         "executionMode": "methodology_guide",
         "dataInput": "none",
-        "installReadiness": "npx_zero_install",
         "investmentPhilosophy": ["value"]
       }
     }
@@ -372,36 +377,35 @@ Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typica
 
 ### 3.4 `inspect_skills` Output Contract (Single-Channel Mini Skill Card Markdown)
 
-Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] }` projected dynamically in memory (~2.2 KB/card median, ~2.9 KB p95). Multiple inspected skills are separated by `---`; partial lookup errors are appended under `## Inspection Errors`. Catalog object, version, access, and install metadata JSON remains available via REST endpoints (`GET /api/objects/:objectId`, `GET /api/objects/:objectId/wiki`, `GET /api/objects/:objectId/install`, `GET /skills/:id`, `GET /skills/:id/access`).
+Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] }` projected dynamically in memory (~2.2 KB/card median, ~2.9 KB p95). Multiple inspected skills are separated by `---`; partial lookup errors are appended under `## Inspection Errors`. Catalog object, version, access, and install metadata JSON remains available via REST endpoints (`GET /api/objects/:objectId`, `GET /objects/:objectId/wiki`, `GET /api/objects/:objectId/install`, `GET /skills/:id`, `GET /skills/:id/access`).
 
 #### Section-by-Section Field Mapping & Limits
 
 | Section | Rendered Line | DB / Projection Source | Cap / Disclosure Rule |
 | :--- | :--- | :--- | :--- |
-| **Header** | `# Name (\`objectId\`)` + `> summary` | `objects.{name, object_id, summary}` | `summary <= 260` chars (word-boundary) |
+| **Header** | `# Name (\`objectId\`)` + `> summary` (+ live-trading banner) | `objects.{name, object_id, summary}`, `object_versions.live_trading` | `summary <= 260` chars (word-boundary); emits top-line `> **WARNING — LIVE TRADING CAPABILITY**` banner whenever `live_trading === "live_broker_order"` (including `doc_only` guides) |
 | **§1 Capability & Fit** | `Type` | `execution_mode`, `data_input`, `scripts_count`, `has_manifest` | Always shown |
-| | `Scope` | `markets`, `asset_classes` | Always shown |
+| | `Scope` | `markets`, `asset_classes` | Always shown (`Regional / unspecified` when `markets` is `[]`) |
 | | `Investment philosophy` | `investment_philosophy` | Shown only when non-`Neutral` |
-| | `Data sources` | `data_providers` + `outbound_hosts` | Displays up to `8` hosts + `(+N more)` |
+| | `Data sources` / `Snapshot / reference sources (offline)` | `data_providers` (fallback `outbound_hosts` when empty) | Renamed to `Snapshot / reference sources (offline)` when `data_input === "none"`; omits raw hosts when `data_providers` present; omits line when both empty; fallback displays up to `8` hosts + `(+N more)` |
 | | `Expected input` | `expected_input` (`<= 200` chars) | Omitted when empty |
-| | `Sample input` | `sample_input` (`<= 260` chars) | Omitted when empty |
 | | `Expected output` | `expected_output` (`<= 200` chars) | Omitted when empty (never guessed) |
 | | `What it does` | `capabilities` | Up to `5` bullets × `<= 200` chars (word-boundary) |
 | | `Known limitations` | `limitations` | Up to `3` bullets × `<= 200` chars (word-boundary) |
-| **§2 Trust & Safety** | `Security` | `security_status` + `security_note` | Always shown; loud banner if `suspicious` |
-| | `Implementation` | `implementation_quality` + `doc_code_drift_note` | Always shown |
-| | `Analyzed` | `analysis_scope` | Includes single `(not runtime-tested or security-certified)` notice |
-| | `Mutation scope & live trading` | `mutation_scope` + `live_trading` | Always shown |
+| **§2 Trust & Safety** | `Security` / `Security & review` | `security_status` + `security_note` | Consolidated single `Security & review` block on `static_scripts_only` (plus `Confirmed static signals` when non-`unverified`) |
+| | `Implementation` | `implementation_quality` + `doc_code_drift_note` | Omitted on `doc_only` unless `doc_code_mismatch`; omitted on consolidated `static_scripts_only` |
+| | `Analyzed` | `analysis_scope` | Includes single `(not runtime-tested or security-certified)` / `(not runtime-tested)` notice |
+| | `Mutation scope & live trading` | `mutation_scope` + `live_trading` | Shown for `doc_only` and `static_and_ai` (never prints `"bundled scripts not AI-reviewed"`) |
 | | `Caveats` | `warnings` | Omitted when empty |
 | **§3 Requirements & Credentials** | `External API access` | `access_tier` | Always shown `(per docs)` |
-| | `Credentials` | `credentials` | Up to `15` (`required` prioritized) + `(+N more)` |
-| | `Configuration` | `config_env_vars` | Up to `20` + `(+N more)`; omitted when empty |
+| | `Credentials` | `credentials` | Up to `15` (`required` prioritized, `rationale <= 140` chars) + `(+N more)` |
+| | `Configuration` | `config_env_vars` | User-facing filtered (`filterUserFacingConfigEnvVars`), up to `20` + `(+N more)`; omitted when empty |
 | | `External dependencies` | `external_dependencies.{mcps, skills, cliTools}` | Omitted when empty |
-| | `Script runtimes` & `package dependencies` | `script_runtimes`, `package_dependencies.{pip, npm}` | Displays up to `20` packages + `(+N more)` |
+| | `Script runtimes` & `package dependencies` | `script_runtimes`, `package_dependencies.{pip, npm}` | Displays up to `20` packages + `(+N more)`; omitted when `scripts_count === 0` and empty |
 | | `System requirements (non-pip)` | `package_dependencies.systemRequirements` | Omitted when empty |
-| **§4 Install & Source** | Native install methods | Live `object_sources` tailored by `agent` | Up to `3` active non-benchmark sources; includes `Source` URL and `Prerequisite` when applicable |
-| | `Quick start` | `quick_start_hints` | Up to `2` sanitized CLI commands (`<= 240` chars) |
-| | `Source info` | `version_label`, `license`, `author`, `source_count`, `version_count`, `downloads`, `stars`, `upstreamUpdatedAt`, `indexedAt` | Shows `downloads` and `stars` only (`installs` hidden) |
+| **§4 Install & Source** | Native install methods | Live `object_sources` tailored by `agent` | Primary-only pruning when any primary command exists + GitHub slug disambiguation; up to `3` active non-benchmark sources |
+| | `Quick start` | `quick_start_hints` | Up to `2` sanitized CLI commands (`<= 240` chars); forced `[]` when `scripts_count === 0` |
+| | `Source info` | `version_label`, `license`, `author`, `downloads`, `stars`, `upstreamUpdatedAt`, `indexedAt` | Shows `downloads` and `stars` only (`installs`, `source_count`, `version_count` hidden); `upstream updated` XOR `indexed` |
 
 #### Concrete Examples (`inspect_skills`, `agent: "openclaw"`)
 
@@ -417,7 +421,6 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 - **Scope**: Market: US - Assets: stock
 - **Data sources**: Yahoo Finance
 - **Expected input**: US stock/ETF ticker and optional command with flags
-- **Sample input**: AAPL.US --output json
 - **Expected output**: JSON history or terminal table
 - **What it does**:
   - Fetch stock prices, quotes, fundamentals, and earnings data
@@ -442,12 +445,10 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 
 ## 4. Install & Source
 - **github** (by 24mlight, pinned commit): `npx skills add https://github.com/24mlight/StockClaw/tree/7872331ced59376688b2e5622246ae997e047c9b/skills/yahoo-finance -a openclaw`
-- **clawhub** (by ajanraj, differs from indexed version): `openclaw skills install @ajanraj/yahoo-finance`
-  - Source: https://clawhub.ai/ajanraj/yahoo-finance
 - **Quick start**:
   - `uv run yf.py price AAPL --output json`
   - `uv run yf.py history AAPL.US --start 2026-03-09 --end 2026-03-12 --output json`
-- **Source info**: version v1.0.0; license MIT; author 24mlight; 2 sources; 2 versions; 22949 downloads; 104 stars; indexed 2026-01-07
+- **Source info**: version v1.0.0; license MIT; author 24mlight; 22949 downloads; 104 stars; indexed 2026-01-07
 ```
 
 **Example B — Methodology Guide Skill (`investment-advisor`)**
@@ -458,12 +459,10 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 > Provides educational investment guidance using Bogleheads passive index strategies, age-based asset allocation, and retirement planning frameworks.
 
 ## 1. Capability & Fit
-- **Type**: Methodology guide (no executable code) (offline / conceptual; SKILL.md only, no executable scripts)
+- **Type**: Methodology guide (no executable code) (offline / conceptual; SKILL.md only)
 - **Scope**: Market: GLOBAL - Assets: fund/ETF
 - **Investment philosophy**: indexing
-- **Data sources**: None detected statically
 - **Expected input**: User age, investment timeline, risk tolerance, and current financial situation
-- **Sample input**: How should I allocate my retirement portfolio as a 30-year-old with a moderate risk tolerance?
 - **Expected output**: Educational investment guidance and personalized action plan
 - **What it does**:
   - Teaches Bogleheads passive index investing and low-cost diversification principles
@@ -476,20 +475,16 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 
 ## 2. Trust & Safety
 - **Security**: no exfiltration or prompt-injection signals detected
-- **Implementation**: no bundled code (SKILL.md only)
-- **Analyzed**: SKILL.md only (no bundled scripts)
+- **Analyzed**: SKILL.md only (not runtime-tested)
 - **Mutation scope & live trading**: read-only; no trade/order execution
 
 ## 3. Requirements & Credentials
 - **External API access**: free / no API key required (per docs)
 - **Credentials**: None required
-- **Script runtimes**: none; package dependencies: none
 
 ## 4. Install & Source
 - **github** (by FerroxLabs, pinned commit): `npx skills add https://github.com/FerroxLabs/wayland/tree/f0c3958574e73cfccbcf4794dbbdd5c421591f74/src/process/resources/skills-library/bodies/skills/personal-finance/investment-advisor -a openclaw`
-- **Quick start**:
-  - `Share your age, investment timeline, and retirement goals to receive a personalized asset allocation framework.`
-- **Source info**: version v1.0.0; license AGPL-3.0; author FerroxLabs; 622 stars; upstream updated 2026-06-15 (indexed 2026-06-05)
+- **Source info**: version v1.0.0; license AGPL-3.0; author FerroxLabs; 622 stars; upstream updated 2026-06-15
 ```
 
 ### 3.5 Host Client Notes
@@ -523,9 +518,9 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 
 ## 6. Daily Refresh Reports
 
-* `GET /update-reports` — Lists the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `newCount`, `updatedCount`, `addedCount`, `deletedCount`, `removedRealCount`, `churnedCount`).
-* `GET /update-report` — Returns the full JSON of the latest daily refresh report (with `daily-refresh-v3` gate rejections excluded from `deleted` / `deletedCount`).
-* `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key (with `daily-refresh-v3` gate rejections excluded from `deleted` / `deletedCount`).
+* `GET /update-reports` — Lists the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `newCount`, `updatedCount`, `addedCount`, `deletedCount`, `removedRealCount`, `churnedCount`, `deploy`, `summaryOnly`).
+* `GET /update-report` — Returns the full JSON of the latest daily refresh report (with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
+* `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key (with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
 
 ---
 

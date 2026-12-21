@@ -3,6 +3,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveV3DbPath } from "../core/db.js";
+import { hasTable, isV4CleanDb } from "../core/schema-v4.js";
+import { canonicalGithubTargetKey } from "../core/skill-card.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 
 export type AuditSeverity = "error" | "warn";
@@ -28,16 +30,27 @@ export interface DbAuditReport {
 
 const VALID_PRICINGS = new Set(["free", "free_with_key", "freemium", "paid"]);
 const VALID_CONTENT_TYPES = new Set(["tool", "knowledge", "hybrid"]);
+const VALID_V4_EXEC_MODES = new Set(["runnable_script", "api_or_cli_guide", "methodology_guide"]);
+const VALID_V4_DATA_INPUTS = new Set(["built_in_fetcher", "requires_user_data", "hybrid", "none"]);
+const VALID_V4_IMPL_QUALITIES = new Set([
+  "code_implementation",
+  "doc_code_mismatch",
+  "stub_or_mock",
+  "no_code",
+  "uninspected",
+]);
+const VALID_V4_SECURITY_STATUSES = new Set(["clean", "suspicious", "uninspected"]);
 const CJK_RE = /[\u4e00-\u9fff]/;
 
-function extractGitHubRepo(rawUrl: string): string | null {
+function extractGitHubRepo(rawUrl: string, includeTargetPath: boolean): string | null {
+  if (includeTargetPath) return canonicalGithubTargetKey(rawUrl);
   try {
     const u = new URL(rawUrl.trim());
     const host = u.hostname.toLowerCase();
     if (u.protocol !== "https:" || (host !== "github.com" && host !== "www.github.com")) return null;
     const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
     if (parts.length < 2) return null;
-    return `${parts[0].toLowerCase()}/${parts[1].toLowerCase()}`;
+    return `${parts[0].toLowerCase()}/${parts[1].toLowerCase().replace(/\.git$/i, "")}`;
   } catch {
     return null;
   }
@@ -175,7 +188,7 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
       legacyClawhub.push({ object_id: s.object_id, url });
     }
     if (plat === "github" || plat === "agentskill" || plat === "skillssh" || plat === "skillsmp") {
-      const repo = extractGitHubRepo(url);
+      const repo = extractGitHubRepo(url, !s.version_id);
       if (repo) {
         const key = `${s.object_id}|${s.version_id ?? ""}|${plat}|${repo}`;
         const cur = ghRepoGroups.get(key);
@@ -216,17 +229,49 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
   pushCheck("invalid_source_urls", "error", invalidUrls);
   pushCheck("legacy_skillhub_two_segment", "error", legacySkillhub);
 
-  const allObjects = db
-    .prepare("SELECT object_id, name, summary, primary_version_id, language, access_pricing, content_type FROM objects")
-    .all() as {
-    object_id: string;
-    name: string;
-    summary: string;
-    primary_version_id: string;
-    language: string;
-    access_pricing: string;
-    content_type: string;
-  }[];
+  const isV4 = isV4CleanDb(db);
+  const v4VerCols = isV4
+    ? new Set((db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name))
+    : new Set<string>();
+  const allObjects = isV4
+    ? (db
+        .prepare(
+          `SELECT o.object_id, o.name, o.summary, o.primary_version_id, o.language,
+                  v.access_tier AS access_pricing, v.execution_mode AS content_type,
+                  ${v4VerCols.has("data_input") ? "v.data_input" : "'none' AS data_input"},
+                  v.implementation_quality,
+                  ${v4VerCols.has("security_status") ? "v.security_status" : "'clean' AS security_status"}
+           FROM objects o
+           LEFT JOIN object_versions v ON v.version_id = o.primary_version_id`,
+        )
+        .all() as {
+        object_id: string;
+        name: string;
+        summary: string;
+        primary_version_id: string;
+        language: string;
+        access_pricing: string;
+        content_type: string;
+        data_input: string | null;
+        implementation_quality: string | null;
+        security_status: string | null;
+      }[])
+    : (db
+        .prepare(
+          "SELECT object_id, name, summary, primary_version_id, language, access_pricing, content_type, NULL AS data_input, NULL AS implementation_quality, NULL AS security_status FROM objects",
+        )
+        .all() as {
+        object_id: string;
+        name: string;
+        summary: string;
+        primary_version_id: string;
+        language: string;
+        access_pricing: string;
+        content_type: string;
+        data_input: string | null;
+        implementation_quality: string | null;
+        security_status: string | null;
+      }[]);
 
   const invalidEnums: Record<string, unknown>[] = [];
   const missingNames: Record<string, unknown>[] = [];
@@ -236,8 +281,22 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
   const zeroInstallPrimary: Record<string, unknown>[] = [];
 
   for (const o of allObjects) {
-    if (!VALID_PRICINGS.has(o.access_pricing) || !VALID_CONTENT_TYPES.has(o.content_type)) {
-      invalidEnums.push({ object_id: o.object_id, access_pricing: o.access_pricing, content_type: o.content_type });
+    const validEnum = isV4
+      ? VALID_PRICINGS.has(o.access_pricing) &&
+        VALID_V4_EXEC_MODES.has(o.content_type) &&
+        VALID_V4_DATA_INPUTS.has(o.data_input ?? "") &&
+        VALID_V4_IMPL_QUALITIES.has(o.implementation_quality ?? "") &&
+        VALID_V4_SECURITY_STATUSES.has(o.security_status ?? "")
+      : VALID_PRICINGS.has(o.access_pricing) && VALID_CONTENT_TYPES.has(o.content_type);
+    if (!validEnum) {
+      invalidEnums.push({
+        object_id: o.object_id,
+        access_tier: o.access_pricing,
+        type: o.content_type,
+        data_input: o.data_input,
+        implementation_quality: o.implementation_quality,
+        security_status: o.security_status,
+      });
     }
     if (!o.name || !o.name.trim()) {
       missingNames.push({ object_id: o.object_id });
@@ -266,6 +325,31 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
     }
   }
 
+  if (isV4) {
+    const verCols = (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name);
+    pushCheck(
+      "legacy_sample_input_column",
+      "error",
+      verCols.includes("sample_input") ? [{ column: "sample_input" }] : [],
+    );
+    pushCheck(
+      "missing_object_embedding",
+      "error",
+      queryRows("SELECT object_id, name FROM objects WHERE embedding IS NULL OR length(embedding) = 0"),
+    );
+    if (hasTable(db, "skill_aliases")) {
+      pushCheck(
+        "orphan_skill_aliases",
+        "error",
+        queryRows(`
+          SELECT a.skill_id, a.object_id
+          FROM skill_aliases a
+          LEFT JOIN objects o ON o.object_id = a.object_id
+          WHERE o.object_id IS NULL
+        `),
+      );
+    }
+  }
   pushCheck("invalid_taxonomy_enums", "error", invalidEnums);
   pushCheck("missing_object_name", "error", missingNames);
   if (!isPublicMetadataIndex) {

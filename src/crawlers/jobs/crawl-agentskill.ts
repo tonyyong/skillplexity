@@ -6,6 +6,7 @@ import { computeStructuralFingerprint } from "../../identity/fingerprint/structu
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
 import { loadCorpus, mergeUpsertSkills, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
+import { isMarkdownEntryPath } from "../package.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
 
@@ -79,7 +80,8 @@ export function parseValidIso(value?: string | null): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function isValidSkill(content: string): boolean {
+function isValidSkill(content: string, filePath?: string): boolean {
+  if (filePath !== undefined && !isMarkdownEntryPath(filePath)) return false;
   if (!/^#{1,6}\s+/m.test(content)) return false;
   return content.length > 200;
 }
@@ -178,7 +180,7 @@ async function main() {
   const collectItems = (items: AgentSkillItem[]): void => {
     for (const it of items) {
       const gh = resolveAgentSkillGithubUrls(it);
-      if (!gh) continue;
+      if (!gh || !isMarkdownEntryPath(gh.filePath)) continue;
       const rp = `${gh.repo.toLowerCase()}|${gh.filePath.toLowerCase()}`;
       if (seenRp.has(rp) || knownRepoPath.has(rp)) continue;
       if (known.has(gh.blobUrl) || knownUpstream.has(gh.listingUrl.toLowerCase())) continue;
@@ -236,7 +238,7 @@ async function main() {
     const effectiveBlobUrl = `https://github.com/${gh.repo}/blob/${encodeURIComponent(effectiveRef)}/${encodedPath}`;
     const content = await fetchRawSkill(effectiveRawUrl);
     await new Promise((r) => setTimeout(r, 80));
-    if (!content || !isValidSkill(content)) continue;
+    if (!content || !isValidSkill(content, gh.filePath)) continue;
     if (!isInvestmentRelevant(`${it.name || ""} ${it.description || ""} ${content.slice(0, 3000)}`)) continue;
 
     rawSkills.push({

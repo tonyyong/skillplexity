@@ -266,7 +266,7 @@ const EN_DICT = {
   footerAttribution: "Attribution",
   footerRemoval: "Content Removal / Opt-Out",
   heroTitle: "Investor Skill Library",
-  heroMetaSuffix: "investment AI agent skills · 6 platforms · 6 languages · Updated daily",
+  heroMetaSuffix: "investment AI agent skills · 6 active crawlers (7 platforms) · 6 languages · Updated daily",
   searchPlaceholder: "Search by investing task, indicator, strategy, or API…",
   searchBtn: "Search",
   clearSearch: "Clear search",
@@ -317,11 +317,10 @@ const EN_DICT = {
   installUnpinnedBadge: "branch ref",
   installCliDocs: "CLI guide ↗",
   installNoCli: "No native CLI command is available for this version. Inspect and install from the upstream source links below.",
+  installCopyDisabled: "Copy disabled due to detected security risk.",
   viewUpstream: "View upstream source ↗",
   openUpstream: "Open Upstream Source ↗",
-  providerLabel: "provider",
   publisherLabel: "publisher",
-  licenseLabel: "license",
   packageFiles: "Package files",
   metadata: "Metadata",
   noMetadata: "No detailed metadata available.",
@@ -335,22 +334,104 @@ const EN_DICT = {
   versionLabel: "Version",
   sourcesUnit: "sources",
   downloadsUnit: "downloads",
-  installsUnit: "installs",
-  installReasons: {
-    agent_required: "Select an agent above to generate a verified install command.",
-    unsupported_agent: "This upstream platform does not provide a native CLI installer for this agent. Inspect and install from the upstream publisher page.",
-    ambiguous_source: "Multiple upstream sources exist without a single canonical package path. Review the upstream publisher page directly.",
-    unpinned_version: "Upstream source is not pinned to an immutable commit SHA. Inspect the upstream publisher page before installing.",
-    check_failed: "Upstream verification could not be completed right now. Try again shortly or open the upstream publisher page directly.",
-    no_source: "No verified upstream source URL is recorded for this version.",
-    version_missing: "This version is no longer available in the catalog.",
-    provider_removed: "The upstream package was removed or opted out by its publisher.",
-  },
+  starsUnit: "stars",
+  loading: "Loading…",
+  snapshotLabel: "snapshot",
+  quickInstallAria: "Quick install method",
+  pageNumAria: "Page number",
+  selectSourceAria: "Select upstream source",
   types: {
-    "": "Any skill category",
+    "": "Any execution mode",
+    runnable_script: "Runnable script",
+    api_or_cli_guide: "API / CLI guide",
+    methodology_guide: "Methodology guide",
     tool: "Tools",
     knowledge: "Methodology",
     hybrid: "Hybrid",
+  },
+  card: {
+    title: "Pre-install Skill Card",
+    s1: "1. Capability & Fit",
+    s2: "2. Trust & Safety",
+    s3: "3. Requirements & Credentials",
+    s4: "4. Install & Quick Start",
+    type: "Type",
+    dataInput: "Data input",
+    scope: "Scope",
+    philosophy: "Investment philosophy",
+    dataSources: "Data sources",
+    expectedInput: "Expected input",
+    expectedOutput: "Expected output",
+    capabilities: "Capabilities",
+    limitations: "Limitations",
+    security: "Security",
+    implementation: "Implementation",
+    analyzed: "Analyzed",
+    mutation: "Mutation scope",
+    liveTrading: "Live trading",
+    caveats: "Caveats",
+    access: "External API access",
+    credentials: "Credentials",
+    configEnv: "Configuration",
+    externalDeps: "External dependencies",
+    runtimes: "Script runtimes",
+    packages: "Package dependencies",
+    systemReqs: "System requirements",
+    quickStart: "Quick start",
+    required: "required",
+    optional: "optional",
+    scripts: "scripts",
+    manifestYes: "with manifest",
+    manifestNo: "no manifest",
+    noneRequired: "None required",
+    suspiciousBanner: "Security warning: Static scan or review detected suspicious risk signals. Hidden from search listings; one-click install copy is disabled.",
+    stubBanner: "Stub / mock warning: Bundled scripts were classified as stub or mock code and hidden from search listings.",
+    mismatchBanner: "Doc/code mismatch: Bundled files or scripts differ materially from SKILL.md claims. Review upstream source before installing.",
+    dataInputs: {
+      built_in_fetcher: "fetches live data directly",
+      requires_user_data: "uses user-supplied files/data",
+      hybrid: "fetches live data + uses user input",
+      none: "offline / conceptual",
+    },
+    securityStatuses: {
+      clean: "no exfiltration or injection signals detected",
+      suspicious: "suspicious security risk detected",
+      uninspected: "uninspected",
+    },
+    implQualities: {
+      code_implementation: "code implementation",
+      doc_code_mismatch: "doc/code mismatch",
+      stub_or_mock: "stub or mock code",
+      no_code: "no bundled code (SKILL.md only)",
+      uninspected: "uninspected code",
+    },
+    analysisScopes: {
+      static_and_ai: "Static scan + AI review (not runtime-tested)",
+      static_scripts_only: "Static file scan only (scripts not AI-reviewed)",
+      doc_only: "SKILL.md only (not runtime-tested)",
+    },
+    mutationScopes: {
+      read_only: "read-only",
+      local_write: "writes local files",
+      external_mutation: "external API / webhook mutation",
+      unverified: "unverified",
+    },
+    liveTradings: {
+      none: "no trade/order execution",
+      paper_or_backtest: "paper/backtest simulation only",
+      live_broker_order: "live brokerage/exchange order execution",
+      unverified: "unverified live trading capability",
+    },
+    warningLabels: {
+      no_manifest_with_third_party_imports: "imports third-party packages without requirements.txt/package.json (install manually)",
+      mirror_missing_scripts: "upstream mirror differs from indexed primary version",
+      oversized_or_unextracted_scripts: "contains oversized or unextracted scripts",
+      oversized_or_unextracted_docs: "contains oversized or unextracted companion docs",
+      pinned_hash_requirements_risk: "requirements use hash pinning",
+      references_hardcoded_local_path: "references hardcoded local file path",
+      self_installs_packages_at_runtime: "auto-installs Python packages at runtime via pip",
+      secondary_version_uninspected: "secondary version not AI-reviewed",
+    },
   },
   markets: {
     "": "Any market",
@@ -445,8 +526,8 @@ const EN_DICT = {
       json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
       opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
     },
-    toolSearchDesc: "Goal-first multilingual investment skill search returning compact JSON triage cards (markets, asset classes, investment philosophy, data providers, access tier, execution mode, data input, install readiness, live trading, and OS dependencies).",
-    toolGetDesc: "Batch-inspect 1-5 skills, returning single-channel Mini Skill Card Markdown with startup inputs/outputs, security audit, runtime/credential requirements, and agent-tailored install commands.",
+    toolSearchDesc: "Goal-first multilingual investment skill search returning compact JSON triage cards (execution mode, data input, access tier, markets, asset classes, investment philosophy, data providers, and warning flags).",
+    toolGetDesc: "Batch-inspect 1-5 skills, returning single-channel Mini Skill Card Markdown with expected input/output, trust & safety audit, runtime/credential requirements, and agent-tailored install commands.",
     opt3Step: "Option 3 · Custom Workflows & Evals",
     opt3Title: "Direct REST API",
     opt3Link: "Full API Reference →",
@@ -477,11 +558,11 @@ const EN_DICT = {
     markets: "Markets",
     assetClasses: "Asset classes",
     accessTier: "Access tier",
-    requiredKeys: "Required keys",
+    requiredKeys: "Env vars",
     version: "Version",
     totalSources: "Total sources",
     totalDownloads: "Total downloads",
-    totalInstalls: "Total installs",
+    stars: "Stars",
     versions: "Versions",
     firstSeen: "First seen",
     lastUpdated: "Last updated",
@@ -494,7 +575,6 @@ const EN_DICT = {
     stars: "stars",
     forks: "forks",
     downloads: "downloads",
-    installs: "installs",
     license: "license",
     files: "files",
     lastSeen: "last seen",
@@ -573,7 +653,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=106`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=110`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -600,7 +680,7 @@ const lib = {
   q: "",
   market: "",
   assetClass: "",
-  contentType: "",
+  executionMode: "",
   family: "",
   accessTier: "",
   language: initialLocale.catalogLang,
@@ -610,7 +690,7 @@ const lib = {
 
 const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL"];
 const LIB_ASSET_KEYS = ["", "stock", "fund_etf", "reit", "bond", "option", "futures", "commodity", "crypto", "fx", "macro"];
-const LIB_TYPE_KEYS = ["", "tool", "knowledge", "hybrid"];
+const LIB_TYPE_KEYS = ["", "runnable_script", "api_or_cli_guide", "methodology_guide"];
 const LIB_FAMILY_KEYS = ["", "value", "growth", "indexing", "quantitative", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
 const LIB_ACCESS_TIER_KEYS = ["", "free", "free_with_key", "freemium", "paid"];
 const LIB_LANGUAGE_KEYS = ["", "en", "zh", "es", "fr", "ja", "ko", "other"];
@@ -785,19 +865,9 @@ function syncNav(active) {
   });
 }
 
-function quoteShellArg(token) {
-  const s = String(token ?? "");
-  if (/^[A-Za-z0-9_./:@+=-]+$/.test(s)) return s;
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
-
-function formatArgv(argv) {
-  return (argv || []).map(quoteShellArg).join(" ");
-}
-
 function formatCountBadge(n) {
   const num = Number(n) || 0;
-  return num > 0 ? num.toLocaleString("en-US") : "9,300+";
+  return num > 0 ? num.toLocaleString("en-US") : "10,000+";
 }
 
 function copyText(text, btn) {
@@ -862,7 +932,7 @@ async function renderLibrary() {
   app.innerHTML = `<div class="wrap">
     <div class="lib-hero">
       <h1 class="hero-title">${esc(d.heroTitle)}</h1>
-      <p class="hero-meta"><strong id="hero-skill-count">9,300+</strong> ${esc(d.heroMetaSuffix)}</p>
+      <p class="hero-meta"><strong id="hero-skill-count">10,000+</strong> ${esc(d.heroMetaSuffix)}</p>
       <form id="lib-form" class="lib-search-box">
         <input id="lib-q" type="search" placeholder="${esc(d.searchPlaceholder)}" value="${esc(lib.q)}" autocomplete="off" />
         <button type="button" id="lib-clear-q" class="lib-clear-btn" aria-label="${esc(d.clearSearch)}"${lib.q ? "" : " hidden"}>✕</button>
@@ -873,7 +943,7 @@ async function renderLibrary() {
         ${samples.map((q) => `<button type="button" class="sample-chip" data-sample-q="${esc(q)}">${esc(q)}</button>`).join("")}
       </div>
       <div class="quick-strip">
-        <div class="quick-tabs" role="tablist" aria-label="Quick install method">
+        <div class="quick-tabs" role="tablist" aria-label="${esc(d.quickInstallAria || EN_DICT.quickInstallAria)}">
           <button type="button" role="tab" aria-selected="${quickMode === "skill" ? "true" : "false"}" class="quick-tab${quickMode === "skill" ? " active" : ""}" data-quick="skill">${esc(d.quickSkill)}</button>
           <button type="button" role="tab" aria-selected="${quickMode === "mcp" ? "true" : "false"}" class="quick-tab${quickMode === "mcp" ? " active" : ""}" data-quick="mcp">${esc(d.quickMcp)}</button>
         </div>
@@ -883,7 +953,7 @@ async function renderLibrary() {
       </div>
     </div>
     <div class="lib-filters">
-      <select id="lib-type" class="sort">${optHtml(LIB_TYPE_KEYS, "types", lib.contentType)}</select>
+      <select id="lib-type" class="sort">${optHtml(LIB_TYPE_KEYS, "types", lib.executionMode)}</select>
       <select id="lib-market" class="sort">${optHtml(LIB_MARKET_KEYS, "markets", lib.market)}</select>
       <select id="lib-asset" class="sort">${optHtml(LIB_ASSET_KEYS, "assets", lib.assetClass)}</select>
       <select id="lib-family" class="sort">${optHtml(LIB_FAMILY_KEYS, "families", lib.family)}</select>
@@ -960,7 +1030,7 @@ async function renderLibrary() {
   });
   $("#lib-market").addEventListener("change", (e) => { lib.market = e.target.value; resetLoad(); });
   $("#lib-asset").addEventListener("change", (e) => { lib.assetClass = e.target.value; resetLoad(); });
-  $("#lib-type").addEventListener("change", (e) => { lib.contentType = e.target.value; resetLoad(); });
+  $("#lib-type").addEventListener("change", (e) => { lib.executionMode = e.target.value; resetLoad(); });
   $("#lib-family").addEventListener("change", (e) => { lib.family = e.target.value; resetLoad(); });
   $("#lib-access-tier").addEventListener("change", (e) => { lib.accessTier = e.target.value; resetLoad(); });
   $("#lib-lang").addEventListener("change", (e) => {
@@ -980,7 +1050,7 @@ async function loadLibrary() {
   if (lib.q) p.set("q", lib.q);
   if (lib.market) p.set("market", lib.market);
   if (lib.assetClass) p.set("assetClass", lib.assetClass);
-  if (lib.contentType) p.set("contentType", lib.contentType);
+  if (lib.executionMode) p.set("executionMode", lib.executionMode);
   if (lib.family) p.set("family", lib.family);
   if (lib.accessTier) p.set("accessTier", lib.accessTier);
   if (lib.language) p.set("language", lib.language);
@@ -1003,7 +1073,7 @@ async function loadLibrary() {
     Boolean(lib.language) &&
     !lib.market &&
     !lib.assetClass &&
-    !lib.contentType &&
+    !lib.executionMode &&
     !lib.family &&
     !lib.accessTier &&
     !lib.updatedWithin &&
@@ -1059,7 +1129,7 @@ async function loadLibrary() {
       const totalPages = Math.max(1, res.totalPages || 1);
       pager.innerHTML =
         totalPages > 1
-          ? `<button id="lib-first" ${res.page <= 1 ? "disabled" : ""}>${esc(d.firstPage)}</button><button id="lib-prev" ${res.page <= 1 ? "disabled" : ""}>${esc(d.prevPage)}</button><span>${esc(d.pageLabel)} <input id="lib-page-jump" class="pager-jump" type="number" min="1" max="${totalPages}" value="${res.page}" aria-label="Page number" /> ${esc(d.ofLabel)} ${fmt(totalPages)}${esc(d.pagesUnit)}</span><button id="lib-next" ${res.page >= totalPages ? "disabled" : ""}>${esc(d.nextPage)}</button><button id="lib-last" ${res.page >= totalPages ? "disabled" : ""}>${esc(d.lastPage)}</button>`
+          ? `<button id="lib-first" ${res.page <= 1 ? "disabled" : ""}>${esc(d.firstPage)}</button><button id="lib-prev" ${res.page <= 1 ? "disabled" : ""}>${esc(d.prevPage)}</button><span>${esc(d.pageLabel)} <input id="lib-page-jump" class="pager-jump" type="number" min="1" max="${totalPages}" value="${res.page}" aria-label="${esc(d.pageNumAria || EN_DICT.pageNumAria)}" /> ${esc(d.ofLabel)} ${fmt(totalPages)}${esc(d.pagesUnit)}</span><button id="lib-next" ${res.page >= totalPages ? "disabled" : ""}>${esc(d.nextPage)}</button><button id="lib-last" ${res.page >= totalPages ? "disabled" : ""}>${esc(d.lastPage)}</button>`
           : `<span>${fmt(res.total)} ${esc(d.skillsUnit)}</span>`;
       const goPage = (n) => {
         const target = Math.max(1, Math.min(totalPages, Number(n) || 1));
@@ -1085,8 +1155,9 @@ function libCard(h) {
   const assets = [...new Set(t.assetClasses || [])].filter((a) => a && a !== "n/a");
   const accessTier = accessTierOf(t);
   const accessTierBadge = `<span class="badge-access-tier p-${esc(accessTier)}">${esc(labelOf("accessTiers", accessTier))}</span>`;
-  const typeBadge = t.contentType
-    ? `<span class="badge-cat">${esc(labelOf("types", t.contentType))}</span>`
+  const execMode = h.executionMode || t.executionMode || t.contentType || "";
+  const typeBadge = execMode
+    ? `<span class="badge-cat">${esc(labelOf("types", execMode))}</span>`
     : "";
   const marketBadge = markets.length
     ? `<span class="badge-mkt">${esc(markets.map((m) => labelOf("markets", m)).join(" · "))}</span>`
@@ -1095,7 +1166,8 @@ function libCard(h) {
     ? `<span class="badge-ast">${esc(assets.slice(0, 2).map((a) => labelOf("assets", a)).join(" · "))}</span>`
     : "";
   const desc = h.summary || "";
-  const dlCount = h.downloads ?? h.installs;
+  const starsCount = typeof h.stars === "number" && h.stars > 0 ? h.stars : 0;
+  const dlCount = typeof h.downloads === "number" && h.downloads > 0 ? h.downloads : 0;
   const verRaw = String(h.versionLabel || "").trim();
   const verText = verRaw ? (/^v/i.test(verRaw) ? verRaw : `v${verRaw}`) : "";
   const updatedText = h.lastUpdated ? fmtDate(h.lastUpdated) : "";
@@ -1112,6 +1184,7 @@ function libCard(h) {
     <div class="card-desc">${esc(desc)}</div>
     <div class="card-foot">
       ${typeBadge}${marketBadge}${assetBadge}
+      ${starsCount ? `<span class="stat">★ ${fmt(starsCount)}</span>` : ""}
       ${dlCount ? `<span class="stat">↓ ${fmt(dlCount)}</span>` : ""}
     </div>
   </div>`;
@@ -1147,13 +1220,26 @@ async function renderObject(objectId, versionId) {
   const expectedHash = location.hash;
   const d = L();
   app.innerHTML = `<div class="detail"><div class="loading">${esc(d.loadingSkill)}</div></div>`;
-  const [v, o, allowFiles] = await Promise.all([
+  const [o, allowFiles] = await Promise.all([
     getJSON(
-      `${API}/objects/${encodeURIComponent(objectId)}/wiki${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`,
+      `${API}/objects/${encodeURIComponent(objectId)}${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`,
     ),
-    getJSON(`${API}/objects/${encodeURIComponent(objectId)}`),
     isFileInspectionEnabled(),
   ]);
+  if (mine !== objRequest || location.hash !== expectedHash) return;
+  if (!o || o.error) {
+    app.innerHTML = `<div class="detail"><a class="back" href="#/">${esc(d.backToLibrary)}</a><div class="empty">${esc(d.skillNotFound)}</div></div>`;
+    return;
+  }
+  const activeVerId = versionId || o.primaryVersionId;
+  const canUseEmbeddedCard = Boolean(o.skillCard && (!versionId || o.skillCard.versionId === activeVerId));
+  if (canUseEmbeddedCard) {
+    renderEnrichedDetail(null, null, o, allowFiles, activeVerId);
+    return;
+  }
+  const v = await getJSON(
+    `${API}/objects/${encodeURIComponent(objectId)}/wiki${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`,
+  );
   if (mine !== objRequest || location.hash !== expectedHash) return;
   if (!v || v.error) {
     app.innerHTML = `<div class="detail"><a class="back" href="#/">${esc(d.backToLibrary)}</a><div class="empty">${esc(d.skillNotFound)}</div></div>`;
@@ -1163,7 +1249,7 @@ async function renderObject(objectId, versionId) {
   const skillId = v.primarySkillId || verMatch?.skillId || null;
   const s = skillId ? await getJSON(`${API}/skills/${encodeURIComponent(skillId)}`) : null;
   if (mine !== objRequest || location.hash !== expectedHash) return;
-  renderEnrichedDetail(s && !s.error ? s : null, v, o && !o.error ? o : null, allowFiles);
+  renderEnrichedDetail(s && !s.error ? s : null, v, o, allowFiles, v.versionId);
 }
 
 function githubRepoUrl(repoOrUrl) {
@@ -1188,8 +1274,8 @@ function objectSourceCard(os) {
     [sm.url, os.url, safe],
     ghRepo ? [sm.repo, ghRepo.repo, ghRepo.href] : null,
     [sm.publisher, os.publisher],
-    [sm.downloads, os.downloads != null ? fmt(os.downloads) : null],
-    [sm.installs, os.installs != null ? fmt(os.installs) : null],
+    [sm.stars, os.stars != null && os.stars > 0 ? fmt(os.stars) : null],
+    [sm.downloads, os.downloads != null && os.downloads > 0 ? fmt(os.downloads) : null],
     [sm.lastSeen, os.lastSeen ? fmtDate(os.lastSeen) : null],
   ]
     .filter((row) => row && row[1] != null && row[1] !== "" && row[1] !== "—")
@@ -1318,9 +1404,175 @@ function buildIssueReportUrl(category, ctx) {
   return `https://github.com/tonyyong/skillplexity/issues/new?${params.toString()}`;
 }
 
-function renderEnrichedDetail(s, v, o, allowFiles = false) {
+function serverMethodsToInstallOptions(methods) {
+  if (!Array.isArray(methods) || methods.length === 0) return [];
+  const raw = methods
+    .filter((m) => m && (m.command || m.sourceUrl))
+    .map((m) => {
+      const platform = String(m.source || "github").toLowerCase();
+      const noteKey =
+        platform === "clawhub"
+          ? "clawhubNative"
+          : platform === "skillhub"
+            ? "skillhubNative"
+            : platform === "modelscope"
+              ? "modelscopeNative"
+              : m.pinned
+                ? "githubUniversal"
+                : "githubUnpinned";
+      const prefix =
+        platform === "clawhub"
+          ? "ClawHub"
+          : platform === "skillhub"
+            ? "SkillHub"
+            : platform === "modelscope"
+              ? "ModelScope"
+              : "GitHub";
+      const label = m.publisher ? `${prefix} · @${m.publisher}` : prefix;
+      return {
+        platform,
+        label,
+        publisher: m.publisher || null,
+        command: m.command || null,
+        pinned: Boolean(m.pinned),
+        unpinnedGithub: platform === "github" && !m.pinned,
+        sourceUrl: m.sourceUrl || null,
+        docsUrl:
+          platform === "skillhub"
+            ? "https://skillhub.cn/install/skillhub.md"
+            : platform === "modelscope"
+              ? "https://modelscope.cn/skills"
+              : platform === "clawhub"
+                ? "https://clawhub.ai"
+                : null,
+        noteKey,
+      };
+    });
+  const counts = new Map();
+  for (const opt of raw) counts.set(opt.label, (counts.get(opt.label) || 0) + 1);
+  return raw.map((opt) => {
+    if (counts.get(opt.label) > 1 && opt.sourceUrl) {
+      const tail = String(opt.sourceUrl).replace(/\/+$/, "").split("/").slice(-2).join("/");
+      return { ...opt, label: `${opt.label} (${tail})` };
+    }
+    return opt;
+  });
+}
+
+function renderSkillCardSection(card, d) {
+  if (!card) return "";
+  const cl = d.card || EN_DICT.card;
+  const purpose = card.purpose || {};
+  const comp = card.completeness || {};
+  const rt = card.runtime || {};
+  const dom = (card.domain && card.domain.finance) || {};
+  const install = card.install || {};
+  const modeLabel = purpose.executionMode ? labelOf("types", purpose.executionMode) : "";
+  const dataInputLabel = cl.dataInputs?.[purpose.dataInput] || purpose.dataInput || "";
+  const scriptInfo =
+    comp.scriptsCount === 0
+      ? "SKILL.md"
+      : `${comp.scriptsCount} ${cl.scripts}, ${comp.hasManifest ? cl.manifestYes : cl.manifestNo}`;
+  const marketText = (dom.markets || []).map((m) => labelOf("markets", m)).join(", ");
+  const assetText = (dom.assetClasses || []).map((a) => labelOf("assets", a)).join(", ");
+  const philList = (dom.investmentPhilosophy || []).filter((p) => p && p !== "Neutral");
+  const philText = philList.map((p) => labelOf("families", p)).join(", ");
+  const dataSrcText = (dom.dataProviders || []).length > 0
+    ? dom.dataProviders.join(", ")
+    : (rt.outboundHosts || []).length > 0
+      ? rt.outboundHosts.slice(0, 8).join(", ")
+      : "";
+  const caps = Array.isArray(purpose.capabilities) ? purpose.capabilities : [];
+  const lims = Array.isArray(purpose.limitations) ? purpose.limitations : [];
+  const secStatus = comp.securityStatus || "clean";
+  const secText = cl.securityStatuses?.[secStatus] || secStatus;
+  const implQ = comp.implementationQuality || "no_code";
+  const implText = cl.implQualities?.[implQ] || implQ;
+  const scopeText = cl.analysisScopes?.[comp.analysisScope] || comp.analysisScope || "";
+  const mutText = cl.mutationScopes?.[rt.mutationScope] || rt.mutationScope || "";
+  const liveText = cl.liveTradings?.[dom.liveTrading] || dom.liveTrading || "";
+  const warnings = Array.isArray(comp.warnings) ? comp.warnings : [];
+  const creds = Array.isArray(rt.credentials) ? rt.credentials : [];
+  const cfgVars = Array.isArray(rt.configEnvVars) ? rt.configEnvVars : [];
+  const extDeps = rt.externalDependencies || {};
+  const extParts = [];
+  if ((extDeps.mcps || []).length) extParts.push(`MCP: ${extDeps.mcps.join(", ")}`);
+  if ((extDeps.skills || []).length) extParts.push(`Skills: ${extDeps.skills.join(", ")}`);
+  if ((extDeps.cliTools || []).length) extParts.push(`CLI: ${extDeps.cliTools.join(", ")}`);
+  const pkgs = [...(rt.packageDependencies?.pip || []), ...(rt.packageDependencies?.npm || [])];
+  const sysReqs = rt.packageDependencies?.systemRequirements || [];
+  const hints = Array.isArray(install.quickStartHints) ? install.quickStartHints : [];
+  const accessText = labelOf("accessTiers", rt.accessTier || "free");
+  const warningText = warnings.map((w) => cl.warningLabels?.[w] || EN_DICT.card.warningLabels[w] || w).join("; ");
+  const hasQuickStart = hints.length > 0;
+
+  return `<section class="skill-card-panel" aria-label="${esc(cl.title)}">
+    <div class="skill-card-head">
+      <h2 class="skill-card-title">${esc(cl.title)}</h2>
+      <span class="badge-access-tier p-${esc(rt.accessTier || "free")}">${esc(accessText)}</span>
+    </div>
+    <div class="skill-card-grid">
+      <div class="skill-card-sec">
+        <h3>${esc(cl.s1)}</h3>
+        <div class="skill-card-dl">
+          <div><strong>${esc(cl.type)}:</strong> ${esc(modeLabel)}${dataInputLabel ? ` · ${esc(dataInputLabel)}` : ""} (${esc(scriptInfo)})</div>
+          ${marketText || assetText ? `<div><strong>${esc(cl.scope)}:</strong> ${esc([marketText, assetText].filter(Boolean).join(" · "))}</div>` : ""}
+          ${philText ? `<div><strong>${esc(cl.philosophy)}:</strong> ${esc(philText)}</div>` : ""}
+          ${dataSrcText ? `<div><strong>${esc(cl.dataSources)}:</strong> ${esc(dataSrcText)}</div>` : ""}
+          ${purpose.expectedInput ? `<div><strong>${esc(cl.expectedInput)}:</strong> ${esc(purpose.expectedInput)}</div>` : ""}
+          ${purpose.expectedOutput ? `<div><strong>${esc(cl.expectedOutput)}:</strong> ${esc(purpose.expectedOutput)}</div>` : ""}
+          ${caps.length ? `<div><strong>${esc(cl.capabilities)}:</strong><ul class="skill-card-list">${caps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+          ${lims.length ? `<div><strong>${esc(cl.limitations)}:</strong><ul class="skill-card-list">${lims.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+        </div>
+      </div>
+      <div class="skill-card-sec">
+        <h3>${esc(cl.s2)}</h3>
+        <div class="skill-card-dl">
+          <div><strong>${esc(cl.security)}:</strong> ${esc(secText)}${comp.securityNote ? ` — ${esc(comp.securityNote)}` : ""}</div>
+          <div><strong>${esc(cl.implementation)}:</strong> ${esc(implText)}${comp.docCodeDriftNote ? ` — ${esc(comp.docCodeDriftNote)}` : ""}</div>
+          ${scopeText ? `<div><strong>${esc(cl.analyzed)}:</strong> ${esc(scopeText)}</div>` : ""}
+          ${mutText ? `<div><strong>${esc(cl.mutation)}:</strong> ${esc(mutText)}</div>` : ""}
+          ${dom.liveTrading && dom.liveTrading !== "unverified" ? `<div><strong>${esc(cl.liveTrading)}:</strong> ${esc(liveText)}</div>` : ""}
+          ${warnings.length ? `<div><strong>${esc(cl.caveats)}:</strong> ${esc(warningText)}</div>` : ""}
+        </div>
+      </div>
+      <div class="skill-card-sec">
+        <h3>${esc(cl.s3)}</h3>
+        <div class="skill-card-dl">
+          <div><strong>${esc(cl.access)}:</strong> ${esc(accessText)}</div>
+          <div><strong>${esc(cl.credentials)}:</strong> ${
+            creds.length
+              ? creds
+                  .map((c) => `${esc(c.provider)} (${c.envVar ? `<code class="skill-card-code">${esc(c.envVar)}</code>` : esc(c.authMechanism)}, ${esc(c.required ? cl.required : cl.optional)}${c.rationale ? `, ${esc(c.rationale)}` : ""})`)
+                  .join("; ")
+              : esc(rt.accessTier === "free" ? cl.noneRequired : "—")
+          }</div>
+          ${cfgVars.length ? `<div><strong>${esc(cl.configEnv)}:</strong> ${cfgVars.map((v) => `<code class="skill-card-code">${esc(v)}</code>`).join(" ")}</div>` : ""}
+          ${extParts.length ? `<div><strong>${esc(cl.externalDeps)}:</strong> ${esc(extParts.join("; "))}</div>` : ""}
+          ${(rt.scriptRuntimes || []).length ? `<div><strong>${esc(cl.runtimes)}:</strong> ${esc(rt.scriptRuntimes.join(", "))}</div>` : ""}
+          ${pkgs.length ? `<div><strong>${esc(cl.packages)}:</strong> ${esc(pkgs.join(", "))}</div>` : ""}
+          ${sysReqs.length ? `<div><strong>${esc(cl.systemReqs)}:</strong> ${esc(sysReqs.join("; "))}</div>` : ""}
+        </div>
+      </div>
+      ${
+        hasQuickStart
+          ? `<div class="skill-card-sec">
+        <h3>${esc(cl.s4)}</h3>
+        <div class="skill-card-dl">
+          <div><strong>${esc(cl.quickStart)}:</strong><ul class="skill-card-list">${hints.map((h) => `<li><code class="skill-card-code">${esc(h)}</code></li>`).join("")}</ul></div>
+        </div>
+      </div>`
+          : ""
+      }
+    </div>
+  </section>`;
+}
+
+function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = null) {
   const d = L();
   const mk = d.metaKeys || EN_DICT.metaKeys;
+  const cl = d.card || EN_DICT.card;
+  const snapLabel = d.snapshotLabel || EN_DICT.snapshotLabel;
   const objVersionsById = new Map((o?.versions || []).map((ov) => [ov.versionId, ov]));
   const rawVersions = (v?.versions && v.versions.length ? v.versions : o?.versions) || [];
   const versions = rawVersions.map((ver) => {
@@ -1332,24 +1584,27 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
       ? [cleanLabel, platforms.length ? platforms.join(", ") : null, ov.publishedAt ? fmtDate(ov.publishedAt) : null]
           .filter(Boolean)
           .join(" · ")
-      : [platforms.length ? platforms.join(", ") : "snapshot", ov.publishedAt ? fmtDate(ov.publishedAt) : null]
+      : [platforms.length ? platforms.join(", ") : snapLabel, ov.publishedAt ? fmtDate(ov.publishedAt) : null]
           .filter(Boolean)
           .join(" · ");
     return {
       versionId: ver.versionId,
       versionLabel: cleanLabel,
       displayLabel,
-      shortLabel: cleanLabel ? (/^v/i.test(cleanLabel) ? cleanLabel : `v${cleanLabel}`) : platforms[0] || "snapshot",
+      shortLabel: cleanLabel ? (/^v/i.test(cleanLabel) ? cleanLabel : `v${cleanLabel}`) : platforms[0] || snapLabel,
       platforms,
       publishedAt: ov.publishedAt || null,
       isPrimary: Boolean(ver.isPrimary ?? ov.isPrimary),
       entryPath: ver.entryPath ?? ov.entryPath ?? null,
       hasOwnFiles: ver.hasOwnFiles ?? ov.hasOwnFiles,
+      skillId: ver.skillId ?? ov.skillId ?? null,
     };
   });
 
-  const activeVersionId = v?.versionId || o?.primaryVersionId || versions[0]?.versionId || null;
+  const activeVersionId = explicitVersionId || v?.versionId || o?.primaryVersionId || versions[0]?.versionId || null;
   const activeVersion = versions.find((ver) => ver.versionId === activeVersionId) || versions[0] || null;
+  const embeddedCard =
+    o?.skillCard && (!activeVersionId || o.skillCard.versionId === activeVersionId) ? o.skillCard : null;
   const srcs = s?.provenance?.sources ?? [];
   const first = srcs[0] ?? {};
   const normUrl = (u) => String(u || "").replace(/\/+$/, "").toLowerCase();
@@ -1361,29 +1616,42 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   const totalObjectSources = (o?.sources || []).length || activeSourcesCount;
 
   const t = v?.taxonomy || {};
+  const dom = embeddedCard?.domain?.finance || null;
   const marketsMethod = (t.methodMarkets || []).filter((m) => m && m !== "UNKNOWN" && m !== "CROSS_MARKET" && m !== "CRYPTO");
   const marketsTool = (t.toolCoverageMarkets || []).filter((m) => m && m !== "UNKNOWN" && m !== "CROSS_MARKET" && m !== "CRYPTO");
-  const allMarkets = [...new Set([...marketsTool, ...marketsMethod])];
-  const families = (t.families || []).filter((f) => f && f !== "Unknown");
+  const allMarkets = dom ? [...new Set(dom.markets || [])] : [...new Set([...marketsTool, ...marketsMethod])];
+  const families = dom ? (dom.investmentPhilosophy || []).filter((f) => f && f !== "Unknown") : (t.families || []).filter((f) => f && f !== "Unknown");
   const familyText = families.length ? families.map((f) => labelOf("families", f)).join(", ") : labelOf("families", "Neutral");
-  const assetClasses = [
-    ...new Set([
-      ...(t.assetClasses || []).filter((a) => a && a !== "n/a"),
-      ...(s?.classification?.assetClass && s.classification.assetClass !== "n/a" ? [s.classification.assetClass] : []),
-    ]),
-  ];
-  const envVars = (t.envVars || []).filter(Boolean);
+  const assetClasses = dom
+    ? [...new Set(dom.assetClasses || [])]
+    : [
+        ...new Set([
+          ...(t.assetClasses || []).filter((a) => a && a !== "n/a"),
+          ...(s?.classification?.assetClass && s.classification.assetClass !== "n/a" ? [s.classification.assetClass] : []),
+        ]),
+      ];
+  const envVars = embeddedCard
+    ? [
+        ...new Set([
+          ...(embeddedCard.runtime?.credentials || []).map((c) => c.envVar).filter(Boolean),
+          ...(embeddedCard.runtime?.configEnvVars || []),
+        ]),
+      ]
+    : (t.envVars || []).filter(Boolean);
   const verSummary = activeVersion ? activeVersion.displayLabel : s?.currentVersion || null;
   const marketText = allMarkets.map((m) => labelOf("markets", m)).join(", ");
   const assetText = assetClasses.map((a) => labelOf("assets", a)).join(", ");
-  const accessTier = accessTierOf(t);
+  const accessTier = embeddedCard?.runtime?.accessTier || accessTierOf(t);
   const totalDownloads = o?.downloads ?? s?.stats?.totalDownloads;
-  const totalInstalls = o?.installs ?? s?.stats?.totalInstalls;
-  const contentTypeRaw = t.contentType || s?.audit?.contentType;
-  const langRaw = s?.classification?.language;
+  const totalStars = o?.stars ?? 0;
+  const contentTypeRaw = embeddedCard?.purpose?.executionMode || t.contentType || s?.audit?.contentType;
+  const langRaw = embeddedCard?.language || o?.language || s?.classification?.language;
+  const primarySkillId = activeVersion?.skillId || o?.primarySkillId || s?.id || "";
+  const firstSeenIso = o?.firstSeen || s?.stats?.firstSeen || null;
+  const lastUpdatedIso = activeVersion?.publishedAt || embeddedCard?.upstreamUpdatedAt || s?.stats?.lastUpdated || null;
 
   const metaRows = [
-    [mk.id, s?.id, true],
+    [mk.id, primarySkillId, true],
     [mk.objectId, o?.objectId || v?.objectId, true],
     [mk.category, contentTypeRaw ? labelOf("types", contentTypeRaw) : null, false],
     [mk.language, langRaw ? labelOf("languages", langRaw) : null, false],
@@ -1394,11 +1662,11 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
     [mk.requiredKeys, envVars.join(", "), true],
     [mk.version, verSummary, false],
     [mk.totalSources, totalObjectSources > 0 ? totalObjectSources : null, false],
-    [mk.totalDownloads, totalDownloads != null ? fmt(totalDownloads) : null, false],
-    [mk.totalInstalls, totalInstalls != null ? fmt(totalInstalls) : null, false],
+    [mk.stars, totalStars > 0 ? fmt(totalStars) : null, false],
+    [mk.totalDownloads, totalDownloads != null && totalDownloads > 0 ? fmt(totalDownloads) : null, false],
     [mk.versions, versions.length || (s?.versions ?? []).length || null, false],
-    [mk.firstSeen, s?.stats?.firstSeen ? fmtDate(s.stats.firstSeen) : null, false],
-    [mk.lastUpdated, (activeVersion?.publishedAt || s?.stats?.lastUpdated) ? fmtDate(activeVersion?.publishedAt || s?.stats?.lastUpdated) : null, false],
+    [mk.firstSeen, firstSeenIso ? fmtDate(firstSeenIso) : null, false],
+    [mk.lastUpdated, lastUpdatedIso ? fmtDate(lastUpdatedIso) : null, false],
   ]
     .filter(([, val]) => val != null && val !== "" && val !== "—")
     .map(([k, val, mono]) => `<tr><td class="k">${esc(k)}</td><td class="v ${mono ? "mono" : ""}">${esc(val)}</td></tr>`)
@@ -1409,7 +1677,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
     ? `<div class="tag-row">${rawTags.map((tag) => `<span class="tag-chip"><span class="tag-hash">#</span>${esc(tag)}</span>`).join("")}</div>`
     : "";
 
-  const author = s?.author || v?.author || o?.sources?.find((x) => x.publisher)?.publisher;
+  const author = s?.author || v?.author || o?.author || o?.sources?.find((x) => x.publisher)?.publisher;
   const primaryPlatform = first.platform || activeVersion?.platforms?.[0] || o?.sources?.[0]?.platform;
   const verControl =
     versions.length > 1
@@ -1419,12 +1687,17 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
         : "";
 
   const entryPath = activeVersion?.entryPath || v?.entryPath || s?.package?.entryPath || "SKILL.md";
-  const showPrimaryDoc = v ? (activeVersion?.hasOwnFiles ?? v.hasOwnFiles) !== false : true;
+  const showPrimaryDoc =
+    activeVersion?.hasOwnFiles !== undefined
+      ? activeVersion.hasOwnFiles !== false
+      : v
+        ? v.hasOwnFiles !== false
+        : Boolean(o?.hasSkillMd ?? true);
   const sourcesTitle =
     activeVersion && versions.length > 1
       ? `${d.sourcesForVersion.replace("{ver}", activeVersion.shortLabel)} (${activeSourcesCount})`
       : `${d.sourcesTitle} (${activeSourcesCount})`;
-  const primaryColumnHtml = `<div class="section"><h2>${esc(entryPath)}</h2><div id="md" class="mdview">${s && showPrimaryDoc ? esc(d.loadingSkill) : s ? `<p class="faint">${esc(d.primaryNotBundled)}</p>` : `<p class="faint">${esc(d.primaryNotStored)}</p>`}</div></div>
+  const primaryColumnHtml = `<div class="section"><h2>${esc(entryPath)}</h2><div id="md" class="mdview">${primarySkillId && showPrimaryDoc ? esc(d.loadingSkill) : primarySkillId ? `<p class="faint">${esc(d.primaryNotBundled)}</p>` : `<p class="faint">${esc(d.primaryNotStored)}</p>`}</div></div>
         <div class="section"><h2>${esc(d.packageFiles)}</h2><div id="tree" class="tree"></div></div>`;
 
   const objId = v?.objectId || o?.objectId;
@@ -1434,9 +1707,19 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
     ...(activeVersionId ? { versionId: activeVersionId } : {}),
     uiLang,
   });
-  const installSources = o ? [] : srcs;
-  const installObjSources = o ? versionObjSources : [];
-  const installOptions = buildSourceInstallOptions(installSources, installObjSources, v?.frontmatterName || null);
+  const isSuspicious = embeddedCard?.completeness?.securityStatus === "suspicious";
+  const isStub = embeddedCard?.completeness?.implementationQuality === "stub_or_mock";
+  const isMismatch = embeddedCard?.completeness?.implementationQuality === "doc_code_mismatch";
+  const riskBannerHtml = isSuspicious
+    ? `<div class="risk-banner suspicious" role="alert"><strong>${esc(cl.suspiciousBanner)}</strong>${embeddedCard.completeness.securityNote ? `<div>${esc(embeddedCard.completeness.securityNote)}</div>` : ""}</div>`
+    : isStub
+      ? `<div class="risk-banner warning" role="alert"><strong>${esc(cl.stubBanner)}</strong>${embeddedCard.completeness.docCodeDriftNote ? `<div>${esc(embeddedCard.completeness.docCodeDriftNote)}</div>` : ""}</div>`
+      : isMismatch
+        ? `<div class="risk-banner warning" role="alert"><strong>${esc(cl.mismatchBanner)}</strong>${embeddedCard.completeness.docCodeDriftNote ? `<div>${esc(embeddedCard.completeness.docCodeDriftNote)}</div>` : ""}</div>`
+        : "";
+
+  const rawInstallMethods = embeddedCard?.install?.methods || o?.installMethods || [];
+  const installOptions = serverMethodsToInstallOptions(rawInstallMethods);
   const firstFallbackUrl = safeUrl((o ? versionObjSources[0]?.url : first.url) || extraObjSources[0]?.url);
   const rep = d.report || EN_DICT.report;
   const repCats = rep.categories || EN_DICT.report.categories;
@@ -1466,7 +1749,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
         <span class="install-panel-title">${esc(d.installPanelTitle)}</span>
         ${
           installOptions.length > 1
-            ? `<div class="agent-tabs" role="tablist" aria-label="Select upstream source">
+            ? `<div class="agent-tabs" role="tablist" aria-label="${esc(d.selectSourceAria || EN_DICT.selectSourceAria)}">
           ${installOptions.map((opt, idx) => `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" class="agent-tab${idx === 0 ? " active" : ""}" data-install-idx="${idx}">${esc(opt.label)}</button>`).join("")}
         </div>`
             : ""
@@ -1476,7 +1759,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
       <div class="install-body" id="install-body">
         ${
           installOptions.length > 0
-            ? renderInstallOptionBody(installOptions[0], d)
+            ? renderInstallOptionBody(installOptions[0], d, isSuspicious)
             : firstFallbackUrl
               ? `<div class="install-link-row">
                   <span class="install-hint">${esc(d.installNoCli || EN_DICT.installNoCli)}</span>
@@ -1494,20 +1777,22 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
       ${reportBtnHtml}
     </div>
     ${reportPanelHtml}
+    ${riskBannerHtml}
     <div class="detail-head">
-      <h1 class="detail-name">${esc(s?.name || v?.name || o?.name || "")}</h1>
+      <h1 class="detail-name">${esc(embeddedCard?.name || s?.name || v?.name || o?.name || "")}</h1>
       <div class="detail-sub">
         ${author ? `<span>@${esc(author)}</span>` : ""}
         ${primaryPlatform ? `<span class="badge-src ${srcClass(primaryPlatform)}">${esc(primaryPlatform)}</span>` : ""}
         ${totalObjectSources > 1 ? `<span class="badge-multi">${totalObjectSources} ${esc(d.sourcesUnit)}</span>` : ""}
-        ${totalDownloads != null ? `<span class="stat">↓ ${fmt(totalDownloads)} ${esc(d.downloadsUnit)}</span>` : ""}
-        ${totalInstalls ? `<span class="stat">${fmt(totalInstalls)} ${esc(d.installsUnit)}</span>` : ""}
+        ${totalStars > 0 ? `<span class="stat">★ ${fmt(totalStars)} ${esc(d.starsUnit)}</span>` : ""}
+        ${totalDownloads != null && totalDownloads > 0 ? `<span class="stat">↓ ${fmt(totalDownloads)} ${esc(d.downloadsUnit)}</span>` : ""}
         ${verControl}
       </div>
     </div>
-    <div class="detail-desc">${esc(s?.classification?.aiSummary || s?.description || v?.description || "")}</div>
+    <div class="detail-desc">${esc(embeddedCard?.purpose?.summary || s?.classification?.aiSummary || s?.description || v?.description || "")}</div>
     ${tagsHtml}
     ${installPanelHtml}
+    ${renderSkillCardSection(embeddedCard, d)}
     <div class="detail-grid">
       <div>
         ${primaryColumnHtml}
@@ -1589,6 +1874,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   if (installOptions.length > 0) {
     const bindCopy = (opt) => {
       $("#install-copy-btn")?.addEventListener("click", (e) => {
+        if (isSuspicious || !opt.command) return;
         trackEvent("copy_install", {
           target: "skill_cli",
           ...(objId ? { objectId: objId } : {}),
@@ -1614,7 +1900,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
           });
           const bodyEl = $("#install-body");
           if (bodyEl) {
-            bodyEl.innerHTML = renderInstallOptionBody(opt, d);
+            bodyEl.innerHTML = renderInstallOptionBody(opt, d, isSuspicious);
             bindCopy(opt);
             bindOutboundClicks(bodyEl);
           }
@@ -1624,234 +1910,14 @@ function renderEnrichedDetail(s, v, o, allowFiles = false) {
   }
 
   ++mdRequest;
-  const treeFiles = (s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
-  if (s && showPrimaryDoc) {
-    renderSkillMd(s.id, entryPath);
+  const treeFiles = (o?.files && o.files.length ? o.files : s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
+  if (primarySkillId && showPrimaryDoc) {
+    renderSkillMd(primarySkillId, entryPath);
   }
-  renderTree(s?.id || "", treeFiles, entryPath, allowFiles);
+  renderTree(primarySkillId || "", treeFiles, entryPath, allowFiles);
 }
 
-const SAFE_SKILL_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const SAFE_GH_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
-const SAFE_HANDLE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SAFE_MS_OWNER_RE = /^@?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const GH_SHA_RE = /^[0-9a-f]{40}$/i;
-const HOSTILE_URL_RE = /[\u0000-\u001f\u007f\s;&|`$<>(){}'"!\\*?[\]]|%(?:2e|2f|5c|00)/i;
-
-function safeDecodeSeg(seg) {
-  try {
-    return decodeURIComponent(seg);
-  } catch {
-    return seg;
-  }
-}
-
-function buildSourceInstallOptions(srcs, extraObjSources, frontmatterName) {
-  const rawList = [
-    ...srcs.map((s) => ({ platform: String(s.platform || "").toLowerCase(), url: s.url, publisher: s.repo ? s.repo.split("/")[0] : null })),
-    ...extraObjSources.map((os) => ({ platform: String(os.platform || "").toLowerCase(), url: os.url, publisher: os.publisher || null })),
-  ];
-  const safeSkillName =
-    frontmatterName && SAFE_SKILL_TOKEN_RE.test(frontmatterName.trim()) ? frontmatterName.trim() : null;
-  const options = [];
-  const seenCmd = new Set();
-
-  for (const item of rawList) {
-    const rawUrl = String(item.url || "").trim();
-    if (!rawUrl || HOSTILE_URL_RE.test(rawUrl)) continue;
-    let u;
-    try {
-      u = new URL(rawUrl);
-    } catch {
-      continue;
-    }
-    if (u.protocol !== "https:" || (u.port && u.port !== "443") || u.username || u.password || u.search || u.hash) continue;
-    const host = u.hostname.toLowerCase();
-    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-    if (parts.some((p) => p === "." || p === "..")) continue;
-
-    if (host === "github.com" || host === "www.github.com") {
-      if (parts.length < 2) continue;
-      const owner = parts[0];
-      const repo = parts[1];
-      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_GH_REPO_RE.test(repo) || repo === "." || repo === "..") continue;
-      let ref = null;
-      let dirParts = [];
-      if (parts[2] === "blob" && parts.length >= 5) {
-        ref = parts[3];
-        if (!SAFE_SKILL_TOKEN_RE.test(ref)) continue;
-        dirParts = parts.slice(4, -1);
-      } else if (parts[2] === "tree" && parts.length >= 4) {
-        ref = parts[3];
-        if (!SAFE_SKILL_TOKEN_RE.test(ref)) continue;
-        dirParts = parts.slice(4);
-      } else if (parts.length > 2) {
-        continue;
-      }
-      const cleanDir = dirParts.map((seg) =>
-        encodeURIComponent(safeDecodeSeg(seg)).replace(/[()[\]]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`),
-      );
-      const treeUrl = ref
-        ? `https://github.com/${owner}/${repo}/tree/${ref}${cleanDir.length ? `/${cleanDir.join("/")}` : ""}`
-        : `https://github.com/${owner}/${repo}`;
-      const pinned = Boolean(ref && GH_SHA_RE.test(ref));
-      const argv = ["npx", "skills", "add", treeUrl];
-      if (safeSkillName) argv.push("--skill", safeSkillName);
-      const command = formatArgv(argv);
-      if (seenCmd.has(command)) continue;
-      seenCmd.add(command);
-      options.push({
-        rank: pinned ? 0 : 4,
-        platform: item.platform || "github",
-        isGitHub: true,
-        label: `GitHub · @${owner}`,
-        repoLabel: `${owner}/${repo}`,
-        publisher: owner,
-        command,
-        pinned,
-        unpinnedGithub: !pinned,
-        sourceUrl: rawUrl,
-        docsUrl: null,
-        noteKey: pinned ? "githubUniversal" : "githubUnpinned",
-      });
-      continue;
-    }
-
-    if (host === "clawhub.ai" || host === "www.clawhub.ai") {
-      let owner = null;
-      let slug = null;
-      if (parts.length === 2) {
-        [owner, slug] = parts.map(safeDecodeSeg);
-      } else if (parts.length === 3 && parts[1].toLowerCase() === "skills") {
-        owner = safeDecodeSeg(parts[0]);
-        slug = safeDecodeSeg(parts[2]);
-      }
-      if (!owner || !slug) continue;
-      const ownerLow = owner.toLowerCase();
-      if (ownerLow === "skills" || ownerLow === "unknown") continue;
-      if (!SAFE_HANDLE_TOKEN_RE.test(owner) || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
-      const command = formatArgv(["openclaw", "skills", "install", `@${owner}/${slug}`]);
-      if (seenCmd.has(command)) continue;
-      seenCmd.add(command);
-      options.push({
-        rank: 1,
-        platform: "clawhub",
-        label: `ClawHub · @${owner}`,
-        repoLabel: `@${owner}/${slug}`,
-        publisher: owner,
-        command,
-        pinned: false,
-        unpinnedGithub: false,
-        sourceUrl: `https://clawhub.ai/${owner}/${slug}`,
-        docsUrl: "https://clawhub.ai",
-        noteKey: "clawhubNative",
-      });
-      continue;
-    }
-
-    if (host === "skillhub.cn" || host === "www.skillhub.cn") {
-      if (parts[0]?.toLowerCase() !== "skills") continue;
-      let ns = null;
-      let slug = null;
-      if (parts.length === 3) {
-        ns = safeDecodeSeg(parts[1]);
-        slug = safeDecodeSeg(parts[2]);
-        if (!SAFE_HANDLE_TOKEN_RE.test(ns)) continue;
-      } else if (parts.length === 2) {
-        slug = safeDecodeSeg(parts[1]);
-      } else {
-        continue;
-      }
-      if (!slug || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
-      const command = `${formatArgv(["skillhub", "install", slug])} --dir YOUR_SKILLS_DIR`;
-      if (seenCmd.has(command)) continue;
-      seenCmd.add(command);
-      options.push({
-        rank: 2,
-        platform: "skillhub",
-        label: ns ? `SkillHub · @${ns}` : `SkillHub · ${slug}`,
-        repoLabel: ns ? `@${ns}/${slug}` : slug,
-        publisher: ns || item.publisher || null,
-        command,
-        pinned: false,
-        unpinnedGithub: false,
-        sourceUrl: ns ? `https://skillhub.cn/skills/${ns}/${slug}` : `https://skillhub.cn/skills/${slug}`,
-        docsUrl: "https://skillhub.cn/install/skillhub.md",
-        noteKey: "skillhubNative",
-      });
-      continue;
-    }
-
-    if (host === "modelscope.cn" || host === "www.modelscope.cn") {
-      if (parts.length !== 3 || parts[0].toLowerCase() !== "skills") continue;
-      const owner = safeDecodeSeg(parts[1]);
-      const slug = safeDecodeSeg(parts[2]);
-      if (!SAFE_MS_OWNER_RE.test(owner) || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
-      const command = formatArgv(["modelscope", "skills", "add", `${owner}/${slug}`]);
-      if (seenCmd.has(command)) continue;
-      seenCmd.add(command);
-      options.push({
-        rank: 3,
-        platform: "modelscope",
-        label: `ModelScope · ${owner}`,
-        repoLabel: `${owner}/${slug}`,
-        publisher: owner.replace(/^@/, ""),
-        command,
-        pinned: false,
-        unpinnedGithub: false,
-        sourceUrl: rawUrl,
-        docsUrl: "https://modelscope.cn/skills",
-        noteKey: "modelscopeNative",
-      });
-    }
-  }
-
-  const BENCHMARK_MIRROR_RE =
-    /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
-  const hasNonBenchmarkOption = options.some((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")));
-  const preferredOptions = hasNonBenchmarkOption
-    ? options.filter((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")))
-    : options;
-
-  const deduped = [];
-  const bestGhByRepo = new Map();
-  for (const opt of preferredOptions) {
-    if (opt.isGitHub && opt.repoLabel) {
-      const repoKey = opt.repoLabel.toLowerCase();
-      const prev = bestGhByRepo.get(repoKey);
-      if (!prev || opt.rank < prev.rank) {
-        bestGhByRepo.set(repoKey, opt);
-      }
-    } else {
-      deduped.push(opt);
-    }
-  }
-  for (const opt of bestGhByRepo.values()) {
-    deduped.push(opt);
-  }
-
-  const labelCounts = new Map();
-  for (const opt of deduped) {
-    labelCounts.set(opt.label, (labelCounts.get(opt.label) || 0) + 1);
-  }
-  for (const opt of deduped) {
-    if (opt.repoLabel && labelCounts.get(opt.label) > 1) {
-      const prefix =
-        opt.platform === "modelscope"
-          ? "ModelScope"
-          : opt.platform === "clawhub"
-            ? "ClawHub"
-            : opt.platform === "skillhub"
-              ? "SkillHub"
-              : "GitHub";
-      opt.label = `${prefix} · ${opt.repoLabel}`;
-    }
-  }
-  deduped.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
-  return deduped;
-}
-
-function renderInstallOptionBody(opt, d) {
+function renderInstallOptionBody(opt, d, disabled = false) {
   const notes = d.installNotes || EN_DICT.installNotes;
   const noteText = notes[opt.noteKey] || EN_DICT.installNotes[opt.noteKey] || "";
   const safeSrc = safeUrl(opt.sourceUrl);
@@ -1861,17 +1927,26 @@ function renderInstallOptionBody(opt, d) {
     : opt.unpinnedGithub
       ? `<span class="pill warn">${esc(d.installUnpinnedBadge || "branch ref")}</span>`
       : `<span class="badge-src ${srcClass(opt.platform)}">${esc(opt.platform)}</span>`;
-  return `<div class="code-bar">
+  return `${
+    opt.command
+      ? `<div class="code-bar">
       <code id="install-cmd">${esc(opt.command)}</code>
-      <button type="button" id="install-copy-btn" class="copy-btn">${esc(d.copy)}</button>
-    </div>
+      <button type="button" id="install-copy-btn" class="copy-btn"${disabled ? ` disabled title="${esc(d.installCopyDisabled || EN_DICT.installCopyDisabled)}"` : ""}>${esc(d.copy)}</button>
+    </div>`
+      : safeSrc
+        ? `<div class="install-link-row">
+      <span class="install-hint">${esc(d.installNoCli || EN_DICT.installNoCli)}</span>
+      <a class="install-link-btn" href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="upstream" data-outbound-provider="${esc(opt.platform || "")}">${esc(d.openUpstream)}</a>
+    </div>`
+        : `<div class="install-hint">${esc(d.installNoCli || EN_DICT.installNoCli)}</div>`
+  }
     <div class="install-meta">
       ${pillHtml}
       ${opt.publisher ? `<span>${esc(d.publisherLabel)}: @${esc(opt.publisher)}</span>` : ""}
       ${safeSrc ? `<a href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="upstream" data-outbound-provider="${esc(opt.platform || "")}">${esc(d.viewUpstream)}</a>` : ""}
       ${safeDocs ? `<a href="${esc(safeDocs)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="cli_docs" data-outbound-provider="${esc(opt.platform || "")}">${esc(d.installCliDocs || "CLI guide ↗")}</a>` : ""}
     </div>
-    ${noteText ? `<div class="connect-note">${esc(noteText)}</div>` : ""}`;
+    ${disabled ? `<div class="connect-note">${esc(d.installCopyDisabled || EN_DICT.installCopyDisabled)}</div>` : noteText ? `<div class="connect-note">${esc(noteText)}</div>` : ""}`;
 }
 
 async function renderSkillMd(id, filePath) {
@@ -1948,7 +2023,7 @@ async function viewFile(id, filePath, rowEl, entryPath = "SKILL.md") {
   rowEl.classList.add("active");
   const mdEl = $("#md");
   if (!mdEl) return;
-  mdEl.innerHTML = "Loading…";
+  mdEl.innerHTML = esc(d.loading || EN_DICT.loading);
   try {
     const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`, {
       headers: { "X-Skillplexity-Channel": "web" },
@@ -2064,12 +2139,13 @@ async function loadUpdateReport(id) {
     typeof r.updatedCount === "number" ? r.updatedCount : addedAll.filter((s) => Boolean(s.updated)).length;
   const gateReasonRe =
     /^(?:empty-or-tiny-skill-md$|gemini-prohibited-content$|non-investment(?:$|\s|\()|non-substantive(?:$|\s|\())/;
+  const isIncrementalReport = r.pipeline === "daily-refresh-v3" || r.pipeline === "daily-refresh-v4";
   const deleted = (Array.isArray(r.deleted) ? r.deleted : []).filter(
     (s) =>
       s &&
       typeof s === "object" &&
       !Array.isArray(s) &&
-      (r.pipeline !== "daily-refresh-v3" || typeof s.reason !== "string" || !gateReasonRe.test(s.reason.trim())),
+      (!isIncrementalReport || typeof s.reason !== "string" || !gateReasonRe.test(s.reason.trim())),
   );
   const stagesObj = r.stages && typeof r.stages === "object" && !Array.isArray(r.stages) ? r.stages : {};
   const stageEntries = Object.entries(stagesObj).filter(
@@ -2092,7 +2168,7 @@ async function loadUpdateReport(id) {
       ? r.removedRealCount
       : Array.isArray(r.deleted)
         ? removed.length
-        : (typeof r.deletedCount === "number" && r.pipeline !== "daily-refresh-v3" ? r.deletedCount : 0);
+        : (typeof r.deletedCount === "number" && !isIncrementalReport ? r.deletedCount : 0);
 
   target.innerHTML = `
     <h2>${esc(u.reportPrefix)}${esc(safeStr(r.runAt) || id)}</h2>

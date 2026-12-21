@@ -23,7 +23,7 @@ Skip ordinary investing explanations or general questions unless the user wants 
 2. **Skillplexity is discovery & pre-install verification only.** Skillplexity returns structured `skill-card@1` profiles, validated upstream links, and verified `argv` handoffs. It never serves third-party package downloads publicly.
 3. **Require explicit user consent before installing.** Always present the publisher, canonical `sourceUrl`, exact `versionId` and `versionLabel`, `skill-card@1` runtime/safety caveats (`accessTier`, required credentials, `systemRequirements`, `mutationScope`, `liveTrading`, `securityStatus`), target agent, and exact install command, then ask for confirmation. If the user declines, stop immediately.
 4. **Keep provider CLIs optional.** Do not invoke `npx skills`, `clawhub`, or `openclaw` until the user has picked a candidate and explicitly approved installation.
-5. **Never execute silent recovery workarounds.** On conflict, `possible_stub`, missing prerequisite, or verification failure, stop and report the specific issue. Never silently substitute another version, overwrite an existing skill, execute skill scripts during installation, or transmit credentials.
+5. **Never execute silent recovery workarounds.** On conflict, `stub_or_mock`, `doc_code_mismatch`, missing prerequisite, or verification failure, stop and report the specific issue. Never silently substitute another version, overwrite an existing skill, execute skill scripts during installation, or transmit credentials.
 
 ## Step 1: Start With the User's Investing Goal
 
@@ -31,7 +31,7 @@ Express the user's investing goal clearly in `query` (`q`) — include the targe
 
 Choose the transport available in your environment:
 
-* **Remote MCP (preferred when connected to `https://skillplexity.com/mcp`)**: call `search_skills` with `{ query, limit?, page? }` (keep `query` short and goal-focused—market + asset class + task, ~3–12 words; do not cram negative filters or strict constraints into `query`; `page` 1..10, `limit` 1..20, default 8). Use each candidate's `markets`, `assetClasses`, `accessTier`, and compact `card` (`executionMode`, `dataInput`, `installReadiness`, plus `investmentPhilosophy`, `dataProviders`, `liveTrading`, `implementationQuality`, and `systemRequirements` when present) to compare trade-offs. If `abstained: true` and `nearMatches` are returned, follow `abstentionHint` and inspect 1–2 closest candidates directly instead of blindly retrying many queries.
+* **Remote MCP (preferred when connected to `https://skillplexity.com/mcp`)**: call `search_skills` with `{ query, limit?, page? }` (keep `query` short and goal-focused—market + asset class + task, ~3–12 words; do not cram negative filters or strict constraints into `query`; `page` 1..10, `limit` 1..20, default 8). Use each candidate's `markets`, `assetClasses`, `accessTier`, `rankScore` (plus optional `demotedReason`), and compact `card` (`executionMode`, `dataInput`, plus `investmentPhilosophy`, `dataProviders`, `liveTrading`, `implementationQuality`, `installReadiness: "unavailable"`, and `systemRequirements` when present) to compare trade-offs. If `abstained: true` and `nearMatches` are returned, follow `abstentionHint` and inspect 1–2 closest candidates directly instead of blindly retrying many queries.
 * **CLI** (supports optional structured filters below):
   ```sh
   npx skillplexity search "Compare three years of 10-K financial ratios" --market US --access-tier free --limit 5
@@ -49,7 +49,8 @@ Optional structured filter parameters for **CLI / REST** only (leave unstated fi
 | --- | --- |
 | `market` | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL` |
 | `assetClass` | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro` |
-| `contentType` | `tool`, `knowledge`, `hybrid` |
+| `executionMode` | `runnable_script`, `api_or_cli_guide`, `methodology_guide` |
+| `contentType` | `tool`, `knowledge`, `hybrid` *(legacy alias)* |
 | `family` | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` |
 | `accessTier` | `free`, `free_with_key`, `freemium`, `paid` *(external third-party API / credential tier)* |
 | `authTier` | `no`, `optional`, `yes` |
@@ -60,15 +61,15 @@ Optional structured filter parameters for **CLI / REST** only (leave unstated fi
 
 **Do not recommend a skill based solely on search titles or popularity.** Preserve server ranking order and run all 5 pre-install verification gates below before recommending:
 
-* **Remote MCP (required for all 5 gates)**: call `inspect_skills` with `{ objectIds: [id1, id2, ...], agent }` (up to 5 IDs in one batch, prefer 2–3; pass your host `agent` id such as `codex`, `claude-code`, `gemini-cli`, `openclaw`, `antigravity`, `cursor`, `windsurf`, `opencode`, `github-copilot`, `hermes-agent`, or `pi`; omit `agent` if unknown; pass `versionId` only when inspecting a single `objectId`). Returns single-channel 4-section Mini Skill Card Markdown covering: (1) Capability & Fit (`executionMode`, `dataInput`, `markets`, `assetClasses`, `investmentPhilosophy`, `dataProviders`, `outboundHosts`, `expectedInput`, `sampleInput`, optional `expectedOutput`, capabilities, limitations), (2) Security & Integrity (`securityStatus`, `implementationQuality`, `mutationScope`, `liveTrading`, warnings, audit scope), (3) Runtime & Credentials (`accessTier`, credentials, `configEnvVars`, runtimes, `pip`/`npm`/OS dependencies, external MCP/skill/CLI dependencies), and (4) Install & Metadata (tailored native CLI commands for GitHub, ClawHub, SkillHub, and ModelScope, plus author, license, downloads, stars, version/source counts, and freshness timestamps).
-* **Partial fallback when MCP is unavailable (CLI / REST)**:
-  * **CLI**: `npx skillplexity info <objectId> [--version <versionId>] --json` returns `{ object, wiki, installOptions }` via `GET /objects/:id` and `GET /objects/:id/wiki`, covering catalog classification, `envVars`, `versions[].skillId`, source links, and local `installOptions`.
-  * **REST**: `GET /api/objects/:id/install` returns verified `installation` handoff (`status`, `argv`, `sourceUrl`); combine with `GET /objects/:id` + `GET /objects/:id/wiki` (classification, `versions[].skillId`, `envVars`), `GET /skills/:id/access` (`skill-access@1` using a specific version's `skillId` — passing an object ID resolves to the primary version only), and `GET /skills/:id` (`package.files` metadata).
-  * Note: CLI and REST do not return full `skill-card@1` pre-install audit fields (`securityStatus`, `implementationQuality`, `expectedInput`, `systemRequirements`, `mutationScope`, `liveTrading`), so if you need any of those safety/completeness gates, use Remote MCP `inspect_skills` or explicitly state which gates were not verified.
+* **Remote MCP (required for fast batch inspection)**: call `inspect_skills` with `{ objectIds: [id1, id2, ...], agent }` (up to 5 IDs in one batch, prefer 2–3; pass your host `agent` id such as `codex`, `claude-code`, `gemini-cli`, `openclaw`, `antigravity`, `cursor`, `windsurf`, `opencode`, `github-copilot`, `hermes-agent`, or `pi`; omit `agent` if unknown; pass `versionId` only when inspecting a single `objectId`). Returns single-channel 4-section Mini Skill Card Markdown covering: (1) `Capability & Fit` (`executionMode`, `dataInput`, `markets`, `assetClasses`, `investmentPhilosophy`, `dataProviders` or offline `Snapshot / reference sources`, `outboundHosts` fallback, `expectedInput`, optional `expectedOutput`, capabilities, limitations), (2) `Trust & Safety` (`securityStatus`, `implementationQuality`, `mutationScope`, `liveTrading` with a top-line warning banner when `live_broker_order`, warnings, audit scope), (3) `Requirements & Credentials` (`accessTier`, credentials, `configEnvVars`, runtimes, `pip`/`npm`/OS dependencies, external MCP/skill/CLI dependencies), and (4) `Install & Source` (tailored native CLI commands for GitHub, ClawHub, SkillHub, and ModelScope, plus author, license, downloads, stars, and freshness timestamp).
+* **Fallback when MCP is unavailable (CLI / REST)**:
+  * **CLI**: `npx skillplexity info <objectId> [--version <versionId>] --json` returns `{ object, wiki, installOptions }` via `GET /objects/:id` and `GET /objects/:id/wiki`; on Clean-Slate v4 catalogs, `object.skillCard` includes the full `skill-card@1` JSON profile.
+  * **REST**: `GET /api/objects/:id/install` returns verified `installation` handoff (`status`, `argv`, `sourceUrl`); combine with `GET /objects/:id` (embeds full `skillCard` on Clean-Slate v4 catalogs), `GET /objects/:id/wiki` (classification, `versions[].skillId`, `envVars`), `GET /skills/:id/access` (`skill-access@1` using a specific version's `skillId` — passing an object ID resolves to the primary version only), and `GET /skills/:id` (`package.files` metadata).
+  * If a legacy snapshot omits `skillCard` audit fields, explicitly state which gates were not verified.
 
 Check these 5 pre-install gates before recommending a candidate:
 
-1. **Completeness, security & authenticity**: Reject or warn clearly on `suspicious` security findings, `possible_stub`, `doc_code_mismatch`, `mirror_mismatch`, or `references_hardcoded_local_path`.
+1. **Completeness, security & authenticity**: Reject or warn clearly on `suspicious` security findings, `stub_or_mock`, `doc_code_mismatch`, `mirror_missing_scripts`, or `references_hardcoded_local_path`.
 2. **Credentials, configuration & access tier**: Check `accessTier`, required vs. optional credentials (`provider` + `envVar`/auth mechanism), non-secret `configEnvVars`, and external dependencies (companion MCPs, prerequisite skills, CLI tools). Do not recommend a paid-API or key-locked skill when the user asked for free/no-key unless explicitly flagged as a trade-off.
 3. **Environment & system requirements**: Check script runtimes, OS/system requirements, and `pip`/`npm` package dependencies (noting when no manifest is bundled).
 4. **Safety & data input**: Confirm `dataInput` (`built_in_fetcher` vs `requires_user_data` vs `hybrid`), `mutationScope` (`read_only` / `local_write` / `external_mutation` / `unverified`), and `liveTrading` (`none` / `paper_or_backtest` / `live_broker_order` / `unverified`). Never recommend `live_broker_order` or `unverified` trading code when the user asked for read-only analysis.
@@ -82,7 +83,7 @@ Check these 5 pre-install gates before recommending a candidate:
 Present up to 3 vetted matches using this concise structure:
 
 * **Name & canonical ID**: name, `objectId`, `versionId`, `versionLabel`
-* **What it does & caveats**: factual 1-line capability summary + `expectedInput`/`sampleInput`, plus any limitations, OS requirements, or `mutationScope`/`liveTrading`/`securityStatus` notes
+* **What it does & caveats**: factual 1-line capability summary + `expectedInput`, plus any limitations, OS requirements, or `mutationScope`/`liveTrading`/`securityStatus` notes
 * **Access & dependencies**: `accessTier`, required credentials (`provider` + `envVar`), non-secret `configEnvVars`, external MCP/skill/CLI dependencies, `outboundHosts`, and `pip`/`npm` package dependencies
 * **Source & install**: publisher, provider, `sourceUrl`, license (`unknown` if not listed), target agent/scope, and the native CLI install command from Section 4 (plus any CLI bootstrap prerequisite)
 
@@ -111,12 +112,12 @@ If `results` is empty or `abstained: true`:
 
 ### Strict Constraints with Abstention
 * User: *"Find a free CN A-share options skill with executable scripts and no API key."*
-* Call `search_skills` with `query: "CN A-share options executable script free no API key"`.
-* If `abstained: true` or no candidate satisfies every constraint on its `card`, report the gap honestly, highlight the closest trade-offs (e.g., `free_with_key` or `prompt_guide`), and offer to help directly.
+* Call `search_skills` with `query: "CN A-share options volatility"` (do not cram negative filters like `"no API key"` into `query`).
+* If `abstained: true` or no candidate satisfies every constraint after inspection, report the gap honestly, highlight the closest trade-offs (e.g., `free_with_key` or `methodology_guide`), and offer to help directly.
 
 ### Pre-Install Caveat & CLI Bootstrap Fallback
-* User uses `codex`, and the top candidate has `systemRequirements: ["weasyprint"]` while #2 is hosted only on SkillHub (`installReadiness: "needs_cli_bootstrap"`).
-* Explain the `weasyprint` native-library requirement on #1, note the SkillHub CLI prerequisite on #2, and highlight #3 if it has a clean verified GitHub install command (`direct_git`).
+* User uses `codex`; after calling `inspect_skills`, the top candidate has `systemRequirements: ["weasyprint"]` while #2 is hosted only on SkillHub (`skillhub install ...` with CLI bootstrap note).
+* Explain the `weasyprint` native-library requirement on #1, note the SkillHub CLI prerequisite on #2, and highlight #3 if it has a clean verified GitHub install command (`npx skills add ...`).
 
 ### Declined Consent
 * User reviews the publisher and required credential (`FINTEL_API_KEY`, `paid`) and says *"Skip it."*

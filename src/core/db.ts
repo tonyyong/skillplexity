@@ -9,7 +9,9 @@ import {
   type SearchFilters,
 } from "./search-engine.js";
 import {
+  filterUserFacingConfigEnvVars,
   normalizeDataInput,
+  normalizeDataProviders,
   normalizeImplQuality,
   SKILL_CARD_ACCESS_TIERS,
   SKILL_CARD_DATA_INPUTS,
@@ -17,6 +19,7 @@ import {
   SKILL_CARD_SECURITY_STATUSES,
 } from "./skill-card.js";
 import {
+  computeObjectStars,
   deriveLegacyAuthTier,
   deriveLegacyContentType,
   getV4TableColumns,
@@ -213,6 +216,26 @@ export function initV3Schema(db: DatabaseSync): void {
 
 export function openV3Db(dbPath = resolveV3DbPath(), readOnly = false): DatabaseSync {
   if (!readOnly) {
+    if (fs.existsSync(dbPath)) {
+      const probe = new DatabaseSync(dbPath, { readOnly: true });
+      let isV4 = false;
+      try {
+        const hasMeta = Boolean(
+          probe.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get(),
+        );
+        if (hasMeta) {
+          const row = probe
+            .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
+            .get() as { value?: string } | undefined;
+          isV4 = row?.value === "v4-clean";
+        }
+      } finally {
+        probe.close();
+      }
+      if (isV4) {
+        throw new Error(`Refusing to open Clean-Slate v4 database with legacy openV3Db in write mode: ${dbPath}`);
+      }
+    }
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
   const db = new DatabaseSync(dbPath, { readOnly });
@@ -238,6 +261,12 @@ export interface V3ObjectCard {
   qualityScore: number;
   downloads: number;
   installs: number;
+  stars?: number;
+  executionMode?: string;
+  dataInput?: string;
+  implementationQuality?: string;
+  securityStatus?: string;
+  liveTrading?: string;
   sourceCount: number;
   versionCount: number;
   groupKind: string;
@@ -263,6 +292,7 @@ export interface FacetCounts {
   total: number;
   markets: { value: string; count: number }[];
   contentTypes: { value: string; count: number }[];
+  executionModes?: { value: string; count: number }[];
   families: { value: string; count: number }[];
   authTiers: { value: string; count: number }[];
   accessTiers: { value: string; count: number }[];
@@ -369,12 +399,17 @@ export function getV3PublicVisibleClause(db: DatabaseSync): string {
 function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V3ObjectCard[] {
   if (orderedIds.length === 0) return [];
   const verCols = getV4TableColumns(db, "object_versions");
+  const objCols = getV4TableColumns(db, "objects");
+  const hasStars = objCols.has("stars");
+  const starsExpr = hasStars ? "o.stars" : "0 AS stars";
   const philExpr = verCols.has("investment_philosophy")
     ? "v.investment_philosophy"
     : verCols.has("invest_families")
       ? "v.invest_families"
       : `'["Neutral"]'`;
   const secGuard = verCols.has("security_status") ? "AND v.security_status != 'suspicious'" : "";
+  const secCol = verCols.has("security_status") ? "v.security_status" : "'clean' AS security_status";
+  const liveCol = verCols.has("live_trading") ? "v.live_trading" : "'unverified' AS live_trading";
   const CHUNK_SIZE = 500;
   const rows: {
     object_id: string;
@@ -385,6 +420,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
     primary_version_id: string;
     downloads: number;
     installs: number;
+    stars: number;
     source_count: number;
     version_count: number;
     last_updated: string;
@@ -396,11 +432,20 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
     asset_classes: string;
     investment_philosophy: string;
     execution_mode: string;
+    data_input: string;
+    implementation_quality: string;
+    security_status: string;
+    live_trading: string;
     access_tier: string;
     credentials: string;
     config_env_vars: string;
   }[] = [];
   const srcByObj = new Map<string, string>();
+  const sourcesForStarsByObj = new Map<string, { platform: string; url: string; stars: number | null }[]>();
+  const hasSrcStars = (db.prepare("PRAGMA table_info(object_sources)").all() as { name: string }[]).some(
+    (c) => c.name === "stars",
+  );
+  const srcStarsExpr = hasSrcStars ? "stars" : "NULL AS stars";
 
   for (let i = 0; i < orderedIds.length; i += CHUNK_SIZE) {
     const chunk = orderedIds.slice(i, i + CHUNK_SIZE);
@@ -408,9 +453,11 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
     const chunkRows = db
       .prepare(
         `SELECT o.object_id, o.name, o.author, o.summary, o.language, o.primary_version_id,
-                o.downloads, o.installs, o.source_count, o.version_count, o.last_updated,
+                o.downloads, o.installs, ${starsExpr}, o.source_count, o.version_count, o.last_updated,
                 v.skill_id, v.version_label, v.published_at, v.zip_key,
-                v.markets, v.asset_classes, ${philExpr} AS investment_philosophy, v.execution_mode, v.access_tier, v.credentials, v.config_env_vars
+                v.markets, v.asset_classes, ${philExpr} AS investment_philosophy,
+                v.execution_mode, v.data_input, v.implementation_quality, ${secCol}, ${liveCol},
+                v.access_tier, v.credentials, v.config_env_vars
          FROM objects o
          JOIN object_versions v ON v.version_id = o.primary_version_id
          WHERE o.object_id IN (${placeholders})
@@ -422,11 +469,14 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
 
     const srcRows = db
       .prepare(
-        `SELECT object_id, platform FROM object_sources WHERE object_id IN (${placeholders}) ORDER BY downloads DESC, id ASC`,
+        `SELECT object_id, platform, url, ${srcStarsExpr} FROM object_sources WHERE object_id IN (${placeholders}) ORDER BY downloads DESC, id ASC`,
       )
-      .all(...chunk) as { object_id: string; platform: string }[];
+      .all(...chunk) as { object_id: string; platform: string; url: string; stars: number | null }[];
     for (const s of srcRows) {
       if (!srcByObj.has(s.object_id)) srcByObj.set(s.object_id, s.platform);
+      const list = sourcesForStarsByObj.get(s.object_id) ?? [];
+      list.push({ platform: s.platform, url: s.url, stars: s.stars });
+      sourcesForStarsByObj.set(s.object_id, list);
     }
   }
 
@@ -436,7 +486,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
     const envVars = [
       ...new Set([
         ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
-        ...parseStringArray(r.config_env_vars),
+        ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
       ]),
     ];
     byId.set(r.object_id, {
@@ -455,6 +505,15 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
       qualityScore: 0,
       downloads: r.downloads,
       installs: r.installs,
+      stars:
+        typeof r.stars === "number" && Number.isFinite(r.stars) && r.stars > 0
+          ? Math.trunc(r.stars)
+          : computeObjectStars(sourcesForStarsByObj.get(r.object_id) ?? []),
+      executionMode: r.execution_mode,
+      dataInput: normalizeDataInput(r.data_input),
+      implementationQuality: r.implementation_quality,
+      securityStatus: r.security_status,
+      liveTrading: r.live_trading,
       sourceCount: r.source_count,
       versionCount: r.version_count,
       groupKind: r.source_count > 1 ? "multi_source" : "single",
@@ -517,6 +576,7 @@ export function browseV3Objects(
     );
     const nameQ = filters.nameQuery?.toLowerCase() ?? "";
     const filtered = allCards.filter((c) => {
+      if (filters.executionMode && c.executionMode !== filters.executionMode) return false;
       if (filters.contentType && c.contentType !== filters.contentType) return false;
       if (filters.authTier && c.authTier !== filters.authTier) return false;
       if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
@@ -541,7 +601,18 @@ export function browseV3Objects(
   const clauses: string[] = [getV3PublicVisibleClause(db)];
   const params: (string | number)[] = [];
 
-  if (filters.contentType) {
+  if (filters.executionMode) {
+    const mappedLegacy =
+      filters.executionMode === "runnable_script"
+        ? "tool"
+        : filters.executionMode === "methodology_guide"
+          ? "knowledge"
+          : filters.executionMode === "api_or_cli_guide"
+            ? "hybrid"
+            : filters.executionMode;
+    clauses.push("o.content_type = ?");
+    params.push(mappedLegacy);
+  } else if (filters.contentType) {
     clauses.push("o.content_type = ?");
     params.push(filters.contentType);
   }
@@ -661,6 +732,7 @@ export function getV3Facets(db: DatabaseSync): FacetCounts {
       total: cards.length,
       markets: countMap(cards.flatMap((c) => c.markets)),
       contentTypes: countMap(cards.map((c) => c.contentType)),
+      executionModes: countMap(cards.map((c) => c.executionMode).filter((x): x is string => Boolean(x))),
       families: countMap(cards.flatMap((c) => c.families)),
       authTiers: countMap(cards.map((c) => c.authTier)),
       accessTiers: countMap(cards.map((c) => c.accessTier)),
@@ -798,11 +870,12 @@ function parseCardSearchSignals(raw: string | null | undefined): {
       if (lims.length > 0) out.cardLimitations = lims;
     }
     if (Array.isArray(parsed.domain?.finance?.dataProviders)) {
-      const providers = parsed.domain.finance.dataProviders
-        .filter((item): item is string => typeof item === "string")
-        .map((item) => sanitizeCardSignalText(item, 40))
-        .filter((item) => item.length > 0)
-        .slice(0, 6);
+      const providers = normalizeDataProviders(
+        parsed.domain.finance.dataProviders
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => sanitizeCardSignalText(item, 40))
+          .filter((item) => item.length > 0),
+      ).slice(0, 6);
       if (providers.length > 0) out.dataProviders = providers;
     }
     if (typeof parsed.runtime?.accessTier === "string" && ALLOWED_CARD_ACCESS_TIERS.has(parsed.runtime.accessTier.trim())) {
@@ -817,11 +890,13 @@ function parseCardSearchSignals(raw: string | null | undefined): {
 export function loadV3SearchDocuments(db: DatabaseSync): SearchDocumentSummary[] {
   if (isV4CleanDb(db)) return loadV4SearchDocuments(db);
   const versionCols = (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name);
+  const objectCols = (db.prepare("PRAGMA table_info(objects)").all() as { name: string }[]).map((c) => c.name);
   const cardColExpr = versionCols.includes("skill_card_json") ? "v.skill_card_json" : "NULL AS skill_card_json";
+  const starsColExpr = objectCols.includes("stars") ? "o.stars" : "0 AS stars";
 
   const rows = db
     .prepare(
-      `SELECT o.object_id, o.name, o.summary, o.content_type, o.auth_tier, o.access_pricing, o.language, o.downloads, o.embedding,
+      `SELECT o.object_id, o.name, o.summary, o.content_type, o.auth_tier, o.access_pricing, o.language, o.downloads, ${starsColExpr}, o.embedding,
               COALESCE(v.skill_md, '') AS skill_md,
               ${cardColExpr}
        FROM objects o
@@ -836,6 +911,7 @@ export function loadV3SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       access_pricing: string;
       language: string;
       downloads: number;
+      stars: number;
       embedding: Uint8Array;
       skill_md: string;
       skill_card_json: string | null;
@@ -865,8 +941,26 @@ export function loadV3SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
     target.set(f.object_id, arr);
   }
 
+  const legacySrcStarsByObj = new Map<string, { platform: string; url: string; stars: number | null }[]>();
+  if (!objectCols.includes("stars")) {
+    try {
+      const sRows = db
+        .prepare("SELECT object_id, platform, url, stars FROM object_sources")
+        .all() as { object_id: string; platform: string; url: string; stars: number | null }[];
+      for (const s of sRows) {
+        const list = legacySrcStarsByObj.get(s.object_id) ?? [];
+        list.push({ platform: s.platform, url: s.url, stars: s.stars });
+        legacySrcStarsByObj.set(s.object_id, list);
+      }
+    } catch {
+    }
+  }
   return rows.map((r) => {
     const cardSignals = parseCardSearchSignals(r.skill_card_json);
+    const resolvedStars =
+      typeof r.stars === "number" && Number.isFinite(r.stars) && r.stars > 0
+        ? Math.trunc(r.stars)
+        : computeObjectStars(legacySrcStarsByObj.get(r.object_id) ?? []);
     return {
       objectId: r.object_id,
       name: r.name,
@@ -888,6 +982,7 @@ export function loadV3SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       tags: tagsByObj.get(r.object_id) ?? [],
       envVars: envByObj.get(r.object_id) ?? [],
       downloads: r.downloads,
+      stars: resolvedStars,
       skillMdHead: r.skill_md.slice(0, 500),
       embedding: r.embedding,
     };

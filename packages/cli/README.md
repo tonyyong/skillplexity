@@ -20,7 +20,7 @@ skillplexity search "SEC 10-K earnings" --market US --limit 5
 
 ### `skillplexity search [query...] [options]`
 
-Search the 9,300+ verified investment AI agent skills catalog with natural language or browse by structured filters.
+Search the 10,000+ verified investment AI agent skills catalog with natural language or browse by structured filters.
 
 ```bash
 skillplexity search "A-share fundamental analysis" --market CN_A --lang zh
@@ -30,14 +30,15 @@ skillplexity search "DCF valuation" --json
 
 Options:
 
-- `--market <CN_A|HK|US|CA|GLOBAL>`
-- `--asset <stock|fund_etf|bond|option|futures|commodity|crypto|fx>`
-- `--type <tool|knowledge|hybrid>`
-- `--family <value|growth|indexing|arbitrage|market-timing|charting|information|alternatives|Neutral>`
+- `--market <CN_A|HK|US|JP|EU|UK|CA|GLOBAL>`
+- `--asset <stock|fund_etf|reit|bond|option|futures|commodity|crypto|fx|macro>`
+- `--execution-mode <runnable_script|api_or_cli_guide|methodology_guide>`
+- `--type <tool|knowledge|hybrid>` (legacy alias)
+- `--family <value|growth|indexing|quantitative|arbitrage|market-timing|charting|information|alternatives|Neutral>`
 - `--access-tier <free|free_with_key|freemium|paid>`
 - `--lang <en|zh|es|fr|ja|ko|other>`
 - `--updated <1d|7d|30d|90d>`
-- `--sort <downloads|quality|recent>`
+- `--sort <downloads|recent>`
 - `--limit <1..50>` (default `10`)
 - `--page <n>` (default `1`; `1..10` in search mode, `1..500` in browse mode)
 - `--json` (output raw JSON)

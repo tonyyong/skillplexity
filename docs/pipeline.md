@@ -11,7 +11,7 @@ flowchart LR
   S1["1. Incremental Crawl (9 active stages -> crawl-staging.db)"]
   S2["2. Package Extraction & Missing-File Audit"]
   S3["3. 2-Step Identity & Version Resolution"]
-  S4["4. Gemini v3.5 Classification, 768d Embedding & Summary"]
+  S4["4. Single-Pass v4 (daily-refresh.ts / process-v4.ts)"]
   S5["5. Atomic SQLite UPSERT -> Structured Report"]
 
   S1 --> S2 --> S3 --> S4 --> S5
@@ -28,7 +28,7 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 5. `crawl-skillssh` — `robots.txt`-compliant `skills.sh` sitemap enumeration (`sitemap-skills-*.xml`), slug filtering, and direct GitHub `SKILL.md` resolution (attributed to `skillssh`)
 6. `crawl-agentskill` — `agentskill.sh` (`category=finance-accounting` + keyword search) with direct GitHub `SKILL.md` resolution (attributed to `agentskill`)
 7. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps while opening `skills-v3.db` read-only (`SKILLS_DB_PATH` / `SKILLS_V3_DB_PATH`) to skip previously excluded records from `excluded_fingerprints` and `data/opt-out-sources.json` (bypassed with `--force`)
-8. `backfill-packages` — Fetches upstream package metadata and file manifests concurrently (`BACKFILL_CONCURRENCY=4`), opening `skills-v3.db` read-only to skip already-excluded records (`excluded_fingerprints` and `data/opt-out-sources.json`, bypassed with `--force`), with streaming 20 MB early-abort (no 45s waits on chunked oversized repos), a per-run LRU archive cache deduplicating shared GitHub monorepo ZIP downloads, SHA-aware staleness checks (skipping unchanged 40-char GitHub `blob`/`tree` commit SHAs and ignoring GitHub star/fork `updated_at` bumps while preserving `pushed_at`/release and non-GitHub freshness updates), and a GitHub single-directory Contents API fallback (`fetchMethod: "github-subdir"`) when a monorepo ZIP exceeds 20 MB compressed, 5,000 entries, or 100 MB decompressed; records explicit `completeness` (`complete` / `partial` / `content-only`), `incompleteReason`, and `omittedFileCount` in staging metadata, `object_versions.fingerprint_json`, `objects.verification_level` (`code-inspected` / `partial-package` / `doc-claimed`), and the Gemini v3.5 prompt so incomplete listings are never misjudged as missing files
+8. `backfill-packages` — Fetches upstream package metadata and file manifests concurrently (`BACKFILL_CONCURRENCY=4`), opening `skills-v3.db` read-only to skip already-excluded records (`excluded_fingerprints` and `data/opt-out-sources.json`, bypassed with `--force`), with streaming 20 MB early-abort (no 45s waits on chunked oversized repos), a per-run LRU archive cache deduplicating shared GitHub monorepo ZIP downloads, SHA-aware staleness checks (skipping unchanged 40-char GitHub `blob`/`tree` commit SHAs and ignoring GitHub star/fork `updated_at` bumps while preserving `pushed_at`/release and non-GitHub freshness updates), and a GitHub single-directory Contents API fallback (`fetchMethod: "github-subdir"`) when a monorepo ZIP exceeds 20 MB compressed, 5,000 entries, or 100 MB decompressed; records explicit `completeness` (`complete` / `partial` / `content-only`), `incompleteReason`, and `omittedFileCount` in staging metadata and feeds them into the Single-Pass 1 MB extraction pipeline so incomplete listings are never misjudged as missing files
 9. `scan-access` — Static dependency & external-domain scanner (`pip`, `npm`, `domains`, `data_sources`) producing `skill-access@1` profiles (reads `skills-v3.db` read-only to skip already-excluded records unless `--force` is passed)
 
 > Note: `crawl-skillsmp` is retired from the default DAG because the upstream `/api/skills` listing endpoint returns `403`. Historical SkillsMP records remain supported in the schema and backfill adapter.
@@ -40,26 +40,25 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 
 ### Step 3 — 2-Step Identity & Version Resolution (`src/core/version-resolver.ts`)
 
-* **Deterministic Pass (0 API calls)**: Matches against existing `skills-v3.db` objects by `sourceKey`, `cleanPackageSha256`, `skillMdSha256`, or normalized `upstreamUrl`.
+* **Deterministic Pass (0 API calls)**: Matches against existing `skills-v3.db` objects by `sourceKey`, `cleanPackageSha256`, `skillMdSha256` (guarded against distinct non-generic skill directory slugs with `authorFilePathJaccard < 0.2`), or normalized `upstreamUrl`.
 * **Cross-Platform Lineage Pass**: Recalls candidate siblings via shared non-boilerplate file SHA-256, non-generic `frontmatter.name`, or embedding cosine `>= 0.92` with file-tree overlap, then calls `gemini-decision-2` (`same_skill_lineage >= 0.92`).
 * When a new version attaches to an existing object, `comparePrimaryVersion()` re-elects the primary version (`semver > lineage hint > author file count > weighted popularity (clean-source stars * 5 + downloads) > published_at`) and keeps all historical versions' `skill_md` intact. Low-trust benchmark/aggregator mirror URLs contribute `0` stars so mega-aggregator repos cannot hijack `primary_version_id`.
 
-### Step 4 — Classification, IO Extraction & Embedding (`daily-refresh.ts` v3 vs. `process-v4.ts` Clean-Slate v4)
+### Step 4 — Classification, IO Extraction & Embedding (Clean-Slate v4 Single-Pass 1 MB)
 
-> **v3 vs. Clean-Slate v4 scope**: `daily-refresh.ts` (`npm run refresh`), `export-public-db.ts`, `audit-db.ts`, `takedown.ts`, and `backfill-cards.ts` currently operate on the legacy v3 SQLite schema (`skills-v3.db` with `object_facets` and `skill_card_json`). `src/pipeline/process-v4.ts` is the Clean-Slate v4 3-engine processor that builds `v4-clean` SQLite databases (auto-detected at read time by the Hono REST/MCP server and `verify-corpus.ts`). For the exact input/output contracts of the static scanner and every offline/online model call, see [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md).
+> **Unified Clean-Slate v4 pipeline**: `daily-refresh.ts` (`npm run refresh`), `migrate-v4.ts` (`npm run migrate-v4`), `process-v4.ts`, `repair-sources.ts`, `takedown.ts`, `audit-db.ts`, and `export-public-db.ts` all operate natively on the Clean-Slate v4 (`v4-clean`) schema (`repair-sources.ts`, `takedown.ts`, `audit-db.ts`, and `export-public-db.ts` also retain legacy v3 compatibility via `isV4CleanDb`). All crawlers and `findSkillMdPath` enforce a Markdown-only entry gate (`isMarkdownEntryPath`) so raw source code files cannot enter as standalone skills. For the exact input/output contracts of the static scanner and every offline/online model call, see [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md).
 
-For every new or modified skill version processed by the Clean-Slate v4 3-engine pipeline (`src/pipeline/process-v4.ts`):
+For every new or modified skill version processed by the Clean-Slate v4 Single-Pass pipeline (`src/pipeline/process-v4.ts`):
 
-1. **Static Scanner (0 API calls, `extractStaticFacts()`)**: Inspects full bundled scripts and `SKILL.md` for `scripts_count` (excluding non-logic boilerplate `handler.py`/`install.sh` while retaining dependency extraction), manifests, `pip`/`npm`/OS requirements, `outbound_hosts`, `data_providers`, secret vs. `config_env_vars`, `external_dependencies`, paywall gates, high-signal static security signals (`detectStaticSecuritySignals()`), and deterministic CLI/IO clues (`extractStaticIoClues()` over `argparse`, `click`, `sys.argv`, `to_csv`, `savefig`, `json.dumps`, and `SKILL.md` usage blocks).
-2. **Classification & Security Gate (`gemini-decision-2`, 1 prefill call, 0 output tokens)**: Scores admission (`is_investment >= 0.50`, `is_substantive >= 0.40`), `execution_mode`, `data_input`, `access_tier`, `mutation_scope`, `live_trading`, `has_security_risk` (`>= 0.75` or `remote_self_update_overwrite` → `security_status = 'suspicious'`), `implementation_quality`, `language`, 8 `markets`, 10 `asset_classes`, and extensible `INVESTMENT_PHILOSOPHY_TAXONOMY` (including `quantitative`). Skills failing admission or matching 0-script pure MCP-server wrappers (`isPureMcpServerWrapper()`) are hard-purged into `excluded_fingerprints`.
-3. **Prose & Startup IO Extraction (`gemini-3.5-flash-lite`, 1 lightweight call, `store: false`)**: Receives `SKILL.md` (up to `5,000` chars), `primaryScript` (up to `4,000` chars), and static CLI/output clues to emit canonical English `summary` (`<= 260`), `expected_input` (`<= 200`), `sample_input` (`<= 260`), optional `expected_output` (`<= 200`, empty if unspecified), `capabilities` (`<= 5 × 200`), `limitations` (`<= 3 × 200`), `doc_code_drift_note` (`<= 260`), `security_note` (`<= 260`), credential rationales, and `quick_start_hints` (`<= 2 × 240`), all truncated strictly at word boundaries (`truncateAtWordBoundary`).
-4. **Embedding & Popularity Aggregation (`gemini-embedding-2` + `computeObjectStars()`)**: Generates an L2-normalized 768-dim Int8 vector (`772` bytes: 4-byte Float32 scale + 768 Int8 dims) over the deduplicated structured header + structure-preserving `distillSkillMd(skill_md, 5000)`, and computes non-double-counted `objects.stars` (GitHub-hosted `MAX(stars)` first, platform-native fallback). `skill-card@1` JSON and single-channel Mini Skill Card Markdown are projected dynamically at read time from canonical columns rather than cached as duplicate DB blobs.
+1. **Stage 0 — Full-ZIP Static Scanner, Deterministic Language & 1 MB Packer (0 API calls)**: `extractStaticFacts()` inspects all bundled scripts and docs for `scripts_count` (excluding non-logic boilerplate `handler.py`/`install.sh` while retaining dependency extraction), manifests, `pip`/`npm`/OS requirements (filtering test/fixture files, local `.py` modules/repo roots, and respecting Python manifests), `outbound_hosts` (excluding loopback, RFC 2606 TLDs, and placeholder domains), `data_providers`, secret vs. user-facing `config_env_vars` (`filterUserFacingConfigEnvVars`), `external_dependencies` (extracting `mcp__<server>__<tool>` and excluding `clawhub` from runtime `cliTools`), paywall gates, full-package security signals (`detectStaticSecurityEvidence()`), and full-script CLI/IO clues (`extractStaticIoClues()`). `repairCorruptedSkillName()` strips decorative banner wrappers (`=== ... ===`), and `detectSkillLanguage()` deterministically classifies `objects.language`. `packFullPackageForLlm()` emits 100% verbatim files for `<= 1 MB` packages (~97.5%) and 5-tier output-relevance sampled packages for `> 1 MB` monorepos.
+2. **Stage 1 — Single-Pass Full-Package Extraction (`glm-5.3-flash` Low default, `thinking: disabled`, `temperature: 0`, 1M window; or `--provider gemini` fallback)**: Pre-LLM guard excludes any object lacking a Markdown entry file whose sources point strictly to raw source-code files (`non_markdown_source_code_file` in `excluded_fingerprints`). For eligible skills, emits all 22 JSON keys (admission, MECE classification, `credentialRequirement` × `serviceTier` -> locked 6-cell `access_tier`, `security_status` + `security_note`, `implementation_quality` + `doc_code_drift_note` incl. `scripts_count === 0` missing-script `doc_code_mismatch`, `mutation_scope`, `live_trading` without doc-keyword `unverified` overrides, 8 `markets`, 10 `asset_classes`, tightened `INVESTMENT_PHILOSOPHY_TAXONOMY`, canonical English `summary`, `expected_input`, optional `expected_output`, `capabilities`, `limitations`, `credentials` with `<= 140`-char rationale & optional/required reconciliation, and `quick_start_hints`) in 1 call, validated by deterministic post-LLM guardrails (`normalizeSinglePassResult()`). Non-primary versions set `analysis_scope = secondaryScriptsCount > 0 ? "static_scripts_only" : "doc_only"`. With `--filter-admission`, rejected skills are logged into `excluded_fingerprints`.
+3. **Stage 2 — Embedding & Popularity Aggregation (`gemini-embedding-2` + `computeObjectStars()`)**: Generates an L2-normalized 768-dim Int8 vector (`772` bytes: 4-byte Float32 scale + 768 Int8 dims) over the deduplicated structured header + structure-preserving `distillSkillMd(skill_md, 5000)`, and computes non-double-counted `objects.stars` (GitHub-hosted `MAX(stars)` first, platform-native fallback). `skill-card@1` JSON and single-channel Mini Skill Card Markdown are projected dynamically at read time from canonical columns rather than cached as duplicate DB blobs.
 
 ### Step 5 — Safe Storage Commit & Structured Reporting
 
 1. **Optional Self-Hosted Object Storage Sync**: If a self-hosting operator explicitly sets `SKILL_PACKAGES_BUCKET` with valid GCS credentials, staging artifacts are batch-uploaded per checkpoint chunk (up to 100 files and bounded by command-line length per `gcloud storage cp` invocation) before committing SQLite rows. If a chunk upload fails, the SQLite batch transaction is not committed so the next run cleanly retries; any earlier uploaded chunks remain idempotently overwritten on retry. By default (`SKILL_PACKAGES_BUCKET` unset), the pipeline operates purely against local SQLite.
-2. **True SQLite UPSERT (Incremental Batched Checkpoints)**: Processes candidates in incremental batches (`REFRESH_BATCH_SIZE=150`, `REFRESH_DECIDE_CONCURRENCY=8`), isolating individual Gemini `prohibited_content` safety blocks into `excluded_fingerprints` without aborting the run and committing `objects`, `object_versions`, `object_facets`, `object_sources`, `legacy_id_map`, `objects_fts`, and `excluded_fingerprints` per batch via `BEGIN IMMEDIATE` + `ON CONFLICT DO UPDATE` so interrupted runs resume cleanly with zero wasted Gemini calls.
-3. **Structured Update Report**: Writes a timestamped JSON report (`YYYY-MM-DDTHH-mm-ss-SSSZ`) to `update_reports` (surfaced at `#/updates` and `GET /update-reports`), reporting `newCount`, `updatedCount`, `netDelta`, and `summary.purged` for gate-rejected candidates while keeping `deleted` / `deletedCount` at `0` unless existing catalog objects are explicitly removed.
+2. **True SQLite UPSERT (Incremental Batched Checkpoints)**: Processes candidates in incremental batches (`REFRESH_BATCH_SIZE=100`, `REFRESH_DECIDE_CONCURRENCY=4`, capped at `6`), defaulting to `glm-5.3-flash` Low with automatic `code 1301` fallback to `gemini-3.5-flash-lite`, isolating individual safety blocks into `excluded_fingerprints` without aborting the run, and committing `objects`, `object_versions`, `object_sources`, `objects_fts`, and `excluded_fingerprints` per batch via `BEGIN IMMEDIATE` + `ON CONFLICT DO UPDATE` so interrupted runs resume cleanly with zero wasted calls.
+3. **Structured Update Report**: Writes a timestamped JSON report (`YYYY-MM-DDTHH-mm-ss-SSSZ`, `pipeline: "daily-refresh-v4"`) to `update_reports` (surfaced at `#/updates` and `GET /update-reports`), reporting `newCount`, `updatedCount`, `netDelta`, and `summary.purged` for gate-rejected candidates while keeping `deleted` / `deletedCount` at `0` unless existing catalog objects are explicitly removed.
 
 > Deployment to production hosting (such as Cloud Run) is intentionally decoupled from `daily-refresh.ts` so the open-source pipeline contains zero hardcoded cloud project IDs or deployment targets. See [`deployment.md`](./deployment.md) for deployment commands.
 
@@ -77,6 +76,18 @@ npm run refresh -- --skip-crawl
 # Run a single crawler stage subset
 npx tsx src/pipeline/daily-crawl.ts --only=crawl-skillhub,refresh-metadata
 
+# Build or resume a Clean-Slate v4 Single-Pass 1 MB database (default GLM-5.3-Flash Low; resumable only when run_signature matches)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/skills-v3-dev2000.db --concurrency 6
+
+# Shard a Clean-Slate v4 build across independent output DBs (0 <= index < total; merge offline to avoid SQLite write contention)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/tmp-dev2000-shard0.db --shard 0/3 --concurrency 3
+
+# Targeted re-extraction of specific object IDs into a non-protected dev v4 DB (preserves existing run_signature metadata)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/skills-v3-dev2000-spot.db --object-ids-file=/path/to/object-ids.txt --concurrency 4
+
+# Rebuild an existing dev Clean-Slate v4 DB from scratch (required when switching --provider, --model, or --filter-admission)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/skills-v3-dev2000.db --provider gemini --reset --filter-admission
+
 # Permanently remove a skill (author takedown / opt-out) and block re-ingestion
 npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 
@@ -84,19 +95,19 @@ npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 npx tsx src/pipeline/repair-sources.ts --dry-run
 npx tsx src/pipeline/repair-sources.ts --resolve-skillhub --resolve-clawhub --pin-github
 
-# Atomically export a metadata-only public snapshot (strips raw SKILL.md/static_facts/llm_semantics, preserves skill_card_json; runs pre-export DB audit by default)
+# Migrate an entire legacy v3 database into a Clean-Slate v4 database across 3 parallel shards (max 6 total concurrency)
+npm run migrate-v4 -- --src data/corpus/skills-v3.db --out data/corpus/skills-v4-staged.db --shards 3 --concurrency 2 --provider glm --filter-admission
+
+# Re-run merge step only after resuming any shard
+npm run migrate-v4 -- --src data/corpus/skills-v3.db --out data/corpus/skills-v4-staged.db --shards 3 --provider glm --filter-admission --merge-only
+
+# Atomically export a metadata-only public snapshot (supports both v4-clean and legacy v3 DBs; strips raw SKILL.md and rebuilds FTS5)
 npm run export-public-db -- --out data/corpus/skills-public-index.db
 
-# Backfill or deterministically recompile pre-install skill-card@1 cards (resumable, runnable-first default)
-npm run backfill-cards -- --tier=runnable-first --concurrency=12
-npm run backfill-cards -- --provider=anthropic-compat --model=<model-id> --tier=runnable-first --concurrency=4
-npm run backfill-cards -- --reconcile-only
-npm run backfill-cards -- --reconcile-only --tier=all --object-ids-file=/path/to/object-ids.txt
-
-# Layer 1: Full-corpus SQLite invariant gate (zero API keys, ~1s on 9,300+ objects)
+# Layer 1: Full-corpus SQLite invariant gate (zero API keys, ~1s on 10,000+ objects)
 npm run audit-db -- --db=data/corpus/skills-v3.db
 
-# Layer 2: Live upstream reachability & soft-404 canary (Top 25 + stratified 6-platform sample)
+# Layer 2: Live upstream reachability & soft-404 canary (Top 25 + stratified 7-platform sample)
 npm run canary-links -- --db=data/corpus/skills-v3.db
 
 # Layer 3: Real-corpus REST + MCP + CLI matrix verification (zero API keys)

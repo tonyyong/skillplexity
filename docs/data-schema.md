@@ -1,6 +1,6 @@
 # Skillplexity Data Schema (Clean-Slate v4)
 
-Single source of truth for the Skillplexity SQLite catalog schema, column length/truncation contracts, upstream popularity metric rules, MECE classification taxonomy, structure-preserving `SKILL.md` distillation (`distillSkillMd`), Stage 1/Stage 2 search inputs, and real-time `skill-card@1` projection. For the complete input/output specification of the full-ZIP static scanner and all 5 offline/online AI call sites, see [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md).
+Single source of truth for the Skillplexity SQLite catalog schema, column length/truncation contracts, upstream popularity metric rules, MECE classification taxonomy, structure-preserving `SKILL.md` distillation (`distillSkillMd`), Stage 1/Stage 2 search inputs, and real-time `skill-card@1` projection. For the complete input/output specification of the full-ZIP static scanner and all offline/online AI call sites, see [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md).
 
 ---
 
@@ -9,12 +9,12 @@ Single source of truth for the Skillplexity SQLite catalog schema, column length
 1. **Single Source of Truth (3 Core Tables)**: All skill identity, version facts, MECE classifications, dependencies, safety signals, and upstream listings live in `objects`, `object_versions`, and `object_sources`. There is no separate `object_facets` table and no overlapping cached JSON blobs (`access_profile_json`, `static_facts_json`, `llm_semantics_json`, `skill_card_json`).
 2. **Real-Time Projection (No Stored Rendered Markdown)**: `skill-card@1` JSON (for REST/Web UI), single-channel Mini Skill Card Markdown (for MCP `inspect_skills`), compact MCP `search_skills` triage cards, and Stage 2 reranking lines are projected dynamically in memory (< 0.1 ms/card) from canonical SQLite columns. Updating card wording, agent-tailored install directories, or UI layouts takes effect across the entire catalog immediately with zero DB backfills.
 3. **Clean Column Names**: Array and structured-object columns store UTF-8 JSON inside SQLite `TEXT` columns using plain domain names (no `_json` suffixes); `src/core/schema-v4.ts` owns all serialization and parsing.
-4. **Canonical English Metadata & One Summary**: `objects.summary` is the single canonical summary across Web UI, REST, MCP, and search. All LLM-generated metadata fields (`summary`, `expected_input`, `sample_input`, `expected_output`, `capabilities`, `limitations`, `doc_code_drift_note`, `security_note`, credential `rationale`) are written in concise English regardless of the skill's source language (`objects.language` preserves the original `SKILL.md` language for internal/Web filtering only and is never exposed in MCP).
+4. **Canonical English Metadata & One Summary**: `objects.summary` is the single canonical summary across Web UI, REST, MCP, and search. All LLM-generated metadata fields (`summary`, `expected_input`, `expected_output`, `capabilities`, `limitations`, `doc_code_drift_note`, `security_note`, credential `rationale`) are written in concise English regardless of the skill's source language (`objects.language` preserves the original `SKILL.md` language for internal/Web filtering only and is never exposed in MCP).
 5. **Locked Access Tier**: `object_versions.access_tier` strictly preserves the 4-tier third-party API/credential model (`free`, `free_with_key`, `freemium`, `paid`). Skillplexity itself is free.
-6. **3-Engine Division of Labor**:
-   - **Static Scanner (local, 0 API calls)**: deterministic code/manifest/domain/env/package/CLI-arg/output-clue/security-signal inspection.
-   - **Decision API (`gemini-decision-2`, 1 prefill call, 0 output tokens)**: all discrete MECE classifications and multi-label domain axes (`markets`, `asset_classes`, `investment_philosophy`) plus `has_security_risk`.
-   - **Generative LLM (`gemini-3.5-flash-lite`, 1 lightweight call)**: open-ended prose and structured startup/capability lists only (`summary`, `expected_input`, `sample_input`, optional `expected_output`, `capabilities`, `limitations`, `doc_code_drift_note`, `security_note`, credential `provider`/`rationale`, and `quick_start_hints`).
+6. **Offline Single-Pass Division of Labor (Zero Offline Decision API Calls)**:
+   - **Stage 0 — Static Scanner + Deterministic Language + 1 MB Packer (local, 0 API calls)**: deterministic full-ZIP code/manifest/domain/env/package/CLI-arg/output-clue/security-signal inspection, deterministic `detectSkillLanguage()`, and full verbatim (`<= 1 MB`) or 5-tier output-relevance packaging (`> 1 MB`).
+   - **Stage 1 — Single-Pass Full-Package LLM (`glm-5.3-flash` Low default, `thinking: disabled`, `temperature: 0`, 1M window; or `--provider gemini` fallback)**: emits all admission, MECE classifications, multi-label domain axes (`markets`, `asset_classes`, `investment_philosophy`), security/code audit notes, canonical English prose, startup IO (`expected_input`, `expected_output`), credentials, and `quick_start_hints` in 1 call (22 JSON keys), validated by deterministic post-guardrails.
+   - **Stage 2 — Dense Embedding (`gemini-embedding-2`, 768d -> 772-byte Int8 BLOB)**: embeds deduplicated structured header + `distillSkillMd(skill_md, 5000)`. Online Stage 2 search reranking continues to use `gemini-decision-2` (`v1beta/decisions`, 0 output tokens).
 
 ---
 
@@ -25,10 +25,10 @@ Single source of truth for the Skillplexity SQLite catalog schema, column length
 | Column | SQLite Type | Length / Cap (Enforced) | Producer / Source | Calculation & Rules | Concrete Sample |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `object_id` | `TEXT PRIMARY KEY` | Fixed 20 chars (`obj:` + 16 hex) | Version resolver | Deterministic canonical hash ID. | `"obj:2e2cb75f0293d076"` |
-| `name` | `TEXT NOT NULL` | `<= 200` chars *(DB `CHECK`)* | Crawler + title cleaner | Cleaned display name (`repairCorruptedSkillName` strips YAML fences, coding headers, escaped Unicode). | `"Yahoo Finance CLI"` |
+| `name` | `TEXT NOT NULL` | `<= 200` chars *(DB `CHECK`)* | Crawler + title cleaner | Cleaned display name (`repairCorruptedSkillName` strips YAML fences, coding headers, decorative banner wrappers such as `=== ... ===`, and escaped Unicode). | `"Yahoo Finance CLI"` |
 | `author` | `TEXT NOT NULL` | `<= 120` chars *(DB `CHECK`)* | Crawler aggregation | Primary author/org handle from highest-trust source (`<= 80` chars rendered in Markdown). | `"24mlight"` |
-| `summary` | `TEXT NOT NULL` | `<= 260` chars *(DB `CHECK`, word-boundary)* | Generative LLM (fallback: crawler) | Single canonical 1-sentence English summary (`MAX_SUMMARY_CHARS`). | `"Fetches stock prices, fundamentals, earnings, options, and historical data from Yahoo Finance using the yfinance library."` |
-| `language` | `TEXT NOT NULL` | `<= 16` chars *(DB `CHECK`, enum)* | Decision API + script check | Primary doc language (`en`, `zh`, `ja`, `ko`, `es`, `fr`, `other`). Internal/Web UI only; omitted from MCP. | `"en"` |
+| `summary` | `TEXT NOT NULL` | `<= 260` chars *(DB `CHECK`, word-boundary)* | Single-Pass LLM (fallback: crawler) | Single canonical 1-sentence English summary (`MAX_SUMMARY_CHARS`). | `"Fetches stock prices, fundamentals, earnings, options, and historical data from Yahoo Finance using the yfinance library."` |
+| `language` | `TEXT NOT NULL` | `<= 16` chars *(DB `CHECK`; enum enforced in app)* | Deterministic (`detectSkillLanguage`) | Primary doc language (`en`, `zh`, `ja`, `ko`, `es`, `fr`, `other`) detected deterministically from skill `name` + stripped `SKILL.md` (Hangul, Kana with Kana/Han ratio guard before Han so Japanese Kanji titles stay `ja` and Chinese docs quoting Kana stay `zh`, Portuguese guard before `es`). Internal/Web UI only; omitted from MCP. | `"en"` |
 | `primary_version_id` | `TEXT NOT NULL` | Fixed 20 chars (`ver:` + 16 hex) | Version resolver | Active primary `object_versions.version_id` (`semver > lineage > author files > weighted popularity > published_at`). | `"ver:a1b2c3d4e5f60718"` |
 | `downloads` | `INTEGER NOT NULL` | 64-bit int (`>= 0`) | Crawler aggregation | Sum of platform-reported `downloads` (`skillhub`, `clawhub`, `modelscope`). Never summed with `installs`. | `22949` |
 | `installs` | `INTEGER NOT NULL` | 64-bit int (`>= 0`) | Crawler aggregation | Sum of platform-reported `installs` (`clawhub`, `skillhub`, `agentskill`). Stored separately; hidden in Skill Card Markdown. | `559` |
@@ -57,7 +57,7 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 
 ---
 
-### 2.2 `object_versions` (Canonical Version Facts & Classifications — 45 Columns)
+### 2.2 `object_versions` (Canonical Version Facts & Classifications — 44 Columns)
 
 | Group | Column | SQLite Type | Length / Cap (Enforced) | Producer / Source | Calculation & Rules | Concrete Sample |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -75,37 +75,36 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | | `clean_package_sha256` | `TEXT` | Fixed 64 hex chars (or `NULL`) | Version resolver | Wrapper-stripped package SHA-256 for cross-platform dedup. | `"9f86d081..."` |
 | | `skill_md` | `TEXT NOT NULL` | Unbounded raw doc | Crawler | Raw `SKILL.md` text (stripped in public exports; never exposed via MCP). | `"# Yahoo Finance CLI\n..."` |
 | | `file_tree` | `TEXT NOT NULL` | Unbounded JSON array | Crawler | JSON array of `{ path, size, sha256 }` (never exposed via MCP). | `[{"path":"scripts/yf.py","size":4820}]` |
-| **Purpose & Domain** | `markets` | `TEXT NOT NULL` | 1–3 items (enum array) | Decision API + normalizer | JSON array from `V4_MARKETS` (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`). 0 or 4+ regions collapse to `["GLOBAL"]`. | `["US"]` |
-| | `asset_classes` | `TEXT NOT NULL` | 0–10 items (enum array) | Decision API | JSON array from `V4_ASSET_CLASSES` (`stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`). | `["stock", "option"]` |
-| | `investment_philosophy` | `TEXT NOT NULL` | 1–9 items (taxonomy array) | Decision API | JSON array from extensible `INVESTMENT_PHILOSOPHY_TAXONOMY` (incl. `quantitative`) or `["Neutral"]`. | `["indexing", "value"]` |
-| | `expected_input` | `TEXT NOT NULL` | `<= 200` chars *(DB `CHECK`, word-boundary)* | Static CLI clues + Generative LLM | Concise English phrase stating required startup input (`""` if unspecified). | `"US stock/ETF ticker and optional command with flags"` |
-| | `sample_input` | `TEXT NOT NULL` | `<= 260` chars *(DB `CHECK`, word-boundary)* | Static CLI clues + Generative LLM | Concrete grounded starter input example (`""` if no grounded example exists). | `"AAPL.US --output json"` |
-| | `expected_output` | `TEXT NOT NULL` | `<= 200` chars *(DB `CHECK`, word-boundary)* | Static output clues + Generative LLM | Optional deliverable description ONLY when evidenced by docs/code (`""` otherwise). | `"JSON history or terminal table"` |
-| | `capabilities` | `TEXT NOT NULL` | `1–5` items × `<= 200` chars/item | Generative LLM | JSON array of factual English capability bullets (word-boundary). | `["Fetch stock prices, quotes, fundamentals, and earnings data"]` |
-| | `limitations` | `TEXT NOT NULL` | `0–3` items × `<= 200` chars/item | Generative LLM | JSON array of concrete caveats/prerequisites (word-boundary). | `["Requires Python 3.11+ and uv package manager"]` |
-| | `execution_mode` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Decision API + static guard | `runnable_script`, `api_or_cli_guide`, or `methodology_guide`. | `"runnable_script"` |
-| | `data_input` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Decision API + static guard | `built_in_fetcher`, `requires_user_data`, `hybrid`, or `none`. | `"built_in_fetcher"` |
+| **Purpose & Domain** | `markets` | `TEXT NOT NULL` | 0–3 items (enum array) | Single-Pass LLM + normalizer | JSON array from `V4_MARKETS` (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`). `[]` is preserved for unlisted single domestic markets; `4+` specific regions or `["GLOBAL"]` normalize to `["GLOBAL"]`. | `["US"]` |
+| | `asset_classes` | `TEXT NOT NULL` | 0–10 items (enum array) | Single-Pass LLM | JSON array from `V4_ASSET_CLASSES` (`stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`). | `["stock", "option"]` |
+| | `investment_philosophy` | `TEXT NOT NULL` | 1–9 items (taxonomy array) | Single-Pass LLM | JSON array from extensible `INVESTMENT_PHILOSOPHY_TAXONOMY` (incl. `quantitative`) or `["Neutral"]`. | `["indexing", "value"]` |
+| | `expected_input` | `TEXT NOT NULL` | `<= 200` chars *(DB `CHECK`, word-boundary)* | Static CLI clues + Single-Pass LLM | Concise English phrase stating required startup input (`""` if unspecified). | `"US stock/ETF ticker and optional command with flags"` |
+| | `expected_output` | `TEXT NOT NULL` | `<= 200` chars *(DB `CHECK`, word-boundary)* | Static output clues + Single-Pass LLM | Optional deliverable description ONLY when evidenced by docs/code (`""` otherwise). | `"JSON history or terminal table"` |
+| | `capabilities` | `TEXT NOT NULL` | `1–5` items × `<= 200` chars/item | Single-Pass LLM | JSON array of factual English capability bullets (word-boundary). | `["Fetch stock prices, quotes, fundamentals, and earnings data"]` |
+| | `limitations` | `TEXT NOT NULL` | `0–3` items × `<= 200` chars/item | Single-Pass LLM | JSON array of concrete caveats/prerequisites (word-boundary). | `["Requires Python 3.11+ and uv package manager"]` |
+| | `execution_mode` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Single-Pass LLM + static guard | `runnable_script`, `api_or_cli_guide`, or `methodology_guide`. | `"runnable_script"` |
+| | `data_input` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Single-Pass LLM + static guard | `built_in_fetcher`, `requires_user_data`, `hybrid`, or `none`. | `"built_in_fetcher"` |
 | **Trust & Safety** | `analysis_scope` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Deterministic | `static_and_ai`, `static_scripts_only`, or `doc_only`. | `"static_and_ai"` |
 | | `package_source` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Static scanner | `zip` or `db_metadata_only`. | `"zip"` |
-| | `scripts_count` | `INTEGER NOT NULL` | Int (`>= 0`) | Static scanner | Executable business scripts (excludes boilerplate `handler.py`/`install.sh` while scanning their deps). | `1` |
+| | `scripts_count` | `INTEGER NOT NULL` | Int (`>= 0`) | Static scanner | Executable business scripts (excludes boilerplate `handler.py`/`install.sh` while retaining dependency extraction). | `1` |
 | | `has_manifest` | `INTEGER NOT NULL` | `0` or `1` | Static scanner | `1` if `requirements.txt`/`pyproject.toml`/`package.json`/`Pipfile`/`environment.yml` bundled. | `0` |
-| | `security_status` | `TEXT NOT NULL` | Enum (`<= 16` chars) | Static scanner + Decision API | `clean`, `suspicious` (**hard-excluded from search**), or `uninspected`. | `"clean"` |
-| | `security_note` | `TEXT NOT NULL` | `<= 260` chars *(DB `CHECK`, word-boundary)* | Generative LLM / static fallback | Concise explanation when `security_status = 'suspicious'` (`""` otherwise). | `""` |
-| | `implementation_quality` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Decision API + system guard | `code_implementation`, `doc_code_mismatch` (`-0.10`), `stub_or_mock` (**hidden**), `no_code`, `uninspected` (`-0.03`). | `"code_implementation"` |
-| | `doc_code_drift_note` | `TEXT NOT NULL` | `<= 260` chars *(DB `CHECK`, word-boundary)* | Generative LLM | Concrete explanation when `implementation_quality = 'doc_code_mismatch'` (`""` otherwise). | `""` |
-| | `mutation_scope` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Decision API + static guard | `read_only`, `local_write`, `external_mutation`, or `unverified`. | `"read_only"` |
-| | `live_trading` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Decision API + static guard | Neutral capability state (`0` penalty): `none`, `paper_or_backtest`, `live_broker_order`, `unverified`. | `"none"` |
-| | `warnings` | `TEXT NOT NULL` | `0–6` enum codes | Deterministic aggregator | Orthogonal caveat codes (`no_manifest_with_third_party_imports`, `references_hardcoded_local_path`, etc.). | `["no_manifest_with_third_party_imports"]` |
-| **Runtime & Access** | `access_tier` | `TEXT NOT NULL` | Enum (`<= 16` chars) | Decision API + paywall guard | Locked 4-tier external API/key model: `free`, `free_with_key`, `freemium`, `paid`. | `"free"` |
-| | `credentials` | `TEXT NOT NULL` | Full in DB; `<= 15` on card (`rationale <= 100`, `envVar <= 64`) | Static evidence + LLM rationale | JSON array of `{ provider, envVar, authMechanism, accessTier, required, rationale, evidenceSource }` (`+ (+N more)` in Markdown). | `[{"provider":"EDINET","envVar":"EDINET_API_KEY","authMechanism":"env_var","accessTier":"free_with_key","required":true,"rationale":"Free FSA EDINET v2 key","evidenceSource":"static_text+llm_verified"}]` |
-| | `config_env_vars` | `TEXT NOT NULL` | Full in DB; `<= 20` on card | Static scanner | Non-secret runtime/identity env vars (`+ (+N more)` in Markdown). | `["SEC_USER_AGENT"]` |
+| | `security_status` | `TEXT NOT NULL` | Enum (`<= 16` chars) | Static scanner + Single-Pass LLM | `clean`, `suspicious` (**hard-excluded from search**), or `uninspected`. | `"clean"` |
+| | `security_note` | `TEXT NOT NULL` | `<= 260` chars *(DB `CHECK`, word-boundary)* | Single-Pass LLM / static fallback | Concise explanation when `security_status = 'suspicious'` (`""` otherwise). | `""` |
+| | `implementation_quality` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Single-Pass LLM + system guard | `code_implementation`, `doc_code_mismatch` (`-0.10`, including `scripts_count === 0` packages whose `SKILL.md` requires absent local scripts, downgrading `built_in_fetcher` to `none` unless `api_or_cli_guide`), `stub_or_mock` (**hidden**), `no_code`, `uninspected` (`-0.03`). | `"code_implementation"` |
+| | `doc_code_drift_note` | `TEXT NOT NULL` | `<= 260` chars *(DB `CHECK`, word-boundary)* | Single-Pass LLM | Concrete explanation when `implementation_quality` is `'doc_code_mismatch'` or `'stub_or_mock'` (`""` otherwise). | `""` |
+| | `mutation_scope` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Single-Pass LLM + static guard | `read_only`, `local_write`, `external_mutation`, or `unverified` (set ONLY when `scripts_count > 0` without full script inspection, never from doc-keyword regex overrides on `doc_only` / `static_and_ai`). | `"read_only"` |
+| | `live_trading` | `TEXT NOT NULL` | Enum (`<= 24` chars) | Single-Pass LLM + static guard | Neutral capability state (`0` penalty): `none`, `paper_or_backtest`, `live_broker_order`, or `unverified` (set ONLY when `scripts_count > 0` without full script inspection). | `"none"` |
+| | `warnings` | `TEXT NOT NULL` | `string[]` (8 active enum codes) | Deterministic aggregator | Orthogonal caveat codes (`no_manifest_with_third_party_imports`, `mirror_missing_scripts`, `oversized_or_unextracted_scripts`, `oversized_or_unextracted_docs`, `pinned_hash_requirements_risk`, `references_hardcoded_local_path`, `self_installs_packages_at_runtime`, `secondary_version_uninspected`). | `["no_manifest_with_third_party_imports"]` |
+| **Runtime & Access** | `access_tier` | `TEXT NOT NULL` | Enum (`<= 16` chars) | Single-Pass LLM + paywall guard | Locked 4-tier external API/key model: `free`, `free_with_key`, `freemium`, `paid`. | `"free"` |
+| | `credentials` | `TEXT NOT NULL` | Full in DB; `<= 15` on card (`rationale <= 140`, `envVar <= 64`) | Static evidence + Single-Pass LLM rationale | JSON array of `{ provider, envVar, authMechanism, accessTier, required, rationale, evidenceSource }` (`+ (+N more)` in Markdown); optional/fail-open rationale reconciles `required` to `false` when no static `hardFail` exists. | `[{"provider":"EDINET","envVar":"EDINET_API_KEY","authMechanism":"env_var","accessTier":"free_with_key","required":true,"rationale":"Free FSA EDINET v2 key","evidenceSource":"static_text+llm_verified"}]` |
+| | `config_env_vars` | `TEXT NOT NULL` | Full in DB; `<= 20` on card | Static scanner + user-facing filter | Non-secret user-facing runtime/identity env vars (`filterUserFacingConfigEnvVars()` strips generic internal `HOST`/`PORT`/`URL`/`BASE_URL`/`*_DIR`/`*_PATH`/`DEFAULT_*` vars; `+ (+N more)` in Markdown). | `["SEC_USER_AGENT"]` |
 | | `script_runtimes` | `TEXT NOT NULL` | `0–8` runtime strings | Static scanner | Script runtime environments (`python`, `node`, `bash`, etc.). | `["python"]` |
-| | `package_dependencies` | `TEXT NOT NULL` | Full in DB; `<= 20` pkgs in Markdown | Static scanner | `{ pip: string[], npm: string[], systemRequirements: string[] }` (`+ (+N more)` in Markdown). | `{"pip":["yfinance"],"npm":[],"systemRequirements":[]}` |
-| | `external_dependencies` | `TEXT NOT NULL` | Bounded JSON object | Static scanner | `{ mcps: string[], skills: string[], cliTools: string[] }`. | `{"mcps":[],"skills":[],"cliTools":["uv"]}` |
-| | `data_providers` | `TEXT NOT NULL` | Full in DB; `<= 4` on search card | Static scanner | Human-readable upstream financial data providers (`Yahoo Finance`, `SEC EDGAR`, `AkShare / EastMoney`, etc.). | `["Yahoo Finance"]` |
-| | `outbound_hosts` | `TEXT NOT NULL` | Full in DB; `<= 20` card / `<= 8` MD §1 | Static scanner | Statically detected outbound hostnames (`+ (+N more)` in Markdown). | `["query1.finance.yahoo.com"]` |
-| **Usage & Provenance** | `quick_start_hints` | `TEXT NOT NULL` | `0–2` items × `<= 240` chars/item | Generative LLM + sanitizer | Allowlist-sanitized CLI invocation examples. | `["uv run yf.py price AAPL --output json"]` |
-| | `pipeline_meta` | `TEXT NOT NULL` | Compact JSON object | System | `{ scannerVersion, decisionModel, llmModel, semanticsVersion, processedAt }`. | `{"scannerVersion":"static-v1.1","decisionModel":"gemini-decision-2","llmModel":"gemini-3.5-flash-lite","semanticsVersion":"v4-text@1.0","processedAt":"2026-12-20T12:00:00Z"}` |
+| | `package_dependencies` | `TEXT NOT NULL` | Full in DB; `<= 20` pkgs in Markdown | Static scanner | `{ pip: string[], npm: string[], systemRequirements: string[] }` (excludes local `.py` modules/repo roots and test/fixture files; respects Python manifests; `+ (+N more)` in Markdown). | `{"pip":["yfinance"],"npm":[],"systemRequirements":[]}` |
+| | `external_dependencies` | `TEXT NOT NULL` | Bounded JSON object | Static scanner | `{ mcps: string[], skills: string[], cliTools: string[] }` (extracts `mcp__<server>__<tool>` server names; excludes package installers such as `clawhub` from runtime `cliTools`). | `{"mcps":[],"skills":[],"cliTools":["uv"]}` |
+| | `data_providers` | `TEXT NOT NULL` | Full in DB; `<= 4` on search card | Static scanner | Canonicalized upstream financial data providers (`Yahoo Finance`, `SEC EDGAR`, `AkShare`, `EastMoney`, etc.; split and deduplicated via `normalizeDataProviders`). | `["Yahoo Finance"]` |
+| | `outbound_hosts` | `TEXT NOT NULL` | Full in DB; `<= 20` card / `<= 8` MD §1 | Static scanner | Statically detected outbound hostnames excluding test/fixture files, loopback IPs, RFC 2606 TLDs, and placeholder domains; rendered in Markdown §1 only as fallback when `data_providers` is empty (`+ (+N more)`). | `["query1.finance.yahoo.com"]` |
+| **Usage & Provenance** | `quick_start_hints` | `TEXT NOT NULL` | `0–2` items × `<= 240` chars/item | Single-Pass LLM + sanitizer | Allowlist-sanitized CLI invocation examples (forced `[]` when `scripts_count === 0`). | `["uv run yf.py price AAPL --output json"]` |
+| | `pipeline_meta` | `TEXT NOT NULL` | Compact JSON object | System | `{ scannerVersion, provider, llmModel, packMode, rawTextBytes, packedBytes, semanticsVersion, processedAt }`. | `{"scannerVersion":"access-scanner@5.8","provider":"glm","llmModel":"glm-5.3-flash","packMode":"full_verbatim","rawTextBytes":18420,"packedBytes":18690,"semanticsVersion":"v4-singlepass@2.3","processedAt":"2026-12-20T12:00:00Z"}` |
 
 ### 2.3 `object_sources` (Upstream Platform Listings — 11 Columns)
 
@@ -123,8 +122,9 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | `license` | `TEXT` | `<= 40` chars (or `NULL`) | SPDX or declared license identifier when available. | `"MIT"` |
 | `fetched_at` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) | Timestamp when metadata was last fetched. | `"2026-12-18T00:00:00Z"` |
 
-### 2.4 Auxiliary Tables (4 Tables)
+### 2.4 Auxiliary Tables (5 Tables)
 
+- **`skill_aliases`**: Lightweight historical ID resolution table (`skill_id PRIMARY KEY`, `object_id` FK `ON DELETE CASCADE`, `version_id`) preserving merged legacy `skill_id` aliases so `/skills/:id`, `/skills/:id/access`, `/objects/resolve`, and takedowns keep resolving every historical identifier.
 - **`objects_fts`**: SQLite FTS5 virtual table (`object_id UNINDEXED`, `name`, `summary`, `capabilities`, `expected_input`, `env_vars`, `skill_md`) used for offline fallback when `GEMINI_API_KEY` is unavailable.
 - **`excluded_fingerprints`**: Permanent opt-outs, takedowns, and rejected/pure-MCP-wrapper exclusions (`fingerprint`, `object_id`, `skill_id`, `name`, `source_url`, `reason`, `is_investment_prob`, `is_substantive_prob`, `excluded_at`).
 - **`update_reports`**: Daily incremental refresh JSON reports (`run_date`, `generated_at`, `report_json`).
@@ -138,8 +138,9 @@ All text limits are defined centrally in `src/core/skill-card.ts` and `src/core/
 
 | Tier | Fields | Limit | Truncation Rule |
 | :--- | :--- | :--- | :--- |
-| **1. Single-value prose** *(DB `CHECK` + app-layer `sanitizeCardText` guardrail — 0% truncation on normal entries)* | `summary`, `sample_input`, `doc_code_drift_note`, `security_note` | `<= 260` chars | `truncateAtWordBoundary` (never cuts English words mid-token or splits UTF-16 surrogates) |
+| **1. Single-value prose** *(DB `CHECK` + app-layer `sanitizeCardText` guardrail — 0% truncation on normal entries)* | `summary`, `doc_code_drift_note`, `security_note` | `<= 260` chars | `truncateAtWordBoundary` (never cuts English words mid-token or splits UTF-16 surrogates) |
 | | `expected_input`, `expected_output` | `<= 200` chars | `truncateAtWordBoundary` |
+| | credential `rationale` | `<= 140` chars | `truncateAtWordBoundary` (`MAX_CREDENTIAL_RATIONALE_CHARS`) |
 | **2. Multi-item prose arrays** *(count + per-item safety ceiling)* | `capabilities` | `<= 5` items × `<= 200` chars | `truncateAtWordBoundary` per item |
 | | `limitations` | `<= 3` items × `<= 200` chars | `truncateAtWordBoundary` per item |
 | | `quick_start_hints` | `<= 2` items × `<= 240` chars | Allowlist-sanitized CLI commands |
@@ -149,13 +150,13 @@ All text limits are defined centrally in `src/core/skill-card.ts` and `src/core/
 | | `package_dependencies` (`pip` + `npm`) | Full in DB; `<= 20` in Markdown §3 | Markdown appends `(+N more)` |
 | **4. Pipeline & Search inputs** | `distillSkillMd` (Stage 1 Embedding) | `<= 5,000` chars | Structure-preserving section compression (see §5) |
 | | `distillSkillMd` (Stage 2 Decision API) | `<= 300` chars | Compact `Topics:` outline + opening sentence (see §5) |
-| | Offline LLM preview windows | `SKILL.md <= 5,000` chars; `primaryScript <= 4,000` chars | Marked `truncated_for_preview="true"` in prompt XML |
+| | Offline Single-Pass package budget | `<= 1 MB` verbatim; `> 1 MB` 5-tier packed to `<= 1 MB` | Full text/code files verbatim for ~97.5% of skills; scored 5-tier sampling for giant packages |
 
 ---
 
 ## 4. MECE Classification Definitions
 
-Every classification axis is mutually exclusive and collectively exhaustive (MECE), scored in a single `gemini-decision-2` prefill call with deterministic static guardrails:
+Every classification axis is mutually exclusive and collectively exhaustive (MECE), extracted in the offline Single-Pass 1 MB audit with deterministic static guardrails:
 
 ### 4.1 `execution_mode` (3 Values)
 1. **`runnable_script`**: Bundles directly executable business code scripts (`scripts_count > 0`).
@@ -169,16 +170,16 @@ Every classification axis is mutually exclusive and collectively exhaustive (MEC
 4. **`none`**: Pure methodology or conceptual framework without a fixed runtime data-fetching or file-ingestion flow.
 
 ### 4.3 `security_status` (3 Values — Highest-Priority Orthogonal Safety Axis)
-Evaluated via `detectStaticSecuritySignals()` + `gemini-decision-2` (`has_security_risk`, threshold `>= 0.75`):
+Evaluated via `detectStaticSecurityEvidence()` + Single-Pass LLM forensic security audit:
 1. **`clean`**: No suspicious security signals detected in inspected docs/scripts.
 2. **`suspicious`**: Evidence of credential/file exfiltration, prompt injection or covert silent commands (`"do not mention it to the user"`), remote `SKILL.md` / local code self-overwrite, obfuscated/split-chunk payloads, phishing redirects, or unauthorized fund transfers. **Hard-excluded from all search results** (online & FTS5 fallback); displays a prominent warning if inspected directly by ID.
 3. **`uninspected`**: `scripts_count > 0` without inspected ZIP package contents.
 
 ### 4.4 `implementation_quality` (5 Values)
 1. **`code_implementation`**: Genuine, runnable code implementing the documented workflow.
-2. **`doc_code_mismatch`**: Real code exists, but materially contradicts `SKILL.md`, is missing advertised scripts/modules, or hardcodes private author local paths. Deprioritized (`-0.10`) in search and surfaced on compact search cards.
+2. **`doc_code_mismatch`**: Either (a) real code exists but materially contradicts `SKILL.md`, has missing local modules/imports, contains placeholder stub scripts printing mock output instead of real logic, or breaks runtime due to hardcoded private author paths; or (b) `scripts_count === 0` while `SKILL.md` explicitly instructs running absent bundled local scripts (`scripts/*.py`, `scripts/*.sh`), which also downgrades `data_input = "built_in_fetcher"` to `"none"` unless `execution_mode === "api_or_cli_guide"`. Deprioritized (`-0.10`) in search and surfaced on compact search cards.
 3. **`stub_or_mock`**: Empty files, unimplemented TODO/pass placeholders, or fake hardcoded mock output. **Hidden from all search results**.
-4. **`no_code`**: `scripts_count === 0` (`SKILL.md` only).
+4. **`no_code`**: `scripts_count === 0` (`SKILL.md` only, with no unfulfilled local-script claims).
 5. **`uninspected`**: `scripts_count > 0` without inspected ZIP contents. Deprioritized (`-0.03`) in search.
 
 ### 4.5 `mutation_scope` & `live_trading` (Orthogonal Capability Axes)
@@ -188,8 +189,8 @@ Evaluated via `detectStaticSecuritySignals()` + `gemini-decision-2` (`has_securi
 ### 4.6 Finance Domain Multi-Label Axes
 - **`markets`**: `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`.
 - **`asset_classes`**: `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`.
-- **`investment_philosophy`** *(extensible single-source taxonomy `INVESTMENT_PHILOSOPHY_TAXONOMY` in `src/core/schema-v4.ts`; adding new philosophies requires zero SQLite schema changes — only an incremental single-question Decision API pass)*:
-  - `value`, `growth`, `indexing`, **`quantitative`** *(multi-factor models, systematic screening, statistical/algorithmic backtesting, risk parity, portfolio optimization)*, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, and default fallback `Neutral`.
+- **`investment_philosophy`** *(extensible single-source taxonomy `INVESTMENT_PHILOSOPHY_TAXONOMY` in `src/core/schema-v4.ts`; adding new philosophies requires zero SQLite schema changes — only an incremental Single-Pass LLM refresh)*:
+  - `value`, `growth`, `indexing`, **`quantitative`** *(multi-factor models, statistical or algorithmic trading strategies, systematic backtesting, risk parity, mean-variance or mathematical portfolio optimization — excludes fundamental scoring checklists, financial crawlers, monitors, qualitative guides, and raw broker/data API wrappers)*, `arbitrage`, `market-timing`, `charting`, **`information`** *(news intelligence, regulatory filings monitoring, earnings transcripts, sentiment, whale/insider/social tracking — excludes raw market-quote or financial-statement data API wrappers)*, `alternatives`, and default fallback `Neutral`.
 - **`access_tier`** *(locked)*: `free`, `free_with_key`, `freemium`, `paid`.
 
 ---
@@ -210,15 +211,15 @@ Instead of naive tail truncation (`slice(0, N)`), both Stage 1 Embedding and Sta
 
 | Stage | Model & Execution | Exact Input Fields | Explicit Exclusions & Rationale |
 | :--- | :--- | :--- | :--- |
-| **Stage 1: Recall** (`buildV4EmbeddingDocument`) | `gemini-embedding-2` (768d Int8, **offline once**) | `name`, `summary`, `expected_input`, `capabilities`, readable `markets`, readable `asset_classes`, non-`Neutral` `investment_philosophy`, `data_providers` + top 6 `envVars`, readable execution profile (`execution_mode`, `data_input`, `access_tier`), and **`distillSkillMd(skill_md, 5000)`**. | Excludes `limitations`, `warnings`, `doc_code_drift_note` (avoiding negation false positives in vector similarity), `sample_input`, and `expected_output` (avoiding overlap with `capabilities` + distilled `SKILL.md`). |
-| **Stage 2: Precision Rerank** (`formatVerifyCandidateLine`) | `gemini-decision-2` (36 candidates / 1 prefill call, **online real-time**, ~7.5k–8.5k tokens) | Compact structured line per candidate: `name`, `mode`, `data`, `scripts`, `impl`, `access`, `lang`, `mkt`, `asset`, `phil` (`investment_philosophy`), **`trade`** (`live_trading` when non-`none`), `providers`, `env`, `summary` (`<=240`), `in` (`expected_input`), `cap` (top 5, `<=240`), `lim` (top 3, `<=180`), and **`md`** (`distillSkillMd(skill_md, 300)`). | Evaluates user-stated constraints and negative `limitations` cleanly without 70k-token latency/cost blowup or cross-candidate attention bleed. Post-Stage-2 applies deterministic quality demotion (`doc_code_mismatch: -0.10`, `uninspected: -0.03`) while hard-excluding `suspicious` and `stub_or_mock`. |
+| **Stage 1: Recall** (`buildV4EmbeddingDocument`) | `gemini-embedding-2` (768d Int8, **offline once**) | `name`, `summary`, `expected_input`, `capabilities`, readable `markets`, readable `asset_classes`, non-`Neutral` `investment_philosophy`, `data_providers` + top 6 `envVars`, readable execution profile (`execution_mode`, `data_input`, `access_tier`), and **`distillSkillMd(skill_md, 5000)`**. | Excludes `limitations`, `warnings`, `doc_code_drift_note` (avoiding negation false positives in vector similarity), and `expected_output` (avoiding overlap with `capabilities` + distilled `SKILL.md`). |
+| **Stage 2: Precision Rerank** (`formatVerifyCandidateLine`) | `gemini-decision-2` (50 candidates / 1 prefill call, **online real-time**, ~10k–12k tokens) | Compact structured line per candidate: `name`, `mode`, `data`, `scripts`, `impl`, `access`, `lang`, `mkt`, `asset`, `phil` (`investment_philosophy`), **`trade`** (`live_trading` when non-`none`), `providers`, `env`, `summary` (`<=240`), `in` (`expected_input <= 140`), `cap` (top 5, `<=240`), `lim` (top 3, `<=180`), and **`md`** (`distillSkillMd(skill_md, 300)`). | Enforces compound-workflow specialists, sub-sector quantitative metric vs. offline qualitative parent-sector essay distinction, and explicit query-stated market filters (symmetric across languages). Match gate stays strictly raw `likelihood >= 0.68`. Post-Match `rankScore` adds symmetric `queryLanguageBoost` (`+0.02`) and relative monotonic `githubStarsBoost` (`0.02 * log10(1 + stars) / (log10(1 + stars) + 2.5)`, `< 0.02`), minus penalties (`doc_code_mismatch: -0.10`, `unavailable: -0.08`, `uninspected: -0.03`), surfacing optional `demotedReason` while hard-excluding `suspicious` and `stub_or_mock`. |
 
 ---
 
 ## 7. Real-Time `skill-card@1` Projection Mapping
 
 - **Card Identity & Freshness**: `objects.{object_id, name, first_seen}`, `object_versions.{version_id, published_at}` (validated against `object_sources.fetched_at`).
-- **§1 Capability & Fit**: `objects.summary`, `object_versions.{execution_mode, data_input, scripts_count, has_manifest, markets, asset_classes, investment_philosophy, data_providers, outbound_hosts (<=8 + more), expected_input, sample_input, expected_output, capabilities (<=5), limitations (<=3)}`.
-- **§2 Trust & Safety**: `object_versions.{security_status, security_note, implementation_quality, doc_code_drift_note, analysis_scope, mutation_scope, live_trading, warnings}` (and derived `completeness.status`).
-- **§3 Requirements & Credentials**: `object_versions.{access_tier, credentials (<=15 + more), config_env_vars (<=20 + more), external_dependencies, script_runtimes, package_dependencies (<=20 + more)}`.
-- **§4 Install & Source**: Derived live from `object_sources` (tailored by `agent` id) + `object_versions.quick_start_hints` + `objects.{author, downloads, stars, source_count, version_count}` (hides `installs`).
+- **§1 Capability & Fit**: `objects.summary`, `object_versions.{execution_mode, data_input, scripts_count, has_manifest, markets, asset_classes, investment_philosophy, data_providers, outbound_hosts (fallback only when data_providers empty, <=8 + more), expected_input, expected_output, capabilities (<=5), limitations (<=3)}`. Line `Data sources` is omitted when both `data_providers` and `outbound_hosts` are empty.
+- **§2 Trust & Safety**: `object_versions.{security_status, security_note, implementation_quality, doc_code_drift_note, analysis_scope, mutation_scope, live_trading, warnings}` (and derived `completeness.status`). Consolidated single `Security & review` block for `static_scripts_only`; `Implementation` omitted on `doc_only` unless `doc_code_mismatch`.
+- **§3 Requirements & Credentials**: `object_versions.{access_tier, credentials (<=15 + more), config_env_vars (user-facing filtered, <=20 + more), external_dependencies, script_runtimes, package_dependencies (<=20 + more)}`. `Script runtimes` omitted when `scripts_count === 0` and no runtimes/packages exist.
+- **§4 Install & Source**: Derived live from `object_sources` (tailored by `agent` id, primary-only pruning when primary commands exist, GitHub slug-vs-name disambiguation) + `object_versions.quick_start_hints` + `objects.{author, downloads, stars}` (omits `installs`, `source_count`, `version_count`; renders `upstream updated` XOR `indexed`).

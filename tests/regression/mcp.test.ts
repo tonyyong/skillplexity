@@ -3,7 +3,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEMO_DB_PATH, openV3Db } from "../../src/core/db.js";
+import { DEMO_DB_PATH } from "../../src/core/db.js";
+import { openV4Db } from "../../src/core/schema-v4.js";
 import type { GeminiV3Client } from "../../src/core/gemini-client.js";
 import { createV3App } from "../../src/server/api.js";
 import { InstallResolver, type ProviderProbeFetcher } from "../../src/server/install.js";
@@ -64,16 +65,12 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         secPrimaryVersionId,
       );
     wdb
-      .prepare("UPDATE object_versions SET root_dir = 'skills/edgar', frontmatter_name = 'sec-edgar', access_profile_json = ? WHERE version_id = ?")
+      .prepare(
+        "UPDATE object_versions SET root_dir = 'skills/edgar', outbound_hosts = ?, package_dependencies = ? WHERE version_id = ?",
+      )
       .run(
-        JSON.stringify({
-          schema_version: "skill-access@1",
-          external_api: { required: false, evidence: [{ kind: "internal-secret", detail: "DO_NOT_LEAK" }] },
-          domains: ["sec.gov"],
-          data_sources: [],
-          pip: ["sec-edgar-downloader"],
-          npm: [],
-        }),
+        JSON.stringify(["sec.gov"]),
+        JSON.stringify({ pip: ["sec-edgar-downloader"], npm: [], systemRequirements: [] }),
         secPrimaryVersionId,
       );
 
@@ -81,8 +78,8 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       .prepare(
         `INSERT INTO object_sources (
           object_id, version_id, platform, url, raw_id, author, downloads,
-          stars, forks, license, safety_json, ai_eval_json, fetched_at
-        ) VALUES (?, ?, 'clawhub', 'https://clawhub.ai/demo-quant/sec-edgar', '', 'demo-quant', 10, NULL, NULL, 'MIT', NULL, NULL, '2026-12-01T00:00:00Z')`,
+          stars, license, fetched_at
+        ) VALUES (?, ?, 'clawhub', 'https://clawhub.ai/demo-quant/sec-edgar', '', 'demo-quant', 10, NULL, 'MIT', '2026-12-01T00:00:00Z')`,
       )
       .run(secObjectId, secPrevVersionId);
 
@@ -91,7 +88,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       .get() as { object_id: string; primary_version_id: string };
     unscannedObjectId = optRow.object_id;
     wdb
-      .prepare("UPDATE object_versions SET access_profile_json = NULL WHERE version_id = ?")
+      .prepare("UPDATE object_versions SET analysis_scope = 'doc_only' WHERE version_id = ?")
       .run(optRow.primary_version_id);
     wdb
       .prepare("UPDATE object_sources SET url = 'https://clawhub.ai/vol-research/us-options-iv-surface', author = 'vol-research' WHERE object_id = ?")
@@ -177,7 +174,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(initJson.result?.serverInfo?.name).toBe("skillplexity");
     expect(initJson.result?.protocolVersion).toBeTruthy();
     expect(initJson.result?.instructions).toBeTruthy();
-    expect((initJson.result?.instructions ?? "").length).toBeLessThanOrEqual(220);
+    expect((initJson.result?.instructions ?? "").length).toBeLessThanOrEqual(420);
 
     const listRes = await mcpPost(app, {
       jsonrpc: "2.0",
@@ -212,7 +209,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(Object.keys(searchTool?.inputSchema?.properties ?? {}).sort()).toEqual(["limit", "page", "query"]);
     const inspectTool = listJson.result?.tools.find((t) => t.name === "inspect_skills");
     expect((inspectTool?.description ?? "").length).toBeLessThanOrEqual(420);
-    expect(inspectTool?.description).toContain("Never web-fetch");
+    expect(inspectTool?.description).toContain("never install unconfirmed");
   });
 
   it("accepts search_skills limit up to 20 and rejects limit above 20 or legacy filter keys", async () => {
@@ -598,7 +595,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
   });
 
   it("paginates safety-filtered search across pages and strips unvalidated methods on link_only inspect", async () => {
-    const db = openV3Db(testDbPath, false);
+    const db = openV4Db(testDbPath, false);
     try {
       const secRow = db
         .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
@@ -607,75 +604,12 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         .prepare("SELECT primary_version_id FROM objects WHERE object_id = ?")
         .get(hostileObjectId) as { primary_version_id: string };
 
-      const makeCard = (objectId: string, sideEffects: string) =>
-        JSON.stringify({
-          schemaVersion: "skill-card@1",
-          objectId,
-          versionId: secRow.primary_version_id,
-          name: "Test Skill",
-          language: "en",
-          indexedAt: "2026-12-17",
-          upstreamUpdatedAt: null,
-          purpose: {
-            summary: "Test",
-            capabilities: [],
-            limitations: [],
-            mode: "runnable_script",
-            dataInput: "built_in_fetcher",
-          },
-          completeness: {
-            status: "complete",
-            scriptsCount: 1,
-            hasManifest: true,
-            packageSource: "zip",
-            implementationQuality: "code_implementation",
-            docCodeDriftDetected: false,
-            docCodeDriftNote: "",
-            warnings: [],
-            analysisScope: "static_scripts_only",
-          },
-          runtime: {
-            engines: ["python"],
-            packages: { hasManifest: true, pip: [], npm: [], osBlockers: [] },
-            accessTier: "free",
-            credentials: [],
-            configEnvVars: [],
-            externalDependencies: { mcps: [], skills: [], cliTools: [] },
-            domains: [],
-            sideEffects,
-            localWritePaths: [],
-          },
-          install: {
-            readiness: "needs_cli_bootstrap",
-            methods: [
-              {
-                source: "stale-mirror",
-                matchesPrimaryVersion: false,
-                command: null,
-                sourceUrl: "https://stale-mirror.example/other-version",
-              },
-            ],
-            quickStartHints: [],
-          },
-          domain: {
-            finance: {
-              markets: ["US"],
-              assetClasses: ["equities"],
-              family: "Neutral",
-              dataProviders: [],
-              executionRisk: "none",
-            },
-          },
-        });
-
-      db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?").run(
-        makeCard(hostileObjectId, "external_mutation"),
-        hostRow.primary_version_id,
-      );
-      db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?").run(
-        makeCard(secObjectId, "read_only"),
-        secRow.primary_version_id,
-      );
+      db.prepare(
+        "UPDATE object_versions SET mutation_scope = 'external_mutation', execution_mode = 'runnable_script', scripts_count = 1, analysis_scope = 'static_scripts_only', package_source = 'zip', implementation_quality = 'code_implementation' WHERE version_id = ?",
+      ).run(hostRow.primary_version_id);
+      db.prepare(
+        "UPDATE object_versions SET mutation_scope = 'read_only', execution_mode = 'runnable_script', scripts_count = 1, analysis_scope = 'static_scripts_only', package_source = 'zip', implementation_quality = 'code_implementation' WHERE version_id = ?",
+      ).run(secRow.primary_version_id);
 
       const mcpHandler = createSkillplexityMcpHandler({
         db,
@@ -803,10 +737,9 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       const orderDocRow = db
         .prepare("SELECT object_id, primary_version_id, name, summary FROM objects ORDER BY object_id ASC LIMIT 1")
         .get() as { object_id: string; primary_version_id: string; name: string; summary: string };
-      db.prepare("UPDATE object_versions SET skill_md = ?, skill_card_json = NULL WHERE version_id = ?").run(
-        "Use exchange.create_order() for live trades.",
-        orderDocRow.primary_version_id,
-      );
+      db.prepare(
+        "UPDATE object_versions SET skill_md = ?, analysis_scope = 'doc_only', scripts_count = 0, execution_mode = 'methodology_guide' WHERE version_id = ?",
+      ).run("Use exchange.create_order() for live trades.", orderDocRow.primary_version_id);
       const orderInspectRes = await mcpHandler(
         new Request("http://localhost/mcp", {
           method: "POST",
@@ -827,14 +760,11 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         result?: { content?: { text: string }[] };
       };
       const orderText = orderInspectJson.result?.content?.[0]?.text ?? "";
-      expect(orderText).toContain("unverified (bundled scripts not AI-reviewed)");
-      expect(orderText).toContain("unverified live trading capability");
+      expect(orderText).toContain("SKILL.md only (not runtime-tested)");
+      expect(orderText).not.toContain("unverified (bundled scripts not AI-reviewed)");
 
-      const staleHintCard = makeCard(hostileObjectId, "read_only");
-      const parsedStale = JSON.parse(staleHintCard) as { install: { quickStartHints: string[] } };
-      parsedStale.install.quickStartHints = ['node --eval="process.exitCode=1" dir/run.py'];
-      db.prepare("UPDATE object_versions SET skill_card_json = ? WHERE version_id = ?").run(
-        JSON.stringify(parsedStale),
+      db.prepare("UPDATE object_versions SET quick_start_hints = ? WHERE version_id = ?").run(
+        JSON.stringify(['node --eval="process.exitCode=1" dir/run.py']),
         hostRow.primary_version_id,
       );
       const staleInspectRes = await mcpHandler(

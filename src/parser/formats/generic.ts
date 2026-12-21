@@ -34,6 +34,53 @@ export function parseGenericSkill(raw: RawSkill): ParsedSkill {
 }
 
 const DECORATIVE_HEADING_RE = /^(?:[\u2500-\u257f=*_~#-]{4,}|#?\s*-\*-\s*coding\s*:.*-\*-|#!\/usr\/bin\/env\b.*)$/i;
+const BANNER_CHAR_RE = /[\u2500-\u257f=*_~#-]/;
+const WS_CHAR_RE = /\s/;
+
+function consumeLeadingBanner(raw: string): number {
+  let i = 0;
+  let lastAfterRun = 0;
+  const n = raw.length;
+  while (i < n) {
+    let runEnd = i;
+    while (runEnd < n && BANNER_CHAR_RE.test(raw[runEnd])) runEnd += 1;
+    if (runEnd - i < 3) break;
+    i = runEnd;
+    while (i < n && WS_CHAR_RE.test(raw[i])) i += 1;
+    lastAfterRun = i;
+  }
+  return lastAfterRun;
+}
+
+function consumeTrailingBanner(raw: string): number {
+  let i = raw.length;
+  let lastBeforeRun = raw.length;
+  while (i > 0) {
+    let wsStart = i;
+    while (wsStart > 0 && WS_CHAR_RE.test(raw[wsStart - 1])) wsStart -= 1;
+    let runStart = wsStart;
+    while (runStart > 0 && BANNER_CHAR_RE.test(raw[runStart - 1])) runStart -= 1;
+    if (wsStart - runStart < 3) break;
+    lastBeforeRun = runStart;
+    i = runStart;
+  }
+  return lastBeforeRun;
+}
+
+function isBannerWrapped(raw: string): boolean {
+  const lead = consumeLeadingBanner(raw);
+  if (lead === 0) return false;
+  const trail = consumeTrailingBanner(raw);
+  if (trail === raw.length || trail <= lead) return false;
+  return raw.slice(lead, trail).trim().length > 0;
+}
+
+function stripDecorativeBanners(raw: string): string {
+  const start = consumeLeadingBanner(raw);
+  const end = consumeTrailingBanner(raw);
+  if (end <= start) return "";
+  return raw.slice(start, end).trim();
+}
 
 export function decodeEscapedUnicode(raw: string): string {
   if (!raw.includes("\\u")) return raw;
@@ -76,7 +123,9 @@ export function stripFrontmatterAndFences(content: string): string {
 function cleanHeadingCandidate(raw: string): string | null {
   const decoded = decodeEscapedUnicode(raw).trim().replace(/^#+\s*/, "").trim();
   if (!decoded || DECORATIVE_HEADING_RE.test(decoded)) return null;
-  return decoded;
+  const unbannered = stripDecorativeBanners(decoded);
+  if (!unbannered || DECORATIVE_HEADING_RE.test(unbannered)) return null;
+  return unbannered;
 }
 
 export function extractCleanSkillTitle(content: string, fallback?: string | null): string | null {
@@ -106,7 +155,12 @@ export function repairCorruptedSkillName(
   frontmatterName?: string | null,
 ): string {
   const decodedCurrent = decodeEscapedUnicode(currentName).trim();
-  const baseName = decodedCurrent || currentName.trim();
+  const rawBase = decodedCurrent || currentName.trim();
+  const baseName = DECORATIVE_HEADING_RE.test(rawBase)
+    ? rawBase
+    : isBannerWrapped(rawBase)
+      ? stripDecorativeBanners(rawBase) || rawBase
+      : rawBase;
   if (!skillMd) return baseName;
   if (/^(?:skill|readme|index|unnamed skill)$/i.test(baseName) || DECORATIVE_HEADING_RE.test(baseName)) {
     const cleanFm = frontmatterName ? cleanHeadingCandidate(frontmatterName) : null;
@@ -122,7 +176,7 @@ export function repairCorruptedSkillName(
   if (!rawMatch) return baseName;
   const rawHeading = rawMatch[1].trim();
   const rawHeadingDecoded = decodeEscapedUnicode(rawHeading).trim();
-  if (rawHeading !== currentName.trim() && rawHeadingDecoded !== baseName) {
+  if (rawHeading !== currentName.trim() && rawHeadingDecoded !== rawBase) {
     return baseName;
   }
   const stripped = stripFrontmatterAndFences(skillMd);

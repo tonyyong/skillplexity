@@ -92,7 +92,8 @@ describe("deployment smoke tests", () => {
     expect(jsRes.headers.get("content-type")).toContain("javascript");
     const jsText = await jsRes.text();
     expect(jsText).toContain("renderConnect");
-    expect(jsText).toContain("buildSourceInstallOptions");
+    expect(jsText).toContain("serverMethodsToInstallOptions");
+    expect(jsText).not.toContain("buildSourceInstallOptions");
     expect(jsText).toContain("/api/objects/");
     expect(jsText).not.toContain("INSTALL_AGENTS");
 

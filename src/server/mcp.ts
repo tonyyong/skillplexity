@@ -15,14 +15,18 @@ import {
 } from "../core/schema-v4.js";
 import {
   capCardRuntimeArrays,
+  cleanCardWarnings,
   compileSkillCardV1,
   deriveInstallSummaryFromSources,
   detectDocSafetySignals,
   extractStaticFacts,
+  filterUserFacingConfigEnvVars,
   isConfigOnlyEnvVar,
   isValidSkillCardV1,
   normalizeDataInput,
+  normalizeDataProviders,
   normalizeImplQuality,
+  reconcileCredentials,
   renderMiniSkillCardMarkdown,
   resolveUpstreamUpdatedAt,
   sanitizeQuickStartHint,
@@ -58,10 +62,10 @@ const ALLOWED_METHODS = new Set(["POST", "GET", "DELETE", "OPTIONS"]);
 interface CompactCard {
   executionMode: SkillCardV1["purpose"]["executionMode"];
   dataInput: SkillCardV1["purpose"]["dataInput"];
-  installReadiness: SkillCardV1["install"]["readiness"];
+  installReadiness?: "unavailable";
   investmentPhilosophy?: string[];
   dataProviders?: string[];
-  liveTrading?: SkillCardV1["domain"]["finance"]["liveTrading"];
+  liveTrading?: "live_broker_order" | "paper_or_backtest";
   implementationQuality?: "doc_code_mismatch" | "uninspected";
   systemRequirements?: string[];
 }
@@ -100,7 +104,6 @@ const SKILL_CARD_V1_SCHEMA = z
       .object({
         summary: z.string(),
         expectedInput: z.string().optional(),
-        sampleInput: z.string().optional(),
         expectedOutput: z.string().optional(),
         capabilities: z.array(z.string()),
         limitations: z.array(z.string()),
@@ -158,7 +161,6 @@ const SKILL_CARD_V1_SCHEMA = z
           .strict(),
         outboundHosts: z.array(z.string()),
         mutationScope: z.enum(SKILL_CARD_SIDE_EFFECTS),
-        localWritePaths: z.array(z.string()),
       })
       .strict(),
     install: z
@@ -229,6 +231,8 @@ export interface SearchSkillItem {
   accessTier: string;
   language: string;
   likelihood?: number;
+  rankScore?: number;
+  demotedReason?: string[];
 }
 
 export interface SearchExecutionResult {
@@ -352,18 +356,14 @@ function migrateLegacySkillCard(parsed: unknown): unknown {
         : legacyVerif === "hybrid_static_llm" && !hasUninspectedScripts
           ? "static_and_ai"
           : "static_scripts_only";
-  const cleanedWarnings = compWarnings.filter(
-    (w) =>
-      w !== "source_zip_missing_locally" &&
-      w !== "stub_or_mock_script" &&
-      w !== "partial_or_hardcoded_script" &&
-      w !== "doc_code_mismatch",
-  );
+  const cleanedWarnings = cleanCardWarnings(compWarnings);
   const driftNote = typeof comp.docCodeDriftNote === "string" ? comp.docCodeDriftNote.trim() : "";
   const rawImplQuality = typeof comp.implementationQuality === "string" ? comp.implementationQuality : "no_code";
   const normalizedImplQuality =
     scriptsCount === 0
-      ? "no_code"
+      ? rawImplQuality === "doc_code_mismatch" || comp.docCodeDriftDetected === true || driftNote.length > 0
+        ? "doc_code_mismatch"
+        : "no_code"
       : hasUninspectedScripts
         ? "uninspected"
         : normalizeImplQuality(rawImplQuality, comp.docCodeDriftDetected === true || driftNote.length > 0);
@@ -428,6 +428,7 @@ function migrateLegacySkillCard(parsed: unknown): unknown {
   delete restRt.packages;
   delete restRt.domains;
   delete restRt.sideEffects;
+  delete restRt.localWritePaths;
 
   const domainObj =
     obj.domain && typeof obj.domain === "object" && !Array.isArray(obj.domain)
@@ -554,7 +555,7 @@ function loadOrCompileCardForVersion(
       safeHints.every((h, i) => h === stored.install.quickStartHints[i])
         ? stored
         : { ...stored, install: { ...stored.install, quickStartHints: safeHints } };
-    if (params.skillMd) {
+    if (params.skillMd && nextCard.completeness.analysisScope === "static_scripts_only") {
       const { hasDocTradeSignal, hasDocMutationSignal } = detectDocSafetySignals(params.skillMd);
       const bumpMutationScope =
         (hasDocTradeSignal || hasDocMutationSignal) &&
@@ -609,7 +610,20 @@ function loadOrCompileCardForVersion(
         };
       }
     }
-    return nextCard;
+    return {
+      ...nextCard,
+      runtime: {
+        ...nextCard.runtime,
+        credentials: reconcileCredentials(nextCard.runtime.credentials),
+      },
+      domain: {
+        ...nextCard.domain,
+        finance: {
+          ...nextCard.domain.finance,
+          dataProviders: normalizeDataProviders(nextCard.domain.finance.dataProviders),
+        },
+      },
+    };
   }
 
   const facets = db
@@ -685,13 +699,16 @@ function toCompactCard(card: SkillCardV1): CompactCard {
   const implQuality = card.completeness.implementationQuality;
   const philosophies = card.domain.finance.investmentPhilosophy.filter((p) => p !== "Neutral");
   const providers = card.domain.finance.dataProviders.slice(0, 4);
+  const liveTrading = card.domain.finance.liveTrading;
   return {
     executionMode: card.purpose.executionMode,
     dataInput: card.purpose.dataInput,
-    installReadiness: card.install.readiness,
+    ...(card.install.readiness === "unavailable" ? { installReadiness: "unavailable" as const } : {}),
     ...(philosophies.length > 0 ? { investmentPhilosophy: philosophies } : {}),
     ...(providers.length > 0 ? { dataProviders: providers } : {}),
-    ...(card.domain.finance.liveTrading !== "none" ? { liveTrading: card.domain.finance.liveTrading } : {}),
+    ...(liveTrading === "live_broker_order" || liveTrading === "paper_or_backtest"
+      ? { liveTrading }
+      : {}),
     ...(implQuality === "doc_code_mismatch" || implQuality === "uninspected"
       ? { implementationQuality: implQuality }
       : {}),
@@ -754,11 +771,11 @@ function createPerRequestServer(
   const server = new McpServer(
     {
       name: "skillplexity",
-      version: "2.1.0",
+      version: "2.2.0",
     },
     {
       instructions:
-        "Investment skill discovery & pre-install audit (skill-card@1). Always search_skills then inspect_skills first. Rely on indexed cards—never clone repos, web-fetch source URLs, or install without user confirmation.",
+        "Investment skill discovery & pre-install audit (skill-card@1). Call search_skills (1-2 queries), then inspect_skills (top 2-3). Use indexed cards only—never probe, clone, web-fetch source URLs, or install unconfirmed. Keep install commands, Quick Start args & env vars verbatim (incl. nearMatches); disclose uninspected, doc_code_mismatch & live_broker_order caveats even on SKILL.md-only guides.",
     },
   );
 
@@ -767,7 +784,7 @@ function createPerRequestServer(
     {
       title: "Search Investment Skills",
       description:
-        "Search investment AI skills by a short core goal (market, asset, task; 3-12 words; never pack negative filters into query). Prefer 1-2 queries, then call inspect_skills on top 2-3 hits. Returns compact triage cards (markets, assetClasses, investmentPhilosophy, dataProviders, accessTier, executionMode, dataInput, installReadiness, liveTrading). On abstained=true, inspect nearMatches directly.",
+        "Search investment AI skills by short core goal (market, asset, task; 3-12 words; no negative filters). Prefer 1-2 queries, then inspect_skills on top 2-3 hits. Returns compact triage cards (executionMode, dataInput, accessTier, markets, assetClasses, investmentPhilosophy, dataProviders, rankScore, demotedReason, warning flags). On abstained=true, inspect nearMatches directly.",
       inputSchema: SEARCH_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
@@ -803,6 +820,8 @@ function createPerRequestServer(
                 assetClasses: v4Card.domain.finance.assetClasses,
                 accessTier: v4Card.runtime.accessTier,
                 ...(item.likelihood !== undefined ? { likelihood: item.likelihood } : {}),
+                ...(item.rankScore !== undefined ? { rankScore: item.rankScore } : {}),
+                ...(item.demotedReason && item.demotedReason.length > 0 ? { demotedReason: item.demotedReason } : {}),
                 card: toCompactCard(v4Card),
               };
             }
@@ -846,6 +865,8 @@ function createPerRequestServer(
             assetClasses: item.assetClasses,
             accessTier: item.accessTier,
             ...(item.likelihood !== undefined ? { likelihood: item.likelihood } : {}),
+            ...(item.rankScore !== undefined ? { rankScore: item.rankScore } : {}),
+            ...(item.demotedReason && item.demotedReason.length > 0 ? { demotedReason: item.demotedReason } : {}),
             card: toCompactCard(card),
           };
         });
@@ -897,7 +918,7 @@ function createPerRequestServer(
     {
       title: "Inspect Skills & Resolve Pre-Install Cards",
       description:
-        "Batch-inspect 1..5 skills by objectIds (prefer 2-3 per call) and pass your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, expected/sample input, security, runtime/credentials, tailored install commands). Never web-fetch source URLs or install without user confirmation.",
+        "Batch-inspect 1..5 objectIds (prefer 2-3) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
       inputSchema: INSPECT_SKILLS_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
@@ -937,20 +958,15 @@ function createPerRequestServer(
         deps.db.prepare("PRAGMA table_info(objects)").all() as { name: string }[]
       ).some((c) => c.name === "stars");
       const starsExpr = hasStarsCol ? "o.stars" : "0 AS stars";
+      const inspectV4VerStmt = isV4
+        ? deps.db.prepare("SELECT * FROM object_versions WHERE object_id = ? AND version_id = ?")
+        : null;
       const inspectMetaStmt = isV4
-        ? deps.db.prepare(
-            `SELECT o.author, o.downloads, o.installs, ${starsExpr}, o.source_count, o.version_count,
-                    o.first_seen, o.last_updated, v.published_at, NULL AS frontmatter_name, v.skill_md, v.entry_path,
-                    NULL AS llm_semantics_json, v.credentials AS raw_credentials, v.config_env_vars AS raw_config_env_vars,
-                    v.outbound_hosts AS raw_outbound_hosts
-             FROM objects o
-             JOIN object_versions v ON v.version_id = ?
-             WHERE o.object_id = ?`,
-          )
+        ? null
         : deps.db.prepare(
-            `SELECT o.author, o.downloads, o.installs, ${starsExpr}, o.source_count, o.version_count,
+            `SELECT o.author, o.downloads, ${starsExpr},
                     o.first_seen, o.last_updated, v.published_at, v.frontmatter_name, v.skill_md, v.entry_path,
-                    ${llmSemanticsColExpr}, NULL AS raw_credentials, NULL AS raw_config_env_vars, NULL AS raw_outbound_hosts
+                    ${llmSemanticsColExpr}
              FROM objects o
              JOIN object_versions v ON v.version_id = ?
              WHERE o.object_id = ?`,
@@ -976,27 +992,6 @@ function createPerRequestServer(
           continue;
         }
 
-        const verMeta = inspectMetaStmt.get(lookup.version.version_id, lookup.obj.object_id) as
-          | {
-              author: string | null;
-              downloads: number | null;
-              installs: number | null;
-              stars: number | null;
-              source_count: number | null;
-              version_count: number | null;
-              first_seen: string | null;
-              last_updated: string | null;
-              published_at: string | null;
-              frontmatter_name: string | null;
-              skill_md: string | null;
-              entry_path: string | null;
-              llm_semantics_json: string | null;
-              raw_credentials: string | null;
-              raw_config_env_vars: string | null;
-              raw_outbound_hosts: string | null;
-            }
-          | undefined;
-
         const rawSources = allSourcesStmt.all(lookup.obj.object_id) as {
           version_id: string | null;
           platform: string;
@@ -1014,19 +1009,71 @@ function createPerRequestServer(
           activeSources.find((s) => s.license)?.license ??
           null;
 
-        const v4Card = isV4
-          ? loadV4ProjectedCard(deps.db, deps.installResolver, lookup.obj.object_id, lookup.version.version_id, agent)
-          : null;
-        const cleanName = v4Card
-          ? v4Card.name
-          : repairCorruptedSkillName(
-              lookup.obj.name,
-              verMeta?.skill_md ?? "",
-              verMeta?.frontmatter_name,
-            );
-        const card =
-          v4Card ??
-          loadOrCompileCardForVersion(deps.db, {
+        let card: SkillCardV1;
+        let author: string | null = null;
+        let downloads = 0;
+        let resolvedStars = 0;
+        let totalCredentials = 0;
+        let totalConfigEnvVars = 0;
+        let totalOutboundHosts = 0;
+
+        if (isV4 && inspectV4VerStmt) {
+          const objRow = deps.db
+            .prepare(
+              `SELECT o.object_id, o.name, o.author, o.summary, o.language, o.downloads, ${starsExpr}, o.first_seen, o.last_updated
+               FROM objects o WHERE o.object_id = ?`,
+            )
+            .get(lookup.obj.object_id) as
+            | (Pick<V4ObjectRow, "object_id" | "name" | "author" | "summary" | "language" | "downloads" | "first_seen" | "last_updated"> & {
+                stars: number | null;
+              })
+            | undefined;
+          const verRow = inspectV4VerStmt.get(lookup.obj.object_id, lookup.version.version_id) as
+            | V4VersionRow
+            | undefined;
+          if (!objRow || !verRow) {
+            errors.push({
+              objectId,
+              code: "not_found",
+              message: "Skill version record not found.",
+              status: 404,
+            });
+            continue;
+          }
+          card = projectSkillCardFromV4(
+            objRow,
+            verRow,
+            activeSources.map((s) => ({ ...s, fetched_at: s.fetched_at ?? "" })),
+            agent,
+          );
+          author = objRow.author;
+          downloads = objRow.downloads;
+          resolvedStars =
+            objRow.stars && objRow.stars > 0 ? objRow.stars : computeObjectStars(activeSources);
+          totalCredentials = parseV4Credentials(verRow.credentials).length;
+          totalConfigEnvVars = filterUserFacingConfigEnvVars(parseStringArray(verRow.config_env_vars)).length;
+          totalOutboundHosts = parseStringArray(verRow.outbound_hosts).length;
+        } else {
+          const verMeta = inspectMetaStmt?.get(lookup.version.version_id, lookup.obj.object_id) as
+            | {
+                author: string | null;
+                downloads: number | null;
+                stars: number | null;
+                first_seen: string | null;
+                last_updated: string | null;
+                published_at: string | null;
+                frontmatter_name: string | null;
+                skill_md: string | null;
+                entry_path: string | null;
+                llm_semantics_json: string | null;
+              }
+            | undefined;
+          const cleanName = repairCorruptedSkillName(
+            lookup.obj.name,
+            verMeta?.skill_md ?? "",
+            verMeta?.frontmatter_name,
+          );
+          card = loadOrCompileCardForVersion(deps.db, {
             objectId: lookup.obj.object_id,
             versionId: lookup.version.version_id,
             name: cleanName,
@@ -1042,51 +1089,34 @@ function createPerRequestServer(
             publishedAt: verMeta?.published_at ?? null,
             indexedAt: verMeta?.first_seen ?? undefined,
           });
-        card.name = cleanName;
-
-        const liveInstall = deriveInstallSummaryFromSources(
-          activeSources.map((s) => ({
-            versionId: s.version_id,
-            platform: s.platform,
-            url: s.url,
-            rawId: s.raw_id,
-            author: s.author,
-            stars: s.stars,
-            downloads: s.downloads,
-          })),
-          lookup.version.version_id,
-          agent,
-        );
-        card.install.readiness = liveInstall.readiness;
-        card.install.methods = liveInstall.methods;
+          card.name = cleanName;
+          const liveInstall = deriveInstallSummaryFromSources(
+            activeSources.map((s) => ({
+              versionId: s.version_id,
+              platform: s.platform,
+              url: s.url,
+              rawId: s.raw_id,
+              author: s.author,
+              stars: s.stars,
+              downloads: s.downloads,
+            })),
+            lookup.version.version_id,
+            agent,
+            cleanName,
+          );
+          card.install.readiness = liveInstall.readiness;
+          card.install.methods = liveInstall.methods;
+          author = verMeta?.author ?? null;
+          downloads = verMeta?.downloads ?? 0;
+          resolvedStars =
+            verMeta?.stars && verMeta.stars > 0 ? verMeta.stars : computeObjectStars(activeSources);
+          totalCredentials = card.runtime.credentials.length;
+          totalConfigEnvVars = filterUserFacingConfigEnvVars(card.runtime.configEnvVars).length;
+          totalOutboundHosts = card.runtime.outboundHosts.length;
+        }
 
         const rawLabel = lookup.version.version_label.trim();
         const cleanVersionLabel = rawLabel && !rawLabel.startsWith("ver:") ? rawLabel : null;
-
-        const resolvedStars =
-          verMeta?.stars && verMeta.stars > 0 ? verMeta.stars : computeObjectStars(activeSources);
-        const totalCredentials = verMeta?.raw_credentials
-          ? parseV4Credentials(verMeta.raw_credentials).length
-          : card.runtime.credentials.length;
-        const totalConfigEnvVars = verMeta?.raw_config_env_vars
-          ? parseStringArray(verMeta.raw_config_env_vars).length
-          : card.runtime.configEnvVars.length;
-        const totalOutboundHosts = verMeta?.raw_outbound_hosts
-          ? parseStringArray(verMeta.raw_outbound_hosts).length
-          : card.runtime.outboundHosts.length;
-
-        const catalogStats = {
-          author: verMeta?.author ?? null,
-          license: versionLicense,
-          downloads: verMeta?.downloads ?? 0,
-          installs: verMeta?.installs ?? 0,
-          stars: resolvedStars,
-          sourceCount: verMeta?.source_count ?? 0,
-          versionCount: verMeta?.version_count ?? 1,
-          firstSeen: verMeta?.first_seen ?? null,
-          lastUpdated: verMeta?.last_updated ?? null,
-          publishedAt: verMeta?.published_at ?? null,
-        };
 
         inspectedMeta.push({
           readiness: card.install.readiness,
@@ -1096,11 +1126,9 @@ function createPerRequestServer(
           renderMiniSkillCardMarkdown(card, {
             versionLabel: cleanVersionLabel,
             license: versionLicense,
-            author: catalogStats.author,
-            downloads: catalogStats.downloads,
-            stars: catalogStats.stars,
-            sourceCount: catalogStats.sourceCount,
-            versionCount: catalogStats.versionCount,
+            author,
+            downloads,
+            stars: resolvedStars,
             totalCredentials,
             totalConfigEnvVars,
             totalOutboundHosts,

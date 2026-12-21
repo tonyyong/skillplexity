@@ -3,15 +3,15 @@
 **English** | [简体中文](./README.zh-CN.md)
 
 [![Live Catalog](https://img.shields.io/badge/Live-skillplexity.com-e0623a?style=flat-square)](https://skillplexity.com)
-[![Curated Skills](https://img.shields.io/badge/Skills-9%2C300%2B-3fb950?style=flat-square)](https://skillplexity.com)
+[![Curated Skills](https://img.shields.io/badge/Skills-10%2C000%2B-3fb950?style=flat-square)](https://skillplexity.com)
 [![Remote MCP](https://img.shields.io/badge/MCP-skillplexity.com%2Fmcp-58a6ff?style=flat-square)](https://skillplexity.com/#/connect)
-[![Platforms](https://img.shields.io/badge/Platforms-6-a371f7?style=flat-square)](https://skillplexity.com)
+[![Platforms](https://img.shields.io/badge/Crawlers-6%20active%20(7%20platforms)-a371f7?style=flat-square)](https://skillplexity.com)
 [![Languages](https://img.shields.io/badge/Languages-6-2dd4bf?style=flat-square)](https://skillplexity.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=flat-square)](./LICENSE)
 
 **The open-source Investor Skill Library and discovery engine for investment-domain AI agent skills.**
 
-**9,300+ curated investment skills** · **6 upstream platforms** · **6-language discovery** · **7 structured investing dimensions** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)** · Setup guide at **[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
+**10,000+ curated investment skills** · **6 active crawlers (7 indexed platforms)** · **6-language discovery** · **7 structured investing dimensions** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)** · Setup guide at **[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
 
 ![Skillplexity — Investor Skill Library](./docs/assets/homepage.png)
 
@@ -109,12 +109,12 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
 
 ## What You Can Do With Skillplexity
 
-* **Explore 9,300+ Verified Investment Skills**: Continuously refreshed every day from GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, and Skills.sh, automatically filtering out non-investment noise, broken stubs, and incomplete shells.
+* **Explore 10,000+ Verified Investment Skills**: Continuously refreshed every day from 6 active crawlers (GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, and Skills.sh; 7 indexed platforms including historical SkillsMP entries), automatically filtering out non-investment noise, broken stubs, and incomplete shells.
 * **Filter Across 7 Investing Dimensions**:
-  * **Skill Category**: `Tools` · `Methodology` · `Hybrid`
-  * **Market**: `CN_A` · `HK` · `US` · `CA` · `Global`
-  * **Asset Class**: `Stock` · `Fund / ETF` · `Bond` · `Option` · `Futures` · `Commodity` · `Crypto` · `FX`
-  * **Investment Philosophy**: `Value` · `Growth` · `Indexing` · `Arbitrage` · `Timing` · `Charting` · `Info-driven` · `Alternatives` · `Neutral`
+  * **Execution Mode**: `Runnable script` · `API / CLI guide` · `Methodology guide`
+  * **Market**: `CN_A` · `HK` · `US` · `JP` · `EU` · `UK` · `CA` · `Global`
+  * **Asset Class**: `Stock` · `Fund / ETF` · `REIT` · `Bond` · `Option` · `Futures` · `Commodity` · `Crypto` · `FX` · `Macro`
+  * **Investment Philosophy**: `Value` · `Growth` · `Indexing` · `Quantitative` · `Arbitrage` · `Timing` · `Charting` · `Info-driven` · `Alternatives` · `Neutral`
   * **Access & Cost Constraints**: `Free` (no key required) · `Free with Key` (free API key) · `Freemium` (free tier + paid upgrades) · `Paid` (paid API/subscription)
   * **Language**: `English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
@@ -139,7 +139,7 @@ npm run dev
 
 Open `http://localhost:3000/` — the server boots immediately with a bundled demo catalog so you can try search, filters, install handoffs, and detail views with zero API keys.
 
-To load the full 9,300+ skill metadata index snapshot or enable semantic hybrid search:
+To load the full 10,000+ skill metadata index snapshot or enable semantic hybrid search:
 
 ```bash
 cp .env.example .env
@@ -154,7 +154,7 @@ npm test
 npm run typecheck
 npm run lint
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
-npm run backfill-cards -- --reconcile-only  # Recompile skill-card@1 deterministically (supports --provider=gemini|anthropic-compat, --tier, --concurrency, --object-ids-file)
+npm run migrate-v4        # Sharded legacy v3 -> Clean-Slate v4 full-corpus migration & merge
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
 npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH)
 ```
@@ -166,7 +166,7 @@ npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH
 For contributors and self-hosters who want to extend or deploy Skillplexity:
 
 * **Lightweight Single-SQLite Core**: Built on Node 24's built-in `node:sqlite` and Hono with minimal runtime dependencies (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`) and a dependency-free vanilla web UI.
-* **Two-Stage Hybrid Search**: Combines bilingual SQLite FTS5 full-text search with 768-dimensional semantic recall and lazy per-page precision verification.
+* **Two-Stage Hybrid Search**: Combines 768-dimensional semantic recall + reverse entity boost (`+0.06`) with lazy 50-candidate precision verification (SQLite FTS5 as offline fallback only).
 * **Automated Daily Pipeline**: Runs incremental discovery, cross-platform version consolidation, single-pass structured classification, and daily change reporting.
 
 ### Repository Layout
@@ -176,8 +176,8 @@ skillplexity/
 ├── docs/                 # Architecture diagrams, pipeline guide, HTTP API & deployment docs
 ├── src/
 │   ├── server/           # Hono HTTP server, Skill Lab REST API, remote MCP (/mcp), rate limits
-│   ├── core/             # SQLite DB layer, hybrid search, Gemini v3.5 client, taxonomy, version resolver
-│   ├── pipeline/         # Daily refresh, parallel crawl, DB downloader, source repair, audit/canary/corpus verification, takedown CLI
+│   ├── core/             # SQLite DB layer, Clean-Slate v4 schema/projection, Single-Pass 1 MB extractor, hybrid search, Gemini client, version resolver
+│   ├── pipeline/         # Daily refresh (v4 Single-Pass), sharded v3->v4 migration, parallel crawl, DB downloader, source repair, audit/canary/corpus verification, takedown CLI
 │   ├── crawlers/         # 6 active upstream source crawlers, >20MB subdir fallback & static access scanner
 │   ├── access/           # External-API & dependency scanner (skill-access@1)
 │   └── identity/         # Canonical types, fingerprinting, and semver utilities
@@ -196,7 +196,7 @@ skillplexity/
 ## Documentation
 
 * **[Architecture & Diagrams](./docs/architecture.md)** — System panorama, hybrid search flow, taxonomy & access-model matrix, version resolution, and data schema.
-* **[AI Models & Static Scanner I/O Spec](./docs/ai-pipeline-and-models.md)** — Complete input/output contracts for the full-ZIP static scanner and all 5 offline/online AI call sites (Decision API, Generative LLM, Embedding, and 0-LLM card projection).
+* **[AI Models & Static Scanner I/O Spec](./docs/ai-pipeline-and-models.md)** — Complete input/output contracts for the full-ZIP static scanner and all 4 active offline/online AI call sites (Single-Pass LLM, Document Embedding, Query Embedding, Decision API, plus 0-LLM card projection).
 * **[Data Schema (Clean-Slate v4)](./docs/data-schema.md)** — Canonical SQLite tables, length/truncation caps, popularity rules, MECE taxonomy, and `distillSkillMd` specification.
 * **[Daily Pipeline Guide](./docs/pipeline.md)** — Incremental crawling, staging-to-production sync, structured classification, and takedown CLI.
 * **[HTTP API & MCP Reference](./docs/api.md)** — Full REST specification, `/api/objects/:objectId/install` contract, remote `/mcp` tools, and downstream service contracts.

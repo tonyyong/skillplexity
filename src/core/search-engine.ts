@@ -9,6 +9,7 @@ import {
 export interface SearchFilters {
   market?: string;
   contentType?: string;
+  executionMode?: string;
   family?: string;
   authTier?: string;
   accessTier?: string;
@@ -42,12 +43,12 @@ export interface SearchDocumentSummary {
   lastUpdated?: string;
   cardMode?: string;
   cardDataInput?: string;
+  installReadiness?: string;
   scriptsCount?: number;
   securityStatus?: string;
   implementationQuality?: string;
   liveTrading?: string;
   cardExpectedInput?: string;
-  cardExpectedOutput?: string;
   cardCapabilities?: string[];
   cardLimitations?: string[];
   cardDistilledMd?: string;
@@ -58,6 +59,7 @@ export interface SearchDocumentSummary {
   tags: string[];
   envVars: string[];
   downloads: number;
+  stars?: number;
   skillMdHead: string;
   embedding: Uint8Array;
 }
@@ -139,6 +141,8 @@ export interface SearchHit {
   objectId: string;
   name: string;
   likelihood: number;
+  rankScore?: number;
+  demotedReason?: string[];
   cosine: number;
   ftsRank: number | null;
   rrfScore: number;
@@ -175,7 +179,7 @@ export interface HybridSearchConfig {
 
 export const DEFAULT_SEARCH_CONFIG: HybridSearchConfig = {
   maxPoolSize: 500,
-  windowSize: 36,
+  windowSize: 50,
   coarseCosineFloor: 0.42,
   relevanceThreshold: 0.68,
   rrfK: 60,
@@ -208,11 +212,97 @@ export function extractExactIdentifiers(query: string): string[] {
 }
 
 const ENTITY_MATCH_BOOST = 0.06;
+export const QUERY_LANGUAGE_BOOST = 0.02;
+export const MAX_STARS_BOOST = 0.02;
+export const STARS_LOG_HALF_POINT = 2.5;
+
+const QUERY_HANGUL_RE = /[\uac00-\ud7af]/gu;
+const QUERY_KANA_RE = /[\u3041-\u3096\u30a1-\u30fa]/gu;
+const QUERY_HAN_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/gu;
+const QUERY_OTHER_SCRIPT_RE = /[\u0400-\u04ff\u0600-\u06ff\u0900-\u097f\u0e00-\u0e7f]/u;
+const QUERY_PT_WORDS_RE = /\b(?:não|ção|ções|com|dos|das|uma|pelo|pela|mercado|carteira|investimento|estratégia|risco|financeiro|ações|múltiplos)\b/gi;
+const QUERY_PT_ACCENTS_RE = /[ãõçê]/i;
+const QUERY_DE_WORDS_RE = /\b(?:für|und|oder|mit|über|aktien|markt|portfolio|strategie|risiko|analyse|bewertung|rendite|daten)\b/gi;
+const QUERY_DE_ACCENTS_RE = /[äöüß]/i;
+const QUERY_FR_WORDS_RE = /\b(?:avec|pour|dans|les|des|une|sur|par|march[ée]|portefeuille|strat[ée]gie|risque|financier|actions?)\b/gi;
+const QUERY_FR_ACCENTS_RE = /[àâçéèêëîïôùûüœæ]/i;
+const QUERY_ES_WORDS_RE = /\b(?:para|con|los|las|del|una|por|como|datos|mercado|cartera|inversi[óo]n|estrategia|riesgo|financiero|acciones)\b/gi;
+const QUERY_ES_ACCENTS_RE = /[áéíóúñ¿¡]/i;
+const QUERY_ASCII_WORD_RE = /[A-Za-z]{3,}/;
+
+export function detectQueryLanguage(query: string): string | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const hangulCount = (trimmed.match(QUERY_HANGUL_RE) ?? []).length;
+  const kanaCount = (trimmed.match(QUERY_KANA_RE) ?? []).length;
+  const hanCount = (trimmed.match(QUERY_HAN_RE) ?? []).length;
+  const hasOtherScript = QUERY_OTHER_SCRIPT_RE.test(trimmed);
+  if (hasOtherScript && hangulCount === 0 && kanaCount === 0 && hanCount === 0) return null;
+  if (hangulCount >= 2 || (hangulCount >= 1 && hangulCount >= kanaCount && hangulCount >= hanCount && !QUERY_ASCII_WORD_RE.test(trimmed))) {
+    return "ko";
+  }
+  if (kanaCount >= 2 || (kanaCount >= 1 && !QUERY_ASCII_WORD_RE.test(trimmed))) {
+    return "ja";
+  }
+  if (hanCount >= 2 && hanCount > hangulCount && hanCount > kanaCount) return "zh";
+  if (hanCount >= 1 && !QUERY_ASCII_WORD_RE.test(trimmed) && hangulCount === 0 && kanaCount === 0) return "zh";
+  if (hasOtherScript || hangulCount > 0 || kanaCount > 0 || hanCount > 0) return null;
+  const ptHits = (trimmed.match(QUERY_PT_WORDS_RE) ?? []).length;
+  const deHits = (trimmed.match(QUERY_DE_WORDS_RE) ?? []).length;
+  const frHits = (trimmed.match(QUERY_FR_WORDS_RE) ?? []).length;
+  const esHits = (trimmed.match(QUERY_ES_WORDS_RE) ?? []).length;
+  if (ptHits >= 2 && QUERY_PT_ACCENTS_RE.test(trimmed) && ptHits >= esHits) return null;
+  if (deHits >= 2 && QUERY_DE_ACCENTS_RE.test(trimmed)) return null;
+  if (frHits >= 2 && QUERY_FR_ACCENTS_RE.test(trimmed) && frHits > esHits) return "fr";
+  if (esHits >= 2 && QUERY_ES_ACCENTS_RE.test(trimmed) && esHits > frHits) return "es";
+  if (/[A-Za-z]{2,}/.test(trimmed) && !/[àâçéèêëîïôùûüœæáéíóúñ¿¡ãõäöß]/i.test(trimmed)) return "en";
+  return null;
+}
+
+export function queryLanguageBoost(queryLang: string | null, docLang?: string): number {
+  if (!queryLang || !docLang) return 0;
+  return docLang === queryLang ? QUERY_LANGUAGE_BOOST : 0;
+}
+
+export function githubStarsBoost(stars?: number): number {
+  if (typeof stars !== "number" || !Number.isFinite(stars) || stars <= 0) return 0;
+  const logVal = Math.log10(1 + stars);
+  return (MAX_STARS_BOOST * logVal) / (logVal + STARS_LOG_HALF_POINT);
+}
 
 export function implementationQualityPenalty(quality?: string): number {
   if (quality === "doc_code_mismatch") return 0.1;
   if (quality === "uninspected") return 0.03;
   return 0;
+}
+
+export function installReadinessPenalty(readiness?: string): number {
+  if (readiness === "unavailable") return 0.08;
+  return 0;
+}
+
+export function computeDemotedReasons(
+  doc?: Pick<SearchDocumentSummary, "implementationQuality" | "installReadiness">,
+): string[] {
+  const reasons: string[] = [];
+  if (doc?.implementationQuality === "doc_code_mismatch") reasons.push("doc_code_mismatch");
+  else if (doc?.implementationQuality === "uninspected") reasons.push("uninspected");
+  if (doc?.installReadiness === "unavailable") reasons.push("unavailable");
+  return reasons;
+}
+
+export function computeHitRankScore(
+  likelihood: number,
+  doc: SearchDocumentSummary | undefined,
+  queryLang: string | null,
+): number {
+  return (
+    likelihood +
+    queryLanguageBoost(queryLang, doc?.language) +
+    githubStarsBoost(doc?.stars) -
+    implementationQualityPenalty(doc?.implementationQuality) -
+    installReadinessPenalty(doc?.installReadiness)
+  );
 }
 
 const GENERIC_ENTITY_WORDS = new Set([
@@ -422,6 +512,7 @@ interface PoolCandidate {
 
 interface CachedSearchSession {
   createdAt: number;
+  queryLang: string | null;
   pool: PoolCandidate[];
   nextWindowOffset: number;
   verified: SearchHit[];
@@ -472,6 +563,7 @@ export class HybridSearchEngine {
     return JSON.stringify([
       query.trim().toLowerCase(),
       filters.market ?? "",
+      filters.executionMode ?? "",
       filters.contentType ?? "",
       filters.family ?? "",
       filters.authTier ?? "",
@@ -500,13 +592,22 @@ export class HybridSearchEngine {
   private getAllowedIds(filters: SearchFilters): Set<string> | null {
     const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
     const hasFilter = Boolean(
-      filters.market || filters.contentType || filters.family || filters.authTier || filters.accessTier || filters.assetClass || filters.language || cutoffIso,
+      filters.market ||
+        filters.executionMode ||
+        filters.contentType ||
+        filters.family ||
+        filters.authTier ||
+        filters.accessTier ||
+        filters.assetClass ||
+        filters.language ||
+        cutoffIso,
     );
     if (!hasFilter) return null;
 
     if (this.isV4Schema) {
       const allowed = new Set<string>();
       for (const doc of this.allDocs) {
+        if (filters.executionMode && doc.cardMode !== filters.executionMode) continue;
         if (filters.contentType && doc.contentType !== filters.contentType) continue;
         if (filters.authTier && doc.authTier !== filters.authTier) continue;
         if (filters.accessTier && doc.accessTier !== filters.accessTier) continue;
@@ -522,7 +623,18 @@ export class HybridSearchEngine {
 
     const clauses: string[] = [];
     const params: string[] = [];
-    if (filters.contentType) {
+    if (filters.executionMode) {
+      const mappedLegacy =
+        filters.executionMode === "runnable_script"
+          ? "tool"
+          : filters.executionMode === "methodology_guide"
+            ? "knowledge"
+            : filters.executionMode === "api_or_cli_guide"
+              ? "hybrid"
+              : filters.executionMode;
+      clauses.push("o.content_type = ?");
+      params.push(mappedLegacy);
+    } else if (filters.contentType) {
       clauses.push("o.content_type = ?");
       params.push(filters.contentType);
     }
@@ -588,15 +700,22 @@ export class HybridSearchEngine {
     return { pool: capped, stage1Ms: Date.now() - t0 };
   }
 
-  private compareHits(a: SearchHit, b: SearchHit): number {
-    const scoreA = a.likelihood - implementationQualityPenalty(this.docsById.get(a.objectId)?.implementationQuality);
-    const scoreB = b.likelihood - implementationQualityPenalty(this.docsById.get(b.objectId)?.implementationQuality);
-    return scoreB - scoreA || b.likelihood - a.likelihood || b.rrfScore - a.rrfScore;
+  private compareHits(a: SearchHit, b: SearchHit, queryLang: string | null): number {
+    const docA = this.docsById.get(a.objectId);
+    const docB = this.docsById.get(b.objectId);
+    const scoreA = a.rankScore ?? computeHitRankScore(a.likelihood, docA, queryLang);
+    const scoreB = b.rankScore ?? computeHitRankScore(b.likelihood, docB, queryLang);
+    const starsA =
+      typeof docA?.stars === "number" && Number.isFinite(docA.stars) && docA.stars > 0 ? docA.stars : 0;
+    const starsB =
+      typeof docB?.stars === "number" && Number.isFinite(docB.stars) && docB.stars > 0 ? docB.stars : 0;
+    return scoreB - scoreA || b.likelihood - a.likelihood || starsB - starsA || b.rrfScore - a.rrfScore;
   }
 
   private async verifyWindow(
     query: string,
     windowCandidates: readonly PoolCandidate[],
+    queryLang: string | null,
   ): Promise<{ survivors: SearchHit[]; nearMatches: SearchHit[]; latencyMs: number; inputTokens: number }> {
     if (windowCandidates.length === 0) {
       return { survivors: [], nearMatches: [], latencyMs: 0, inputTokens: 0 };
@@ -608,9 +727,10 @@ export class HybridSearchEngine {
       "A candidate is RELEVANT ONLY IF it specifically matches the core asset class, market, topic, or tool requested in the user's query (including bilingual CN/EN equivalents).",
       "STRICT EXCLUSIONS:",
       "- If the query specifies a particular asset class (e.g. crypto, futures, options, bonds, ETFs, forex), a skill that only covers stocks/equities, general industry research, or generic backtesting WITHOUT supporting that asset class is NOT relevant, even if it mentions generic words like 'global' or 'market'.",
-      "- If the query specifies a particular market/region (e.g. US stocks, China A-shares, HK stocks), skills strictly restricted to a different market are NOT relevant.",
-      "- Sector hierarchy: if the query asks for a specific industry sub-sector or supply-chain segment (e.g. DRAM/NAND memory chips, gold miners, cloud SaaS) and a candidate is a dedicated specialist for the direct parent sector (e.g. semiconductors, precious metals, enterprise software), treat that parent-sector specialist as RELEVANT.",
-      "- If the query explicitly states execution, data-input, or access constraints (e.g. runnable/executable scripts rather than prompt guides, live data fetching rather than user-provided files, or free/no-key access), enforce those stated constraints using mode/data/access/lim. Do NOT penalize language, API keys, or prompt guides when the query does not ask for those constraints.",
+      "- If the query explicitly specifies a particular market/region (e.g. US stocks, China A-shares, HK stocks), skills strictly restricted to a different market are NOT relevant.",
+      "- Compound workflows: if the query requests multiple combined capabilities (e.g. data + strategy/signals + execution), a dedicated specialist covering the requested market and asset class for a primary component of that workflow IS relevant even when it does not cover every sub-requirement alone.",
+      "- Sector hierarchy: a parent-sector specialist is relevant ONLY when it provides the analytical or research capability requested. If the query explicitly asks for sub-sector quantitative metrics, pricing series, or volume/shipment data, an offline qualitative parent-sector essay lacking data or coverage of those metrics is NOT a high-confidence match (score it as a weak partial candidate).",
+      "- If the query explicitly states execution, data-input, or access constraints (e.g. runnable/executable scripts rather than prompt guides, live data fetching rather than user-provided files, or free/no-key access), enforce those stated constraints using mode/data/access/lim. Do NOT penalize display language or API keys when the query does not ask for those constraints.",
       "- If the query is outside finance/investing (e.g. cooking, DevOps, photo editing), NO candidate is relevant.",
       "",
       "Candidates:",
@@ -643,31 +763,32 @@ export class HybridSearchEngine {
       const c = windowCandidates[i];
       const doc = this.docsById.get(c.objectId);
       const ans = res.answers[`c${i}`];
-      const likelihood = ans.type === "noul" ? ans.noul : 0;
+      const rawAnswer = ans as { type?: unknown; noul?: unknown } | undefined;
+      const rawNoul = rawAnswer?.type === "noul" ? rawAnswer.noul : 0;
+      const likelihood =
+        typeof rawNoul === "number" && Number.isFinite(rawNoul) && rawNoul >= 0 && rawNoul <= 1 ? rawNoul : 0;
       if (!doc) continue;
+      const rankScore = Number(computeHitRankScore(likelihood, doc, queryLang).toFixed(4));
+      const demotedReason = computeDemotedReasons(doc);
+      const hit: SearchHit = {
+        objectId: c.objectId,
+        name: doc.name,
+        likelihood,
+        rankScore,
+        ...(demotedReason.length > 0 ? { demotedReason } : {}),
+        cosine: c.cosine,
+        ftsRank: c.ftsRank,
+        rrfScore: c.rrfScore,
+      };
       if (likelihood >= this.config.relevanceThreshold) {
-        survivors.push({
-          objectId: c.objectId,
-          name: doc.name,
-          likelihood,
-          cosine: c.cosine,
-          ftsRank: c.ftsRank,
-          rrfScore: c.rrfScore,
-        });
+        survivors.push(hit);
       } else if (likelihood >= NEAR_MATCH_FLOOR) {
-        nearMatches.push({
-          objectId: c.objectId,
-          name: doc.name,
-          likelihood,
-          cosine: c.cosine,
-          ftsRank: c.ftsRank,
-          rrfScore: c.rrfScore,
-        });
+        nearMatches.push(hit);
       }
     }
 
-    survivors.sort((a, b) => this.compareHits(a, b));
-    nearMatches.sort((a, b) => this.compareHits(a, b));
+    survivors.sort((a, b) => this.compareHits(a, b, queryLang));
+    nearMatches.sort((a, b) => this.compareHits(a, b, queryLang));
     return {
       survivors,
       nearMatches: nearMatches.slice(0, 5),
@@ -705,6 +826,7 @@ export class HybridSearchEngine {
           const built = await this.buildPool(boundedQuery, filters);
           const created: CachedSearchSession = {
             createdAt: Date.now(),
+            queryLang: detectQueryLanguage(boundedQuery),
             pool: built.pool,
             nextWindowOffset: 0,
             verified: [],
@@ -749,7 +871,7 @@ export class HybridSearchEngine {
           activeSession.tailExhausted = true;
           break;
         }
-        const verifiedWin = await this.verifyWindow(boundedQuery, slice);
+        const verifiedWin = await this.verifyWindow(boundedQuery, slice, activeSession.queryLang);
         activeSession.nextWindowOffset += slice.length;
         stage2Ms += verifiedWin.latencyMs;
         decisionCalls += 1;
@@ -759,17 +881,28 @@ export class HybridSearchEngine {
           if (activeSession.verified.length === 0 && verifiedWin.nearMatches.length > 0) {
             activeSession.nearMatches = verifiedWin.nearMatches;
           }
-          activeSession.tailExhausted = true;
-          break;
+          if (
+            activeSession.verified.length === 0 ||
+            decisionCalls >= 2 ||
+            activeSession.verified.length >= Math.min(3, neededEnd) ||
+            activeSession.nextWindowOffset >= activeSession.pool.length
+          ) {
+            activeSession.tailExhausted = true;
+            break;
+          }
+          continue;
         }
         activeSession.verified.push(...verifiedWin.survivors);
         if (activeSession.verified.length > activeSession.servedCount + 1) {
           const tail = activeSession.verified.slice(activeSession.servedCount);
-          tail.sort((a, b) => this.compareHits(a, b));
+          tail.sort((a, b) => this.compareHits(a, b, activeSession.queryLang));
           activeSession.verified.splice(activeSession.servedCount, tail.length, ...tail);
         }
         if (activeSession.nextWindowOffset >= activeSession.pool.length) {
           activeSession.tailExhausted = true;
+        }
+        if (activeSession.verified.length >= neededEnd) {
+          break;
         }
       }
       if (

@@ -68,10 +68,10 @@ jobs:
             new RegExp(["launch", "ctl"].join("")),
             new RegExp(["com\\.skillplexity\\.", "daily-refresh"].join("")),
             new RegExp(["gs://", "(?!your-|example-|demo-|<)[a-z0-9][a-z0-9._-]{2,}"].join(""), "i"),
-            new RegExp(["SKILL_PACKAGES_", "BUCKET['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|demo-|<)[A-Za-z0-9._-]+"].join("")),
-            new RegExp(["--pro", "ject(?:=|[ \\t]+)['\"]?(?!your-|example-|YOUR_|<)[a-z0-9][a-z0-9-]{4,}"].join(""), "i"),
-            new RegExp(["project[_ -]*", "number['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|YOUR_|<)\\d{10,}"].join(""), "i"),
-            new RegExp(["project[_ -]*", "id['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|demo-|test-|sample-|placeholder|YOUR_|<)[a-z][a-z0-9-]{5,}"].join(""), "i"),
+            new RegExp(["SKILL_PACKAGES_", "BUCKET[\\x27\"]?[ \\t]*[:=][ \\t]*[\\x27\"]?(?![\\r\\n]|$|[\\x27\"]|your-|example-|demo-|<)[A-Za-z0-9._-]+"].join("")),
+            new RegExp(["--pro", "ject(?:=|[ \\t]+)[\\x27\"]?(?!your-|example-|YOUR_|<)[a-z0-9][a-z0-9-]{4,}"].join(""), "i"),
+            new RegExp(["project[_ -]*", "number[\\x27\"]?[ \\t]*[:=][ \\t]*[\\x27\"]?(?![\\r\\n]|$|[\\x27\"]|your-|example-|YOUR_|<)\\d{10,}"].join(""), "i"),
+            new RegExp(["project[_ -]*", "id[\\x27\"]?[ \\t]*[:=][ \\t]*[\\x27\"]?(?![\\r\\n]|$|[\\x27\"]|your-|example-|demo-|test-|sample-|placeholder|YOUR_|<)[a-z][a-z0-9-]{5,}"].join(""), "i"),
             new RegExp(["-[0-9]{10,}\\.", "[a-z0-9-]+\\.run\\.app"].join("")),
           ];
           let comments = 0;

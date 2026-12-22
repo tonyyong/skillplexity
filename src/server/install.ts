@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { SlidingWindowRateLimiter } from "./rate-limit.js";
-import { deriveLegacyAuthTier, isV4CleanDb, parseV4Credentials } from "../core/schema-v4.js";
 import {
   BENCHMARK_MIRROR_RE,
   expandSkillHubExclusionAliases,
@@ -54,8 +53,6 @@ export interface CanonicalObjectRow {
   author: string;
   summary: string;
   primary_version_id: string;
-  auth_tier: string;
-  access_pricing: string;
   language: string;
 }
 
@@ -68,8 +65,6 @@ export interface CanonicalVersionRow {
   root_dir: string;
   file_tree_json: string;
   frontmatter_name: string | null;
-  access_profile_json: string | null;
-  skill_card_json: string | null;
 }
 
 export interface VersionSourceRow {
@@ -693,127 +688,77 @@ export class InstallResolver {
       };
     }
 
-    let obj: CanonicalObjectRow | undefined;
-    let version: CanonicalVersionRow | undefined;
-
-    if (isV4CleanDb(db)) {
-      const rawObj = db
-        .prepare(
-          `SELECT object_id, name, author, summary, primary_version_id, language
-           FROM objects
-           WHERE object_id = ?`,
-        )
-        .get(trimmedObjectId) as
-        | {
-            object_id: string;
-            name: string;
-            author: string;
-            summary: string;
-            primary_version_id: string;
-            language: string;
-          }
-        | undefined;
-      if (!rawObj) {
-        return {
-          ok: false,
-          status: 404,
-          code: "unknown_object",
-          message: "Object not found.",
-        };
-      }
-      const targetVersionId = requestedVersionId ? requestedVersionId.trim() : rawObj.primary_version_id;
-      const rawVer = db
-        .prepare(
-          `SELECT version_id, object_id, skill_id, version_label, entry_path, root_dir,
-                  skill_md, file_tree, access_tier, credentials
-           FROM object_versions
-           WHERE object_id = ? AND version_id = ?`,
-        )
-        .get(rawObj.object_id, targetVersionId) as
-        | {
-            version_id: string;
-            object_id: string;
-            skill_id: string;
-            version_label: string;
-            entry_path: string | null;
-            root_dir: string;
-            skill_md: string;
-            file_tree: string;
-            access_tier: string;
-            credentials: string;
-          }
-        | undefined;
-      if (!rawVer) {
-        return {
-          ok: false,
-          status: 404,
-          code: "unknown_version",
-          message: "Version does not belong to this object.",
-        };
-      }
-      const creds = parseV4Credentials(rawVer.credentials);
-      const fm = extractFrontmatterSignals(rawVer.skill_md || "");
-      obj = {
-        object_id: rawObj.object_id,
-        name: rawObj.name,
-        author: rawObj.author,
-        summary: rawObj.summary,
-        primary_version_id: rawObj.primary_version_id,
-        auth_tier: deriveLegacyAuthTier(rawVer.access_tier, creds),
-        access_pricing: rawVer.access_tier || "free",
-        language: rawObj.language || "en",
+    const rawObj = db
+      .prepare(
+        `SELECT object_id, name, author, summary, primary_version_id, language
+         FROM objects
+         WHERE object_id = ?`,
+      )
+      .get(trimmedObjectId) as
+      | {
+          object_id: string;
+          name: string;
+          author: string;
+          summary: string;
+          primary_version_id: string;
+          language: string;
+        }
+      | undefined;
+    if (!rawObj) {
+      return {
+        ok: false,
+        status: 404,
+        code: "unknown_object",
+        message: "Object not found.",
       };
-      version = {
-        version_id: rawVer.version_id,
-        object_id: rawVer.object_id,
-        skill_id: rawVer.skill_id,
-        version_label: rawVer.version_label,
-        entry_path: rawVer.entry_path,
-        root_dir: rawVer.root_dir,
-        file_tree_json: rawVer.file_tree,
-        frontmatter_name: fm.name,
-        access_profile_json: null,
-        skill_card_json: null,
-      };
-    } else {
-      obj = db
-        .prepare(
-          `SELECT object_id, name, author, summary, primary_version_id, auth_tier, access_pricing, language
-           FROM objects
-           WHERE object_id = ?`,
-        )
-        .get(trimmedObjectId) as CanonicalObjectRow | undefined;
-      if (!obj) {
-        return {
-          ok: false,
-          status: 404,
-          code: "unknown_object",
-          message: "Object not found.",
-        };
-      }
-
-      const targetVersionId = requestedVersionId ? requestedVersionId.trim() : obj.primary_version_id;
-      const versionCols = new Set(
-        (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
-      );
-      const skillCardExpr = versionCols.has("skill_card_json") ? "skill_card_json" : "NULL AS skill_card_json";
-      version = db
-        .prepare(
-          `SELECT version_id, object_id, skill_id, version_label, entry_path, root_dir,
-                  file_tree_json, frontmatter_name, access_profile_json, ${skillCardExpr}
-           FROM object_versions
-           WHERE object_id = ? AND version_id = ?`,
-        )
-        .get(obj.object_id, targetVersionId) as CanonicalVersionRow | undefined;
-      if (!version) {
-        return {
-          ok: false,
-          status: 404,
-          code: "unknown_version",
-          message: "Version does not belong to this object.",
-        };
-      }
     }
+    const targetVersionId = requestedVersionId ? requestedVersionId.trim() : rawObj.primary_version_id;
+    const rawVer = db
+      .prepare(
+        `SELECT version_id, object_id, skill_id, version_label, entry_path, root_dir,
+                skill_md, file_tree
+         FROM object_versions
+         WHERE object_id = ? AND version_id = ?`,
+      )
+      .get(rawObj.object_id, targetVersionId) as
+      | {
+          version_id: string;
+          object_id: string;
+          skill_id: string;
+          version_label: string;
+          entry_path: string | null;
+          root_dir: string;
+          skill_md: string;
+          file_tree: string;
+        }
+      | undefined;
+    if (!rawVer) {
+      return {
+        ok: false,
+        status: 404,
+        code: "unknown_version",
+        message: "Version does not belong to this object.",
+      };
+    }
+    const fm = extractFrontmatterSignals(rawVer.skill_md || "");
+    const obj: CanonicalObjectRow = {
+      object_id: rawObj.object_id,
+      name: rawObj.name,
+      author: rawObj.author,
+      summary: rawObj.summary,
+      primary_version_id: rawObj.primary_version_id,
+      language: rawObj.language || "en",
+    };
+    const version: CanonicalVersionRow = {
+      version_id: rawVer.version_id,
+      object_id: rawVer.object_id,
+      skill_id: rawVer.skill_id,
+      version_label: rawVer.version_label,
+      entry_path: rawVer.entry_path,
+      root_dir: rawVer.root_dir,
+      file_tree_json: rawVer.file_tree,
+      frontmatter_name: fm.name,
+    };
 
     const rawSources = db
       .prepare(

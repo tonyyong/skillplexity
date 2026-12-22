@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { initV3Schema } from "../../src/core/db.js";
 import { initV4Schema } from "../../src/core/schema-v4.js";
 import {
   InstallResolver,
@@ -43,7 +42,7 @@ function createFixtureDb(): { db: DatabaseSync; tmpDir: string; optOutPath: stri
   const dbPath = path.join(tmpDir, "fixture.db");
   const optOutPath = path.join(tmpDir, "opt-out.json");
   const db = new DatabaseSync(dbPath);
-  initV3Schema(db);
+  initV4Schema(db);
   return { db, tmpDir, optOutPath };
 }
 
@@ -58,12 +57,10 @@ function seedObject(
 ): void {
   db.prepare(
     `INSERT INTO objects (
-      object_id, name, author, summary, primary_version_id, group_kind,
-      content_type, auth_tier, cost_status, access_pricing, verification_level,
-      language, quality_score, downloads, installs, source_count, version_count,
-      first_seen, last_updated, links_json, decision_meta_json, embedding
-    ) VALUES (?, ?, ?, ?, ?, 'single', 'tool', 'no', 'free', 'free', 'code-inspected',
-              'en', 3, 100, 0, 1, 1, '2026-01-01T00:00:00Z', '2026-12-01T00:00:00Z', '[]', '{}', ?)`,
+      object_id, name, author, summary, language, primary_version_id,
+      downloads, installs, stars, source_count, version_count,
+      first_seen, last_updated, embedding
+    ) VALUES (?, ?, ?, ?, 'en', ?, 100, 0, 0, 1, 1, '2026-01-01T00:00:00Z', '2026-12-01T00:00:00Z', ?)`,
   ).run(
     opts.objectId,
     opts.name ?? "Demo Skill",
@@ -87,14 +84,15 @@ function seedVersion(
     frontmatterName?: string | null;
   },
 ): void {
+  const fmName = opts.frontmatterName === undefined ? "filing-reader" : opts.frontmatterName;
+  const skillMd = fmName ? `---\nname: ${fmName}\n---\n# Skill` : "# Skill";
   db.prepare(
     `INSERT INTO object_versions (
-      version_id, object_id, skill_id, version_label, label_source, published_at,
-      selection_reason, is_primary, downloads, skill_md, entry_path, root_dir,
-      file_tree_json, fingerprint_json, zip_key, package_sha256, clean_package_sha256,
-      skill_md_sha256, frontmatter_name, access_profile_json
-    ) VALUES (?, ?, ?, ?, 'package-frontmatter', '2026-12-01T00:00:00Z',
-              'sole-version', ?, 100, '# Skill', 'SKILL.md', ?, ?, '{}', NULL, NULL, NULL, NULL, ?, NULL)`,
+      version_id, object_id, skill_id, version_label, published_at,
+      is_primary, downloads, entry_path, root_dir, zip_key, package_sha256,
+      clean_package_sha256, skill_md, file_tree, execution_mode, data_input, access_tier
+    ) VALUES (?, ?, ?, ?, '2026-12-01T00:00:00Z',
+              ?, 100, 'SKILL.md', ?, NULL, NULL, NULL, ?, ?, 'methodology_guide', 'none', 'free')`,
   ).run(
     opts.versionId,
     opts.objectId,
@@ -102,8 +100,8 @@ function seedVersion(
     opts.versionLabel ?? "1.0.0",
     opts.isPrimary ?? 1,
     opts.rootDir ?? "",
+    skillMd,
     JSON.stringify(opts.fileTree ?? [{ path: "SKILL.md", size: 120 }]),
-    opts.frontmatterName === undefined ? "filing-reader" : opts.frontmatterName,
   );
 }
 
@@ -122,8 +120,8 @@ function seedSource(
   db.prepare(
     `INSERT INTO object_sources (
       object_id, version_id, platform, url, raw_id, author, downloads,
-      stars, forks, license, safety_json, ai_eval_json, fetched_at
-    ) VALUES (?, ?, ?, ?, '', ?, ?, NULL, NULL, ?, NULL, NULL, '2026-12-01T00:00:00Z')`,
+      stars, license, fetched_at
+    ) VALUES (?, ?, ?, ?, '', ?, ?, NULL, ?, '2026-12-01T00:00:00Z')`,
   ).run(
     opts.objectId,
     opts.versionId,
@@ -2299,16 +2297,15 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     cleanups.push(() => {
       v3Db.close();
     });
-    initV3Schema(v3Db);
-    seedObject(v3Db, { objectId: "obj:v3pin", primaryVersionId: "ver:v3pin1", name: "Demo V3", author: "alice" });
+    initV4Schema(v3Db);
+    seedObject(v3Db, { objectId: "obj:v3pin", primaryVersionId: "ver:v3pin1", name: "Demo V4 Custom", author: "alice" });
     seedVersion(v3Db, { versionId: "ver:v3pin1", objectId: "obj:v3pin", skillId: "skill:v3p", rootDir: "demo" });
     v3Db
       .prepare(
-        "UPDATE object_versions SET entry_path = 'CUSTOM.md', skill_md = ?, skill_md_sha256 = ?, file_tree_json = ? WHERE version_id = 'ver:v3pin1'",
+        "UPDATE object_versions SET entry_path = 'CUSTOM.md', skill_md = ?, file_tree = ? WHERE version_id = 'ver:v3pin1'",
       )
       .run(
         skillMd,
-        entrySha,
         JSON.stringify([
           { path: "CUSTOM.md", size: skillMd.length, sha256: entrySha },
           { path: "SKILL.md", size: companionSkillMd.length, sha256: companionSkillSha },

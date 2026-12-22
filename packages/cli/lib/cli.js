@@ -23,8 +23,7 @@ const VALID_ASSETS = new Set([
   "macro",
 ]);
 const VALID_EXECUTION_MODES = new Set(["runnable_script", "api_or_cli_guide", "methodology_guide"]);
-const VALID_TYPES = new Set(["tool", "knowledge", "hybrid"]);
-const VALID_FAMILIES = new Set([
+const VALID_PHILOSOPHIES = new Set([
   "value",
   "growth",
   "indexing",
@@ -436,8 +435,7 @@ export function helpText(subcommand) {
       "  --market <value>      CN_A | HK | US | JP | EU | UK | CA | GLOBAL",
       "  --asset <value>       stock | fund_etf | reit | bond | option | futures | commodity | crypto | fx | macro",
       "  --execution-mode <v>  runnable_script | api_or_cli_guide | methodology_guide",
-      "  --type <value>        tool | knowledge | hybrid (legacy alias)",
-      "  --family <value>      value | growth | indexing | quantitative | arbitrage | market-timing | charting | information | alternatives | Neutral",
+      "  --philosophy <value>  value | growth | indexing | quantitative | arbitrage | market-timing | charting | information | alternatives | Neutral (alias: --investment-philosophy)",
       "  --access-tier <value> free | free_with_key | freemium | paid",
       "  --lang <value>        en | zh | es | fr | ja | ko | other",
       "  --updated <value>     1d | 7d | 30d | 90d",
@@ -551,8 +549,7 @@ export function parseCliArgs(argv, env = process.env) {
       market: undefined,
       assetClass: undefined,
       executionMode: undefined,
-      contentType: undefined,
-      family: undefined,
+      investmentPhilosophy: undefined,
       accessTier: undefined,
       language: undefined,
       updatedWithin: undefined,
@@ -602,16 +599,11 @@ export function parseCliArgs(argv, env = process.env) {
           case "--execution-mode":
             opts.executionMode = parseStrictEnum(flag, nextVal(), VALID_EXECUTION_MODES);
             break;
-          case "--type":
-          case "--content-type":
-            opts.contentType = parseStrictEnum(flag, nextVal(), VALID_TYPES);
-            break;
-          case "--family":
-            opts.family = parseStrictEnum(flag, nextVal(), VALID_FAMILIES);
+          case "--philosophy":
+          case "--investment-philosophy":
+            opts.investmentPhilosophy = parseStrictEnum(flag, nextVal(), VALID_PHILOSOPHIES);
             break;
           case "--access-tier":
-          case "--pricing":
-          case "--access-pricing":
             opts.accessTier = parseStrictEnum(flag, nextVal(), VALID_ACCESS_TIERS);
             break;
           case "--lang":
@@ -863,10 +855,13 @@ export function formatSearchOutput(payload, opts) {
     const name = sanitizeTerminalText(item.name || item.objectId, 90);
     const id = sanitizeTerminalText(item.objectId || "", 80);
     const accessTier = sanitizeTerminalText(
-      item.taxonomy?.accessTier || item.taxonomy?.accessPricing || "free",
+      item.taxonomy?.accessTier || "free",
       24,
     );
-    const contentType = sanitizeTerminalText(item.taxonomy?.contentType || "", 24);
+    const executionMode = sanitizeTerminalText(
+      item.executionMode || item.taxonomy?.executionMode || "",
+      24,
+    );
     const markets = Array.isArray(item.taxonomy?.toolCoverageMarkets)
       ? item.taxonomy.toolCoverageMarkets.map((m) => sanitizeTerminalText(m, 16)).filter(Boolean)
       : [];
@@ -880,7 +875,7 @@ export function formatSearchOutput(payload, opts) {
         : "";
     const meta = [
       accessTier,
-      contentType,
+      executionMode,
       markets.length ? markets.join(",") : null,
       assets.length ? assets.join(",") : null,
       `${downloads} downloads`,
@@ -912,7 +907,9 @@ export function formatInfoOutput(obj, wiki, installOptions, opts, versionSources
   const taxonomy = wiki?.taxonomy || {};
   const markets = Array.isArray(taxonomy.toolCoverageMarkets) ? taxonomy.toolCoverageMarkets : [];
   const assets = Array.isArray(taxonomy.assetClasses) ? taxonomy.assetClasses : [];
-  const families = Array.isArray(taxonomy.families) ? taxonomy.families : [];
+  const investmentPhilosophy = Array.isArray(taxonomy.investmentPhilosophy)
+    ? taxonomy.investmentPhilosophy
+    : [];
   const envVars = Array.isArray(taxonomy.envVars) ? taxonomy.envVars : [];
 
   const lines = [
@@ -930,11 +927,12 @@ export function formatInfoOutput(obj, wiki, installOptions, opts, versionSources
     lines.push(`Version:    ${verText}`);
   }
   lines.push(`Downloads:  ${formatNumber(obj.downloads ?? 0)}`);
-  const rawAccessTier = taxonomy.accessTier || taxonomy.accessPricing;
-  if (rawAccessTier || taxonomy.contentType) {
+  const rawAccessTier = taxonomy.accessTier;
+  const rawExecMode = taxonomy.executionMode;
+  if (rawAccessTier || rawExecMode) {
     const access = [
       rawAccessTier ? sanitizeTerminalText(rawAccessTier, 24) : null,
-      taxonomy.contentType ? sanitizeTerminalText(taxonomy.contentType, 24) : null,
+      rawExecMode ? sanitizeTerminalText(rawExecMode, 24) : null,
     ]
       .filter(Boolean)
       .join(" | ");
@@ -946,8 +944,8 @@ export function formatInfoOutput(obj, wiki, installOptions, opts, versionSources
   if (assets.length) {
     lines.push(`Assets:     ${assets.map((a) => sanitizeTerminalText(a, 20)).join(", ")}`);
   }
-  if (families.length) {
-    lines.push(`Families:   ${families.map((f) => sanitizeTerminalText(f, 24)).join(", ")}`);
+  if (investmentPhilosophy.length) {
+    lines.push(`Philosophy: ${investmentPhilosophy.map((f) => sanitizeTerminalText(f, 24)).join(", ")}`);
   }
   if (envVars.length) {
     lines.push(`Env Vars:   ${envVars.map((e) => sanitizeTerminalText(e, 60)).join(", ")}`);
@@ -1025,8 +1023,7 @@ export async function runCli(argv, io = {}) {
       if (opts.market) params.set("market", opts.market);
       if (opts.assetClass) params.set("assetClass", opts.assetClass);
       if (opts.executionMode) params.set("executionMode", opts.executionMode);
-      if (opts.contentType) params.set("contentType", opts.contentType);
-      if (opts.family) params.set("family", opts.family);
+      if (opts.investmentPhilosophy) params.set("investmentPhilosophy", opts.investmentPhilosophy);
       if (opts.accessTier) params.set("accessTier", opts.accessTier);
       if (opts.language) params.set("language", opts.language);
       if (opts.updatedWithin) params.set("updatedWithin", opts.updatedWithin);

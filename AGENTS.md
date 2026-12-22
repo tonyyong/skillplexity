@@ -15,15 +15,14 @@ npm run test:unit         # Unit test suite only
 npm run test:regression   # Regression test suite only
 npm run test:deployment   # Deployment smoke test suite only
 npm run audit             # npm audit --audit-level=moderate (must be 0 vulnerabilities)
-npm run crawl             # Run crawl + metadata + package + access staging pipeline
+npm run crawl             # Run crawl + metadata + package staging pipeline
 npm run refresh           # Incremental Clean-Slate v4 crawl -> Single-Pass 1 MB extract -> embed -> lineage -> report
-npm run migrate-v4        # Sharded legacy v3 -> Clean-Slate v4 full-corpus migration & atomic merge
 npm run download-db       # Download latest published public metadata-only SQLite snapshot
-npm run audit-db          # Full-corpus SQLite integrity invariant gate (supports v4-clean and legacy v3; zero API keys)
+npm run audit-db          # Full-corpus SQLite integrity invariant gate (v4-clean; zero API keys)
 npm run canary-links      # Live upstream reachability & soft-404 canary probe (7 platforms)
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix against target DB
 npm run test:e2e          # Headless Chrome E2E browser audit (desktop + mobile, EN + ZH)
-npm run export-public-db  # Export metadata-only public SQLite snapshot (supports v4-clean and legacy v3; strips raw SKILL.md)
+npm run export-public-db  # Export metadata-only public SQLite snapshot (v4-clean; strips raw SKILL.md)
 npm run takedown -- --id <objectId-or-url> --reason <reason>
 ```
 
@@ -31,15 +30,15 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 
 - **Runtime**: Node.js 24+ (built-in `node:sqlite` + native `fetch`; never install `better-sqlite3`).
 - **Production Dependencies**: Strictly minimal (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`).
-- **AI APIs**: Online search uses `gemini-embedding-2` (`v1beta`) + `gemini-decision-2` (`v1beta/decisions`); offline Clean-Slate v4 (`daily-refresh.ts`, `process-v4.ts`, `migrate-v4.ts`) uses Single-Pass 1 MB extraction (`glm-5.3-flash` Low via `OFFLINE_LLM_API_KEY`, or `--provider gemini` / `code 1301` fallback `gemini-3.5-flash-lite` via `v1/interactions`, `store: false`) + `gemini-embedding-2`. Never introduce deprecated `gemini-2.5-*` / `2.0-*` / `1.5-*` or legacy AI SDKs (`ai`, `@ai-sdk/*`).
+- **AI APIs**: Online search uses `gemini-embedding-2` (`v1beta`) + `gemini-decision-2` (`v1beta/decisions`); offline Clean-Slate v4 (`daily-refresh.ts`) uses Single-Pass 1 MB extraction (`glm-5.3-flash` Low via `OFFLINE_LLM_API_KEY`, or `--provider gemini` / `code 1301` fallback `gemini-3.5-flash-lite` via `v1/interactions`, `store: false`) + `gemini-embedding-2`. Never introduce deprecated `gemini-2.5-*` / `2.0-*` / `1.5-*` or legacy AI SDKs (`ai`, `@ai-sdk/*`).
 - **Frontend**: Dependency-free vanilla SPA in `web/` (`index.html`, `app.js`, `style.css`).
 
 ## Repository Map
 
 - `src/server/` — Hono HTTP entrypoint (`index.ts`), REST routes & downstream compatibility contracts (`api.ts`), Remote MCP server (`mcp.ts`), upstream install resolver (`install.ts`), rate limiter (`rate-limit.ts`), structured telemetry (`telemetry.ts`), optional storage adapter (`package-storage.ts`).
-- `src/core/` — SQLite schema & queries (`db.ts`), Clean-Slate v4 schema, deterministic language detection & real-time card projection (`schema-v4.ts`), Single-Pass 1 MB package packer & LLM extractor (`single-pass-extractor.ts`), package text extraction (`package-extract.ts`), dotenv loader (`env.ts`), 2-stage hybrid search (`search-engine.ts`), Gemini client (`gemini-client.ts`), legacy v3.5 taxonomy helpers (`decision-questions.ts`), cross-platform version resolver (`version-resolver.ts`), `skill-card@1` static scanner & Mini Skill Card renderer (`skill-card.ts`).
-- `src/pipeline/` — Daily incremental v4 refresh (`daily-refresh.ts`), sharded legacy v3→v4 migration & merge (`migrate-v4.ts`), Clean-Slate v4 Single-Pass 1 MB processor (`process-v4.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), source repair (`repair-sources.ts`), 4-layer QA gates (`audit-db.ts`, `canary-links.ts`, `verify-corpus.ts`, `e2e-browser.ts`), dual-schema takedown CLI (`takedown.ts`).
-- `src/crawlers/`, `src/access/`, `src/identity/`, `src/parser/` — 6 active daily upstream crawlers (7 indexed platforms incl. historical SkillsMP; Markdown-only entry gate), static access scanner (`skill-access@1`), fingerprinting.
+- `src/core/` — SQLite v4-clean queries (`db.ts`), Clean-Slate v4 schema, deterministic language detection & real-time card projection (`schema-v4.ts`), Single-Pass 1 MB package packer & LLM extractor (`single-pass-extractor.ts`), package text extraction (`package-extract.ts`), dotenv loader (`env.ts`), 2-stage hybrid search (`search-engine.ts`), Gemini client (`gemini-client.ts`), cross-platform version resolver (`version-resolver.ts`), `skill-card@1` static scanner & Mini Skill Card renderer (`skill-card.ts`).
+- `src/pipeline/` — Daily incremental v4 refresh (`daily-refresh.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), source repair (`repair-sources.ts`), 4-layer QA gates (`audit-db.ts`, `canary-links.ts`, `verify-corpus.ts`, `e2e-browser.ts`), v4 takedown CLI (`takedown.ts`).
+- `src/crawlers/`, `src/identity/`, `src/parser/` — 6 active daily upstream crawlers (7 indexed platforms incl. historical SkillsMP; Markdown-only entry gate), package backfill, and fingerprinting.
 - `web/` — Investor Skill Library, Detail, Connect & Install, and Daily Refresh Report SPA.
 - `tests/` — `unit/`, `regression/`, `deployment/`.
 - `docs/` — Single source of truth for data schema (`data-schema.md`), AI models & static scanner I/O (`ai-pipeline-and-models.md`), architecture, pipeline, API, and deployment documentation.

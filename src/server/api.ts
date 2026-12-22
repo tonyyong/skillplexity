@@ -10,7 +10,6 @@ import { logger } from "hono/logger";
 import {
   browseV3Objects,
   getV3Facets,
-  getV3PublicVisibleClause,
   hydrateV3CardsByIds,
   loadV3SearchDocuments,
   openV3Db,
@@ -21,11 +20,8 @@ import { GeminiV3Client } from "../core/gemini-client.js";
 import { extractFrontmatterSignals } from "../core/version-resolver.js";
 import {
   computeObjectStars,
-  deriveLegacyAuthTier,
-  deriveLegacyContentType,
   getV4TableColumns,
   hasTable,
-  isV4CleanDb,
   normalizeV4Markets,
   parseStringArray,
   parseV4Credentials,
@@ -280,7 +276,7 @@ interface VersionRow {
   zip_key: string | null;
   package_sha256: string | null;
   skill_md_sha256: string | null;
-  access_profile_json: string | null;
+  access_profile: string | null;
 }
 
 interface ObjectRow {
@@ -290,13 +286,10 @@ interface ObjectRow {
   summary: string;
   primary_version_id: string;
   group_kind: string;
-  content_type: string;
-  auth_tier: string;
-  cost_status: string;
-  access_pricing: string;
-  verification_level: string;
+  execution_mode: string;
+  access_tier: string;
+  external_api_required: boolean;
   language: string;
-  quality_score: number;
   downloads: number;
   installs: number;
   source_count: number;
@@ -338,12 +331,6 @@ function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-function authModesFromTier(tier: string): string[] {
-  if (tier === "yes") return ["api-key"];
-  if (tier === "optional") return ["api-key", "none"];
-  return ["none"];
-}
-
 function cardToSearchResult(
   card: V3ObjectCard,
   likelihood?: number,
@@ -360,16 +347,15 @@ function cardToSearchResult(
     summary: card.summary,
     downloads: card.downloads,
     installs: card.installs,
-    ...(card.stars !== undefined ? { stars: card.stars } : {}),
+    stars: card.stars,
     language: card.language,
-    qualityScore: card.qualityScore,
     ...(likelihood !== undefined ? { likelihood: Number(likelihood.toFixed(3)) } : {}),
     ...(rankScore !== undefined ? { rankScore: Number(rankScore.toFixed(3)) } : {}),
     ...(demotedReason && demotedReason.length > 0 ? { demotedReason } : {}),
-    ...(card.executionMode !== undefined ? { executionMode: card.executionMode } : {}),
-    ...(card.dataInput !== undefined ? { dataInput: card.dataInput } : {}),
-    ...(card.families.length > 0 ? { investmentPhilosophy: card.families } : {}),
-    ...(card.implementationQuality !== undefined ? { implementationQuality: card.implementationQuality } : {}),
+    executionMode: card.executionMode,
+    dataInput: card.dataInput,
+    ...(card.investmentPhilosophy.length > 0 ? { investmentPhilosophy: card.investmentPhilosophy } : {}),
+    implementationQuality: card.implementationQuality,
     ...(card.liveTrading === "live_broker_order" || card.liveTrading === "paper_or_backtest"
       ? { liveTrading: card.liveTrading }
       : {}),
@@ -377,15 +363,12 @@ function cardToSearchResult(
       versionId: i === 0 ? card.primaryVersionId : `v${i + 1}`,
     })),
     taxonomy: {
-      contentType: card.contentType,
-      authTier: card.authTier,
-      authModes: authModesFromTier(card.authTier),
-      costStatus: card.costStatus,
+      executionMode: card.executionMode,
       accessTier: card.accessTier,
       toolCoverageMarkets: card.markets,
       methodMarkets: card.markets,
       assetClasses: card.assetClasses,
-      families: card.families,
+      investmentPhilosophy: card.investmentPhilosophy,
       envVars: card.envVars,
     },
   };
@@ -414,7 +397,10 @@ function mapV4VersionToLegacyRow(v: V4VersionRow): VersionRow {
   const accessProfile = JSON.stringify({
     schema_version: "skill-access@1",
     external_api: {
-      required: deriveLegacyAuthTier(v.access_tier, creds) === "yes",
+      required:
+        creds.some((c) => c.required) ||
+        v.access_tier === "free_with_key" ||
+        v.access_tier === "paid",
       evidence: [],
     },
     domains: outboundHosts,
@@ -441,7 +427,7 @@ function mapV4VersionToLegacyRow(v: V4VersionRow): VersionRow {
     package_sha256: v.package_sha256,
     skill_md_sha256: null,
     frontmatter_name: extractFrontmatterSignals(v.skill_md || "").name,
-    access_profile_json: accessProfile,
+    access_profile: accessProfile,
   };
 }
 
@@ -453,177 +439,117 @@ function resolveObjectAndVersion(
   let objectId = idOrObjectId;
   let mappedVersionId = requestedVersionId;
 
-  if (isV4CleanDb(db)) {
-    let rawObj = db
-      .prepare("SELECT * FROM objects WHERE object_id = ?")
-      .get(idOrObjectId) as V4ObjectRow | undefined;
-    if (!rawObj) {
-      let verDirect = db
-        .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
-        .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined;
-      if (!verDirect && hasTable(db, "skill_aliases")) {
-        verDirect = db
-          .prepare("SELECT object_id, version_id FROM skill_aliases WHERE skill_id = ? LIMIT 1")
-          .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined;
-      }
-      if (!verDirect) return null;
-      objectId = verDirect.object_id;
-      if (!mappedVersionId && verDirect.version_id) mappedVersionId = verDirect.version_id;
-      rawObj = db
-        .prepare("SELECT * FROM objects WHERE object_id = ?")
-        .get(objectId) as V4ObjectRow | undefined;
-      if (!rawObj) return null;
-    }
-
-    const v4Versions = db
-      .prepare("SELECT * FROM object_versions WHERE object_id = ? ORDER BY is_primary DESC, downloads DESC")
-      .all(objectId) as unknown as V4VersionRow[];
-    if (v4Versions.length === 0) return null;
-
-    const explicitVersion = Boolean(requestedVersionId);
-    let chosenV4: V4VersionRow | undefined;
-    if (mappedVersionId) {
-      chosenV4 = v4Versions.find((v) => v.version_id === mappedVersionId);
-      if (!chosenV4 && explicitVersion) return null;
-    }
-    if (!chosenV4) {
-      chosenV4 = v4Versions.find((v) => v.version_id === rawObj.primary_version_id) ?? v4Versions[0];
-    }
-
-    const chosenCreds = parseV4Credentials(chosenV4.credentials);
-    const obj: ObjectRow = {
-      object_id: rawObj.object_id,
-      name: rawObj.name,
-      author: rawObj.author,
-      summary: rawObj.summary,
-      primary_version_id: rawObj.primary_version_id,
-      group_kind: rawObj.source_count > 1 ? "multi_source" : "single",
-      content_type: deriveLegacyContentType(chosenV4.execution_mode),
-      auth_tier: deriveLegacyAuthTier(chosenV4.access_tier, chosenCreds),
-      cost_status: "unknown",
-      access_pricing: chosenV4.access_tier || "free",
-      verification_level: chosenV4.analysis_scope || "doc_only",
-      language: rawObj.language || "en",
-      quality_score: 0,
-      downloads: rawObj.downloads,
-      installs: rawObj.installs,
-      source_count: rawObj.source_count,
-      version_count: rawObj.version_count,
-      first_seen: rawObj.first_seen,
-      last_updated: rawObj.last_updated,
-      links_json: "[]",
-      decision_meta_json: "{}",
-    };
-
-    return {
-      obj,
-      version: mapV4VersionToLegacyRow(chosenV4),
-      allVersions: v4Versions.map(mapV4VersionToLegacyRow),
-    };
-  }
-
-  const direct = db
+  let rawObj = db
     .prepare("SELECT * FROM objects WHERE object_id = ?")
-    .get(idOrObjectId) as ObjectRow | undefined;
-
-  let obj = direct;
-  if (!obj) {
-
-    const verDirect = db
+    .get(idOrObjectId) as V4ObjectRow | undefined;
+  if (!rawObj) {
+    let verDirect = db
       .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
-      .get(idOrObjectId) as { object_id: string; version_id: string } | undefined;
-    const leg =
-      verDirect ??
-      (db
-        .prepare("SELECT object_id, version_id FROM legacy_id_map WHERE skill_id = ?")
-        .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined);
-    if (!leg) return null;
-    objectId = leg.object_id;
-    if (!mappedVersionId && leg.version_id) mappedVersionId = leg.version_id;
-    obj = db
+      .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined;
+    if (!verDirect && hasTable(db, "skill_aliases")) {
+      verDirect = db
+        .prepare("SELECT object_id, version_id FROM skill_aliases WHERE skill_id = ? LIMIT 1")
+        .get(idOrObjectId) as { object_id: string; version_id: string | null } | undefined;
+    }
+    if (!verDirect) return null;
+    objectId = verDirect.object_id;
+    if (!mappedVersionId && verDirect.version_id) mappedVersionId = verDirect.version_id;
+    rawObj = db
       .prepare("SELECT * FROM objects WHERE object_id = ?")
-      .get(objectId) as ObjectRow | undefined;
-    if (!obj) return null;
+      .get(objectId) as V4ObjectRow | undefined;
+    if (!rawObj) return null;
   }
 
-  const allVersions = db
+  const v4Versions = db
     .prepare("SELECT * FROM object_versions WHERE object_id = ? ORDER BY is_primary DESC, downloads DESC")
-    .all(objectId) as unknown as VersionRow[];
-  if (allVersions.length === 0) return null;
+    .all(objectId) as unknown as V4VersionRow[];
+  if (v4Versions.length === 0) return null;
 
   const explicitVersion = Boolean(requestedVersionId);
-  let chosen: VersionRow | undefined;
+  let chosenV4: V4VersionRow | undefined;
   if (mappedVersionId) {
-    chosen = allVersions.find((v) => v.version_id === mappedVersionId);
-    if (!chosen && explicitVersion) return null;
+    chosenV4 = v4Versions.find((v) => v.version_id === mappedVersionId);
+    if (!chosenV4 && explicitVersion) return null;
   }
-  if (!chosen) {
-    chosen =
-      allVersions.find((v) => v.version_id === obj.primary_version_id) ??
-      allVersions[0];
+  if (!chosenV4) {
+    chosenV4 = v4Versions.find((v) => v.version_id === rawObj.primary_version_id) ?? v4Versions[0];
   }
 
-  return { obj, version: chosen, allVersions };
+  const chosenCreds = parseV4Credentials(chosenV4.credentials);
+  const externalApiRequired =
+    chosenCreds.some((c) => c.required) ||
+    chosenV4.access_tier === "free_with_key" ||
+    chosenV4.access_tier === "paid";
+  const obj: ObjectRow = {
+    object_id: rawObj.object_id,
+    name: rawObj.name,
+    author: rawObj.author,
+    summary: rawObj.summary,
+    primary_version_id: rawObj.primary_version_id,
+    group_kind: rawObj.source_count > 1 ? "multi_source" : "single",
+    execution_mode: chosenV4.execution_mode,
+    access_tier: chosenV4.access_tier || "free",
+    external_api_required: externalApiRequired,
+    language: rawObj.language || "en",
+    downloads: rawObj.downloads,
+    installs: rawObj.installs,
+    source_count: rawObj.source_count,
+    version_count: rawObj.version_count,
+    first_seen: rawObj.first_seen,
+    last_updated: rawObj.last_updated,
+    links_json: "[]",
+    decision_meta_json: "{}",
+  };
+
+  return {
+    obj,
+    version: mapV4VersionToLegacyRow(chosenV4),
+    allVersions: v4Versions.map(mapV4VersionToLegacyRow),
+  };
 }
 
 function getFacetsForObject(db: DatabaseSync, objectId: string, versionId?: string): Map<string, string[]> {
-  if (isV4CleanDb(db)) {
-    const map = new Map<string, string[]>();
-    const verCols = getV4TableColumns(db, "object_versions");
-    const philExpr = verCols.has("investment_philosophy")
-      ? "v.investment_philosophy"
-      : verCols.has("invest_families")
-        ? "v.invest_families"
-        : `'["Neutral"]'`;
-    const row = (
-      versionId
-        ? db
-            .prepare(
-              `SELECT v.markets, v.asset_classes, ${philExpr} AS investment_philosophy, v.credentials, v.config_env_vars
-               FROM object_versions v
-               WHERE v.object_id = ? AND v.version_id = ?`,
-            )
-            .get(objectId, versionId)
-        : db
-            .prepare(
-              `SELECT v.markets, v.asset_classes, ${philExpr} AS investment_philosophy, v.credentials, v.config_env_vars
-               FROM objects o
-               JOIN object_versions v ON v.version_id = o.primary_version_id
-               WHERE o.object_id = ?`,
-            )
-            .get(objectId)
-    ) as
-      | {
-          markets: string;
-          asset_classes: string;
-          investment_philosophy: string;
-          credentials: string;
-          config_env_vars: string;
-        }
-      | undefined;
-    if (!row) return map;
-    map.set("market", normalizeV4Markets(parseStringArray(row.markets)));
-    map.set("asset_class", parseStringArray(row.asset_classes));
-    map.set("family", parseStringArray(row.investment_philosophy));
-    const creds = parseV4Credentials(row.credentials);
-    const envVars = [
-      ...new Set([
-        ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
-        ...filterUserFacingConfigEnvVars(parseStringArray(row.config_env_vars)),
-      ]),
-    ].sort();
-    map.set("env_var", envVars);
-    return map;
-  }
-  const rows = db
-    .prepare("SELECT facet_type, value FROM object_facets WHERE object_id = ?")
-    .all(objectId) as { facet_type: string; value: string }[];
   const map = new Map<string, string[]>();
-  for (const r of rows) {
-    const arr = map.get(r.facet_type) ?? [];
-    arr.push(r.value);
-    map.set(r.facet_type, arr);
-  }
+  const verCols = getV4TableColumns(db, "object_versions");
+  const philExpr = verCols.has("investment_philosophy") ? "v.investment_philosophy" : `'["Neutral"]'`;
+  const row = (
+    versionId
+      ? db
+          .prepare(
+            `SELECT v.markets, v.asset_classes, ${philExpr} AS investment_philosophy, v.credentials, v.config_env_vars
+             FROM object_versions v
+             WHERE v.object_id = ? AND v.version_id = ?`,
+          )
+          .get(objectId, versionId)
+      : db
+          .prepare(
+            `SELECT v.markets, v.asset_classes, ${philExpr} AS investment_philosophy, v.credentials, v.config_env_vars
+             FROM objects o
+             JOIN object_versions v ON v.version_id = o.primary_version_id
+             WHERE o.object_id = ?`,
+          )
+          .get(objectId)
+  ) as
+    | {
+        markets: string;
+        asset_classes: string;
+        investment_philosophy: string;
+        credentials: string;
+        config_env_vars: string;
+      }
+    | undefined;
+  if (!row) return map;
+  map.set("market", normalizeV4Markets(parseStringArray(row.markets)));
+  map.set("asset_class", parseStringArray(row.asset_classes));
+  map.set("investmentPhilosophy", parseStringArray(row.investment_philosophy));
+  const creds = parseV4Credentials(row.credentials);
+  const envVars = [
+    ...new Set([
+      ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
+      ...filterUserFacingConfigEnvVars(parseStringArray(row.config_env_vars)),
+    ]),
+  ].sort();
+  map.set("env_var", envVars);
   return map;
 }
 
@@ -851,32 +777,23 @@ export function createV3App(opts: V3AppOptions = {}): {
       { route: reqPath, errorCode: "internal_error" },
       { status: 500 },
     );
-    console.error("[v3/api] unhandled error:", err);
+    console.error("[api] unhandled error:", err);
     return c.json({ error: { code: "internal_error", message: "Internal server error" } }, 500);
   });
 
   app.get("/health", (c) => {
-    let count: number;
-    if (isV4CleanDb(db)) {
-      const verCols = getV4TableColumns(db, "object_versions");
-      const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
-      count = (
-        db
-          .prepare(
-            `SELECT count(*) AS c FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock'`,
-          )
-          .get() as { c: number }
-      ).c;
-    } else {
-      count = (
-        db.prepare(`SELECT count(*) AS c FROM objects o WHERE ${getV3PublicVisibleClause(db)}`).get() as {
-          c: number;
-        }
-      ).c;
-    }
+    const verCols = getV4TableColumns(db, "object_versions");
+    const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
+    const count = (
+      db
+        .prepare(
+          `SELECT count(*) AS c FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock'`,
+        )
+        .get() as { c: number }
+    ).c;
     return c.json({
       ok: true,
-      engine: "skill-library-v3",
+      engine: "skill-library-v4",
       objects: count,
       hybridSearchReady: searchEngine !== null,
       fileInspectionEnabled: isPublicFileInspectionEnabled(),
@@ -1057,144 +974,62 @@ export function createV3App(opts: V3AppOptions = {}): {
       };
     }
     const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
-    if (isV4CleanDb(db)) {
-      const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
-      const verCols = getV4TableColumns(db, "object_versions");
-      const secGuard = verCols.has("security_status") ? "AND v.security_status != 'suspicious'" : "";
-      const ftsIds = (
-        cutoffIso
-          ? db
-              .prepare(
-                `SELECT objects_fts.object_id
-                 FROM objects_fts
-                 JOIN objects o ON o.object_id = objects_fts.object_id
-                 JOIN object_versions v ON v.version_id = o.primary_version_id
-                 WHERE objects_fts MATCH ? AND o.last_updated >= ?
-                   ${secGuard}
-                   AND v.implementation_quality != 'stub_or_mock'
-                 ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
-              )
-              .all(expr, cutoffIso)
-          : db
-              .prepare(
-                `SELECT objects_fts.object_id
-                 FROM objects_fts
-                 JOIN objects o ON o.object_id = objects_fts.object_id
-                 JOIN object_versions v ON v.version_id = o.primary_version_id
-                 WHERE objects_fts MATCH ?
-                   ${secGuard}
-                   AND v.implementation_quality != 'stub_or_mock'
-                 ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
-              )
-              .all(expr)
-      ) as { object_id: string }[];
-      const allMatched = hydrateV3CardsByIds(
-        db,
-        ftsIds.map((r) => r.object_id),
-      ).filter((c) => {
-        if (filters.executionMode && c.executionMode !== filters.executionMode) return false;
-        if (filters.contentType && c.contentType !== filters.contentType) return false;
-        if (filters.authTier && c.authTier !== filters.authTier) return false;
-        if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
-        if (filters.language && c.language !== filters.language) return false;
-        if (filters.market && !c.markets.includes(filters.market)) return false;
-        if (filters.family && !c.families.includes(filters.family)) return false;
-        if (filters.assetClass && !c.assetClasses.includes(filters.assetClass)) return false;
-        return true;
-      });
-      const offset = (page - 1) * limit;
-      const cards = allMatched.slice(offset, offset + limit);
-      const totalPages = Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.ceil(allMatched.length / limit)));
-      return {
-        cards,
-        likelihoodById: new Map(),
-        page,
-        limit,
-        total: allMatched.length,
-        totalPages,
-        hasMore: offset + cards.length < allMatched.length && page < MAX_SEARCH_PAGE,
-        abstained: page === 1 && cards.length === 0,
-        searchEngine: "fts5",
-      };
-    }
-    const sqlClauses = ["objects_fts MATCH ?", getV3PublicVisibleClause(db)];
-    const sqlParams: (string | number)[] = [expr];
-    if (filters.executionMode) {
-      const mappedLegacy =
-        filters.executionMode === "runnable_script"
-          ? "tool"
-          : filters.executionMode === "methodology_guide"
-            ? "knowledge"
-            : filters.executionMode === "api_or_cli_guide"
-              ? "hybrid"
-              : filters.executionMode;
-      sqlClauses.push("o.content_type = ?");
-      sqlParams.push(mappedLegacy);
-    } else if (filters.contentType) {
-      sqlClauses.push("o.content_type = ?");
-      sqlParams.push(filters.contentType);
-    }
-    if (filters.authTier) {
-      sqlClauses.push("o.auth_tier = ?");
-      sqlParams.push(filters.authTier);
-    }
-    if (filters.accessTier) {
-      sqlClauses.push("o.access_pricing = ?");
-      sqlParams.push(filters.accessTier);
-    }
-    if (filters.language) {
-      sqlClauses.push("o.language = ?");
-      sqlParams.push(filters.language);
-    }
     const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
-    if (cutoffIso) {
-      sqlClauses.push("o.last_updated >= ?");
-      sqlParams.push(cutoffIso);
-    }
-    const pushFacet = (facetType: string, value: string | undefined): void => {
-      if (!value) return;
-      sqlClauses.push(
-        "EXISTS (SELECT 1 FROM object_facets f WHERE f.object_id = o.object_id AND f.facet_type = ? AND f.value = ?)",
-      );
-      sqlParams.push(facetType, value);
-    };
-    pushFacet("market", filters.market);
-    pushFacet("family", filters.family);
-    pushFacet("asset_class", filters.assetClass);
-
-    const whereSql = sqlClauses.join(" AND ");
-    const totalRow = db
-      .prepare(
-        `SELECT count(*) AS total
-         FROM objects_fts
-         JOIN objects o ON o.object_id = objects_fts.object_id
-         WHERE ${whereSql}`,
-      )
-      .get(...sqlParams) as { total: number };
-    const rows = db
-      .prepare(
-        `SELECT objects_fts.object_id
-         FROM objects_fts
-         JOIN objects o ON o.object_id = objects_fts.object_id
-         WHERE ${whereSql}
-         ORDER BY bm25(objects_fts, 8.0, 4.0, 3.0, 6.0, 1.0) ASC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(...sqlParams, limit, (page - 1) * limit) as { object_id: string }[];
-    const cards = hydrateV3CardsByIds(
+    const verCols = getV4TableColumns(db, "object_versions");
+    const secGuard = verCols.has("security_status") ? "AND v.security_status != 'suspicious'" : "";
+    const ftsIds = (
+      cutoffIso
+        ? db
+            .prepare(
+              `SELECT objects_fts.object_id
+               FROM objects_fts
+               JOIN objects o ON o.object_id = objects_fts.object_id
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE objects_fts MATCH ? AND o.last_updated >= ?
+                 ${secGuard}
+                 AND v.implementation_quality != 'stub_or_mock'
+               ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
+            )
+            .all(expr, cutoffIso)
+        : db
+            .prepare(
+              `SELECT objects_fts.object_id
+               FROM objects_fts
+               JOIN objects o ON o.object_id = objects_fts.object_id
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE objects_fts MATCH ?
+                 ${secGuard}
+                 AND v.implementation_quality != 'stub_or_mock'
+               ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
+            )
+            .all(expr)
+    ) as { object_id: string }[];
+    const allMatched = hydrateV3CardsByIds(
       db,
-      rows.map((r) => r.object_id),
-    );
-    const totalPages = Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.ceil(totalRow.total / limit)));
+      ftsIds.map((r) => r.object_id),
+    ).filter((c) => {
+      if (filters.executionMode && c.executionMode !== filters.executionMode) return false;
+      if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
+      if (filters.language && c.language !== filters.language) return false;
+      if (filters.market && !c.markets.includes(filters.market)) return false;
+      if (filters.investmentPhilosophy && !c.investmentPhilosophy.includes(filters.investmentPhilosophy)) {
+        return false;
+      }
+      if (filters.assetClass && !c.assetClasses.includes(filters.assetClass)) return false;
+      return true;
+    });
+    const offset = (page - 1) * limit;
+    const cards = allMatched.slice(offset, offset + limit);
+    const totalPages = Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.ceil(allMatched.length / limit)));
     return {
       cards,
       likelihoodById: new Map(),
       page,
       limit,
-      total: totalRow.total,
+      total: allMatched.length,
       totalPages,
-      hasMore: page < totalPages,
-      abstained: totalRow.total === 0,
+      hasMore: offset + cards.length < allMatched.length && page < MAX_SEARCH_PAGE,
+      abstained: page === 1 && cards.length === 0,
       searchEngine: "fts5",
     };
   };
@@ -1211,10 +1046,8 @@ export function createV3App(opts: V3AppOptions = {}): {
     const filters: SearchFilters = {
       market: c.req.query("market") || undefined,
       executionMode: c.req.query("executionMode") || undefined,
-      contentType: c.req.query("contentType") || undefined,
-      family: c.req.query("family") || undefined,
-      authTier: c.req.query("authTier") || undefined,
-      accessTier: c.req.query("accessTier") || c.req.query("accessPricing") || undefined,
+      investmentPhilosophy: c.req.query("investmentPhilosophy") || undefined,
+      accessTier: c.req.query("accessTier") || undefined,
       assetClass: c.req.query("assetClass") || undefined,
       language: c.req.query("language") || undefined,
       updatedWithin: c.req.query("updatedWithin") || undefined,
@@ -1222,9 +1055,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     const activeFilters = compactFilters({
       market: filters.market,
       executionMode: filters.executionMode,
-      contentType: filters.contentType,
-      family: filters.family,
-      authTier: filters.authTier,
+      investmentPhilosophy: filters.investmentPhilosophy,
       accessTier: filters.accessTier,
       assetClass: filters.assetClass,
       language: filters.language,
@@ -1351,19 +1182,12 @@ export function createV3App(opts: V3AppOptions = {}): {
       telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "objects_resolve", found: false }, { status: 400, latencyMs: Date.now() - t0 });
       return c.json({ error: "Missing skillId" }, 400);
     }
-    let leg: { object_id: string; version_id: string | null } | undefined;
-    if (isV4CleanDb(db)) {
+    let leg = db
+      .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
+      .get(skillId) as { object_id: string; version_id: string | null } | undefined;
+    if (!leg && hasTable(db, "skill_aliases")) {
       leg = db
-        .prepare("SELECT object_id, version_id FROM object_versions WHERE skill_id = ? LIMIT 1")
-        .get(skillId) as { object_id: string; version_id: string | null } | undefined;
-      if (!leg && hasTable(db, "skill_aliases")) {
-        leg = db
-          .prepare("SELECT object_id, version_id FROM skill_aliases WHERE skill_id = ? LIMIT 1")
-          .get(skillId) as { object_id: string; version_id: string | null } | undefined;
-      }
-    } else {
-      leg = db
-        .prepare("SELECT object_id, version_id FROM legacy_id_map WHERE skill_id = ?")
+        .prepare("SELECT object_id, version_id FROM skill_aliases WHERE skill_id = ? LIMIT 1")
         .get(skillId) as { object_id: string; version_id: string | null } | undefined;
     }
     if (!leg) {
@@ -1405,18 +1229,16 @@ export function createV3App(opts: V3AppOptions = {}): {
 
     let skillCard: ReturnType<typeof projectSkillCardFromV4> | null = null;
     let objectStars = computeObjectStars(activeSources);
-    if (isV4CleanDb(db)) {
-      const objRow = db
-        .prepare("SELECT * FROM objects WHERE object_id = ?")
-        .get(obj.object_id) as V4ObjectRow | undefined;
-      const verRow = db
-        .prepare("SELECT * FROM object_versions WHERE object_id = ? AND version_id = ?")
-        .get(obj.object_id, primaryVersion.version_id) as V4VersionRow | undefined;
-      if (objRow && verRow) {
-        const storedStars = (objRow as V4ObjectRow & { stars?: number }).stars;
-        if (typeof storedStars === "number" && storedStars > 0) objectStars = storedStars;
-        skillCard = projectSkillCardFromV4(objRow, verRow, activeSources, requestedAgent ?? null);
-      }
+    const objRow = db
+      .prepare("SELECT * FROM objects WHERE object_id = ?")
+      .get(obj.object_id) as V4ObjectRow | undefined;
+    const verRow = db
+      .prepare("SELECT * FROM object_versions WHERE object_id = ? AND version_id = ?")
+      .get(obj.object_id, primaryVersion.version_id) as V4VersionRow | undefined;
+    if (objRow && verRow) {
+      const storedStars = (objRow as V4ObjectRow & { stars?: number }).stars;
+      if (typeof storedStars === "number" && storedStars > 0) objectStars = storedStars;
+      skillCard = projectSkillCardFromV4(objRow, verRow, activeSources, requestedAgent ?? null);
     }
     const primaryFiles = parseJsonSafe<PackageFileItem[]>(primaryVersion.file_tree_json, []);
     const installMethods = skillCard
@@ -1643,16 +1465,12 @@ export function createV3App(opts: V3AppOptions = {}): {
         hasOwnFiles: Boolean(v.skill_md) || (isPublicFileInspectionEnabled() && Boolean(v.zip_key)),
       })),
       taxonomy: {
-        contentType: obj.content_type,
-        authTier: obj.auth_tier,
-        authModes: authModesFromTier(obj.auth_tier),
-        costStatus: obj.cost_status,
-        accessTier: obj.access_pricing || "free",
-        verificationLevel: obj.verification_level,
+        executionMode: obj.execution_mode,
+        accessTier: obj.access_tier,
         toolCoverageMarkets: markets,
         methodMarkets: markets,
         assetClasses: facets.get("asset_class") ?? [],
-        families: facets.get("family") ?? [],
+        investmentPhilosophy: facets.get("investmentPhilosophy") ?? [],
         envVars: facets.get("env_var") ?? [],
       },
     });
@@ -1691,13 +1509,14 @@ export function createV3App(opts: V3AppOptions = {}): {
     const limit = Math.max(1, Math.min(100, Number.parseInt(c.req.query("limit") ?? "24", 10) || 24));
     const page = Math.max(1, Math.min(MAX_BROWSE_PAGE, Number.parseInt(c.req.query("page") ?? "1", 10) || 1));
     const market = c.req.query("market") || undefined;
-    const contentType = c.req.query("contentType") || undefined;
-    const authTier = c.req.query("authTier") || undefined;
-    const accessTier = c.req.query("accessTier") || c.req.query("accessPricing") || undefined;
+    const executionMode = c.req.query("executionMode") || undefined;
+    const investmentPhilosophy = c.req.query("investmentPhilosophy") || undefined;
+    const assetClass = c.req.query("assetClass") || undefined;
+    const accessTier = c.req.query("accessTier") || undefined;
 
     const res = browseV3Objects(
       db,
-      { market, contentType, authTier, accessTier, nameQuery: q || undefined },
+      { market, executionMode, investmentPhilosophy, assetClass, accessTier, nameQuery: q || undefined },
       page,
       limit,
     );
@@ -1709,7 +1528,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       {
         route: "browse",
         ...(q ? { query: q } : {}),
-        filters: compactFilters({ market, contentType, authTier, accessTier }),
+        filters: compactFilters({ market, executionMode, investmentPhilosophy, assetClass, accessTier }),
         page: res.page,
         limit,
         resultCount: res.items.length,
@@ -1749,9 +1568,8 @@ export function createV3App(opts: V3AppOptions = {}): {
     return c.json({
       total: facets.total,
       markets: facets.markets,
-      contentTypes: facets.contentTypes,
-      families: facets.families,
-      authTiers: facets.authTiers,
+      executionModes: facets.executionModes,
+      investmentPhilosophies: facets.investmentPhilosophies,
       accessTiers: facets.accessTiers,
       assetClasses: facets.assetClasses,
     });
@@ -1805,8 +1623,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         assetClass: (facets.get("asset_class") ?? [])[0] ?? "n/a",
       },
       audit: {
-        verdict: obj.content_type === "tool" ? "tool" : "keep",
-        contentType: obj.content_type,
+        executionMode: obj.execution_mode,
+        accessTier: obj.access_tier,
         included: true,
         softHidden: false,
       },
@@ -1874,11 +1692,10 @@ export function createV3App(opts: V3AppOptions = {}): {
       { status: 200, latencyMs: Date.now() - t0 },
     );
     const rawAccess = parseJsonSafe<Record<string, unknown> | null>(
-      resolved.version.access_profile_json,
+      resolved.version.access_profile,
       null,
     );
-    const authTier = resolved.obj.auth_tier;
-    const required = authTier === "yes";
+    const required = resolved.obj.external_api_required;
     const envVars = (getFacetsForObject(db, resolved.obj.object_id, resolved.version.version_id).get("env_var") ?? []).slice().sort();
 
     const rawExt = (rawAccess?.external_api && typeof rawAccess.external_api === "object")
@@ -1900,7 +1717,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         evidence.unshift({ kind: "env-key", detail: envVars.join(", ") });
       }
       if (evidence.length === 0) {
-        evidence.push({ kind: "decision-api", detail: "API required: Must (auth_tier=yes)" });
+        evidence.push({ kind: "access-tier", detail: `Credential required (accessTier=${resolved.obj.access_tier})` });
       }
     }
 
@@ -1911,10 +1728,9 @@ export function createV3App(opts: V3AppOptions = {}): {
     const access: Record<string, unknown> = {
       ...(rawAccess ?? {}),
       schema_version: "skill-access@1",
-      auth_tier: authTier,
       external_api: { required, evidence },
       domains,
-      ...(rawAccess ? {} : { data_sources: [], pip: [], npm: [], scanned_by: "v3-auth-tier" }),
+      ...(rawAccess ? {} : { data_sources: [], pip: [], npm: [], scanned_by: "v4-clean" }),
     };
     return c.json({ skillId: resolved.version.skill_id, access });
   });

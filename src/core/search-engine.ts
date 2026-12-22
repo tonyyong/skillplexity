@@ -8,10 +8,8 @@ import {
 
 export interface SearchFilters {
   market?: string;
-  contentType?: string;
   executionMode?: string;
-  family?: string;
-  authTier?: string;
+  investmentPhilosophy?: string;
   accessTier?: string;
   assetClass?: string;
   language?: string;
@@ -36,8 +34,7 @@ export interface SearchDocumentSummary {
   objectId: string;
   name: string;
   summary: string;
-  contentType: string;
-  authTier: string;
+  executionMode: string;
   accessTier?: string;
   language?: string;
   lastUpdated?: string;
@@ -54,7 +51,7 @@ export interface SearchDocumentSummary {
   cardDistilledMd?: string;
   markets: string[];
   assetClasses: string[];
-  families?: string[];
+  investmentPhilosophy?: string[];
   dataProviders?: string[];
   tags: string[];
   envVars: string[];
@@ -72,11 +69,10 @@ export function formatVerifyCandidateLine(index: number, doc: SearchDocumentSumm
       .trim()
       .slice(0, maxLen);
   const tags: string[] = [];
-  if (doc.cardMode) {
-    tags.push(`mode=${clean(doc.cardMode, 24)}`);
+  const mode = doc.cardMode || doc.executionMode;
+  if (mode) {
+    tags.push(`mode=${clean(mode, 24)}`);
     if (doc.cardDataInput) tags.push(`data=${clean(doc.cardDataInput, 24)}`);
-  } else {
-    tags.push(clean(doc.contentType, 24));
   }
   if (typeof doc.scriptsCount === "number" && Number.isFinite(doc.scriptsCount) && doc.scriptsCount >= 0) {
     tags.push(`scripts=${Math.trunc(doc.scriptsCount)}`);
@@ -96,7 +92,7 @@ export function formatVerifyCandidateLine(index: number, doc: SearchDocumentSumm
   if (doc.assetClasses.length > 0) {
     tags.push(`asset=${doc.assetClasses.slice(0, 5).map((a) => clean(a, 16)).join(",")}`);
   }
-  const phil = (doc.families ?? []).map((f) => clean(f, 20)).filter((f) => f.length > 0 && f !== "Neutral").slice(0, 3);
+  const phil = (doc.investmentPhilosophy ?? []).map((f) => clean(f, 20)).filter((f) => f.length > 0 && f !== "Neutral").slice(0, 3);
   if (phil.length > 0) {
     tags.push(`phil=${phil.join(",")}`);
   }
@@ -533,8 +529,6 @@ export class HybridSearchEngine {
   private readonly inFlightBuilds = new Map<string, Promise<{ session: CachedSearchSession; stage1Ms: number }>>();
   private readonly queryEmbedCache = new Map<string, { vec: Float32Array; at: number }>();
 
-  private readonly isV4Schema: boolean;
-
   constructor(
     db: DatabaseSync,
     client: GeminiV3Client,
@@ -544,14 +538,6 @@ export class HybridSearchEngine {
     this.db = db;
     this.client = client;
     this.config = { ...DEFAULT_SEARCH_CONFIG, ...config };
-    let v4 = false;
-    try {
-      const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value?: string } | undefined;
-      v4 = row?.value === "v4-clean";
-    } catch {
-      v4 = false;
-    }
-    this.isV4Schema = v4;
     for (const d of docs) {
       this.docsById.set(d.objectId, d);
       this.entityTermsById.set(d.objectId, extractDocEntityTerms(d));
@@ -564,9 +550,7 @@ export class HybridSearchEngine {
       query.trim().toLowerCase(),
       filters.market ?? "",
       filters.executionMode ?? "",
-      filters.contentType ?? "",
-      filters.family ?? "",
-      filters.authTier ?? "",
+      filters.investmentPhilosophy ?? "",
       filters.accessTier ?? "",
       filters.assetClass ?? "",
       filters.language ?? "",
@@ -594,9 +578,7 @@ export class HybridSearchEngine {
     const hasFilter = Boolean(
       filters.market ||
         filters.executionMode ||
-        filters.contentType ||
-        filters.family ||
-        filters.authTier ||
+        filters.investmentPhilosophy ||
         filters.accessTier ||
         filters.assetClass ||
         filters.language ||
@@ -604,70 +586,23 @@ export class HybridSearchEngine {
     );
     if (!hasFilter) return null;
 
-    if (this.isV4Schema) {
-      const allowed = new Set<string>();
-      for (const doc of this.allDocs) {
-        if (filters.executionMode && doc.cardMode !== filters.executionMode) continue;
-        if (filters.contentType && doc.contentType !== filters.contentType) continue;
-        if (filters.authTier && doc.authTier !== filters.authTier) continue;
-        if (filters.accessTier && doc.accessTier !== filters.accessTier) continue;
-        if (filters.language && doc.language !== filters.language) continue;
-        if (cutoffIso && (!doc.lastUpdated || doc.lastUpdated < cutoffIso)) continue;
-        if (filters.market && !doc.markets.includes(filters.market)) continue;
-        if (filters.assetClass && !doc.assetClasses.includes(filters.assetClass)) continue;
-        if (filters.family && !(doc.families ?? []).includes(filters.family)) continue;
-        allowed.add(doc.objectId);
+    const allowed = new Set<string>();
+    for (const doc of this.allDocs) {
+      if (filters.executionMode && (doc.cardMode || doc.executionMode) !== filters.executionMode) continue;
+      if (filters.accessTier && doc.accessTier !== filters.accessTier) continue;
+      if (filters.language && doc.language !== filters.language) continue;
+      if (cutoffIso && (!doc.lastUpdated || doc.lastUpdated < cutoffIso)) continue;
+      if (filters.market && !doc.markets.includes(filters.market)) continue;
+      if (filters.assetClass && !doc.assetClasses.includes(filters.assetClass)) continue;
+      if (
+        filters.investmentPhilosophy &&
+        !(doc.investmentPhilosophy ?? []).includes(filters.investmentPhilosophy)
+      ) {
+        continue;
       }
-      return allowed;
+      allowed.add(doc.objectId);
     }
-
-    const clauses: string[] = [];
-    const params: string[] = [];
-    if (filters.executionMode) {
-      const mappedLegacy =
-        filters.executionMode === "runnable_script"
-          ? "tool"
-          : filters.executionMode === "methodology_guide"
-            ? "knowledge"
-            : filters.executionMode === "api_or_cli_guide"
-              ? "hybrid"
-              : filters.executionMode;
-      clauses.push("o.content_type = ?");
-      params.push(mappedLegacy);
-    } else if (filters.contentType) {
-      clauses.push("o.content_type = ?");
-      params.push(filters.contentType);
-    }
-    if (filters.authTier) {
-      clauses.push("o.auth_tier = ?");
-      params.push(filters.authTier);
-    }
-    if (filters.accessTier) {
-      clauses.push("o.access_pricing = ?");
-      params.push(filters.accessTier);
-    }
-    if (filters.language) {
-      clauses.push("o.language = ?");
-      params.push(filters.language);
-    }
-    if (cutoffIso) {
-      clauses.push("o.last_updated >= ?");
-      params.push(cutoffIso);
-    }
-    const addFacet = (facetType: string, value: string | undefined): void => {
-      if (!value) return;
-      clauses.push(
-        `EXISTS (SELECT 1 FROM object_facets f WHERE f.object_id = o.object_id AND f.facet_type = ? AND f.value = ?)`,
-      );
-      params.push(facetType, value);
-    };
-    addFacet("market", filters.market);
-    addFacet("family", filters.family);
-    addFacet("asset_class", filters.assetClass);
-
-    const sql = `SELECT o.object_id FROM objects o WHERE ${clauses.join(" AND ")}`;
-    const rows = this.db.prepare(sql).all(...params) as { object_id: string }[];
-    return new Set(rows.map((r) => r.object_id));
+    return allowed;
   }
 
   private async buildPool(query: string, filters: SearchFilters): Promise<{ pool: PoolCandidate[]; stage1Ms: number }> {

@@ -23,14 +23,14 @@ Read [HTTP API](api.md), [architecture](architecture.md), [deployment](deploymen
 | A SkillHub URL returned 405. Some listing IDs are URLs. | Separate a display page, a provider identifier, and a version selector. Do not infer an install command from the last path segment. |
 | Two different versions of one object both displayed `1.0.0`, and `daily-refresh.ts` deduplicated `object_sources` by `(object_id, platform, url)` without `version_id`. | Join sources using both `object_id` and `version_id`, and scope `daily-refresh.ts` source deduplication by `(version_id, platform, url)` so upgraded versions retain version-bound source rows. Labels are for display only. |
 | A sampled public `/skills/:id/file` request could unzip companion files from storage without gating. | Serve only the primary skill document (`object_versions.skill_md` / `entry_path`) and read-only directory tree from SQLite by default; gate non-primary companion-file extraction on `/skills/:id/file` (`403`) before any storage read unless `ENABLE_FILE_INSPECTION=true`, and expose `fileInspectionEnabled` in `/health` so the SPA renders companion rows read-only when disabled. |
-| `resolveObjectAndVersion` falls back to legacy/skill IDs and conflates missing objects with mismatched versions; `/skills/:id/access` synthesizes empty `[]` arrays when unscanned. | Implement a strict canonical lookup in `src/server/install.ts` with explicit `unknown_object` / `unknown_version` errors and exclusion rechecks; on Clean-Slate v4 databases project `skill-card@1` live from canonical columns (`projectSkillCardFromV4`), and on legacy v3 databases read `object_versions.access_profile_json` directly when unscanned. |
+| `resolveObjectAndVersion` falls back to legacy/skill IDs and conflates missing objects with mismatched versions; `/skills/:id/access` synthesizes empty `[]` arrays when unscanned. | Implement a strict canonical lookup in `src/server/install.ts` with explicit `unknown_object` / `unknown_version` errors and exclusion rechecks; project `skill-card@1` live from canonical Clean-Slate v4 columns (`projectSkillCardFromV4`). |
 | Global wildcard `cors()` and `src/server/index.ts` lack `/mcp` Origin enforcement, `Mcp-Session-Id` exposure, `x-forwarded-proto` awareness, and client-disconnect `AbortSignal` propagation. | Scope wildcard CORS away from `/mcp`, enforce Origin validation on `/mcp`, and upgrade the `node:http` bridge in `src/server/index.ts`. |
 
 These were point-in-time metadata and code audits. Use synthetic fixtures in CI and run Gate 0 against an authorized production snapshot to measure real corpus coverage.
 
 ## Request flow
 
-1. The agent maps explicit constraints to filters and keeps the task in the query. For the example, use `market=US`, `accessTier=free`, and `authTier=no`. Leave unstated constraints unset. A preference can guide ranking without becoming a mandatory filter.
+1. The agent maps explicit constraints to filters and keeps the task in the query. For the example, use `market=US` and `accessTier=free`. Leave unstated constraints unset. A preference can guide ranking without becoming a mandatory filter.
 2. Search once. Preserve server order, show up to three matches, and explain any uncertainty. A summary mentioning financial reports alone does not prove multi-year comparison. Never relax a hard constraint silently.
 3. Resolve the chosen object and exact version for the target agent. Probe only candidate sources for this version. If none qualifies, show the reason and offer the next candidate.
 4. Display the publisher, page, version, known access requirements, license when present, target agent, and local scope. Ask before installing. On refusal, stop. When no terminal is available, give the reviewed handoff to the user.
@@ -45,7 +45,7 @@ Use one canonical HTTPS origin (edge reverse proxies on alternate hostnames shou
 ```sh
 curl -G https://skillplexity.com/api/objects/search \
   --data-urlencode 'q=Compare three years of 10-K financial ratios' \
-  --data 'market=US&accessTier=free&authTier=no&limit=5&page=1'
+  --data 'market=US&accessTier=free&limit=5&page=1'
 ```
 
 `GET /api/objects/search` and `GET /objects/search` share the exact same handler and rate-limit bucket. The primary version is the first entry in the current search card (`versions[0].versionId`). Later entries may be synthetic placeholders such as `v2`. Obtain real alternative version IDs from `GET /api/objects/:objectId` (shared with `GET /objects/:objectId`). Pass the selected identity forward even if the primary changes between calls. Hybrid `total` counts verified results so far. Page with `hasMore`. On `abstained`, return an empty shortlist with a suggestion to refine the task. FTS-only results can lack `likelihood`. Never invent a score.
@@ -56,7 +56,7 @@ curl -G https://skillplexity.com/api/objects/search \
 
 (Also aliased at `GET /objects/:objectId/install` with identical behavior.)
 
-Require a canonical `objectId` present in `objects` (never fall back to `skill_id` or `legacy_id_map`). An omitted `versionId` selects `objects.primary_version_id`. An explicit `versionId` must belong to this object in `object_versions`. Accept one optional `agent` from `codex`, `claude-code`, `gemini-cli`, `openclaw`, `antigravity`, `cursor`, `windsurf`, `opencode`, `github-copilot`, `hermes-agent`, or `pi`. With no `agent`, return a safe validated page (`link_only`, reason `agent_required`) and ask the client to choose a target before requesting a command. Reject empty, repeated, or unknown query parameters with HTTP `400`. Accept no user-supplied URL, executable, directory, or shell text.
+Require a canonical `objectId` present in `objects` (never fall back to `skill_id` or aliases). An omitted `versionId` selects `objects.primary_version_id`. An explicit `versionId` must belong to this object in `object_versions`. Accept one optional `agent` from `codex`, `claude-code`, `gemini-cli`, `openclaw`, `antigravity`, `cursor`, `windsurf`, `opencode`, `github-copilot`, `hermes-agent`, or `pi`. With no `agent`, return a safe validated page (`link_only`, reason `agent_required`) and ask the client to choose a target before requesting a command. Reject empty, repeated, or unknown query parameters with HTTP `400`. Accept no user-supplied URL, executable, directory, or shell text.
 
 Example with synthetic data and a successful provider check:
 
@@ -103,7 +103,7 @@ Error body format: `{"error":{"code":"unknown_version","message":"Version does n
 
 ## Source resolution
 
-Build a shared resolver in `src/server/install.ts` used by both REST and MCP. Use a strict canonical lookup directly against `objects` and `object_versions` (never reusing the legacy fallback in `resolveObjectAndVersion`), and query `object_sources` with both `object_id` and `version_id`. Never fall back to other versions' sources for installation. Exclude rows with `version_id IS NULL` from command generation. Recheck catalog membership (`objects`) and takedown exclusions (`excluded_fingerprints` and `data/opt-out-sources.json`) on every request before using cached provider evidence. Clean-Slate v4 projects `skill-card@1` dynamically from canonical columns (`object_versions`); legacy v3 databases keep three nullable cache columns (`static_facts_json`, `llm_semantics_json`, and `skill_card_json`).
+Build a shared resolver in `src/server/install.ts` used by both REST and MCP. Use a strict canonical lookup directly against `objects` and `object_versions` (never reusing the legacy fallback in `resolveObjectAndVersion`), and query `object_sources` with both `object_id` and `version_id`. Never fall back to other versions' sources for installation. Exclude rows with `version_id IS NULL` from command generation. Recheck catalog membership (`objects`) and takedown exclusions (`excluded_fingerprints` and `data/opt-out-sources.json`) on every request before using cached provider evidence. Clean-Slate v4 projects `skill-card@1` dynamically from canonical columns (`object_versions`).
 
 To ensure multi-version updates on version-invariant platforms (ClawHub, SkillHub, branch-based SkillsMP) always retain version-scoped source rows, `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)` and computes `objects.source_count` from distinct `(platform, url)` pairs. SkillHub ingestion, repair, and storage paths additionally collapse `clawhub_<handle>` / `<handle>` alias pairs to a single canonical URL (preferring the `clawhub_`-prefixed form), enforce alias-symmetric takedown/exclusion matching across both `skillhub.cn/skills/...` and `api.skillhub.cn/...`, and downgrade slugs shared by multiple SkillHub publishers (across any tracked version, including legacy unnamespaced `/skills/<slug>` entries) to link-only (`command: null`) in both `skill-card@1` and `packages/cli` native install projections while strictly rejecting malformed ports, credentials, query/hash fragments, and dot-traversal segments.
 
@@ -151,7 +151,7 @@ Two read-only tools:
 
 Implementation rules for MCP tools:
 * Invoke the shared in-process search handler directly (never calling the public host over the network).
-* On Clean-Slate v4 databases, project `skill-card@1` dynamically via `projectSkillCardFromV4` from canonical columns (falling back on legacy v3 databases to stored `skill_card_json` or static extraction plus `llm_semantics_json`), separating secret `credentials` from filtered user-facing `configEnvVars` and recording `externalDependencies`.
+* Project `skill-card@1` dynamically via `projectSkillCardFromV4` from canonical Clean-Slate v4 columns, separating secret `credentials` from filtered user-facing `configEnvVars` and recording `externalDependencies`.
 * Exclude file manifests (`file_tree` / `file_tree_json`), `zip_key`, internal storage paths, raw scanner evidence, and raw `SKILL.md` text from all tool outputs.
 * Keep MCP protocol/transport errors (invalid JSON-RPC, bad method, bad Origin, HTTP `429` ingress rate limit with `Retry-After`) distinct from MCP tool execution errors (`isError: true` on unknown object/version).
 

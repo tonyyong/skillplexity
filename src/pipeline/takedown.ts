@@ -2,11 +2,10 @@ import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { openV3Db, resolveV3DbPath } from "../core/db.js";
+import { resolveV3DbPath } from "../core/db.js";
 import { packagesDirPath } from "../crawlers/package-store.js";
-import { hasTable, isV4CleanDb, openV4Db } from "../core/schema-v4.js";
+import { hasTable, openV4Db } from "../core/schema-v4.js";
 import { expandSkillHubExclusionAliases } from "../core/skill-card.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
 
@@ -53,18 +52,8 @@ export function executeTakedown(opts: {
   const dbPath = opts.dbPath ?? resolveV3DbPath();
   const optOutPath = opts.optOutPath ?? DEFAULT_OPT_OUT_PATH;
   const packagesDir = opts.packagesDir ?? packagesDirPath();
-  let detectV4 = false;
-  if (fs.existsSync(dbPath)) {
-    const probe = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      detectV4 = isV4CleanDb(probe);
-    } finally {
-      probe.close();
-    }
-  }
-  const db = detectV4 ? openV4Db(dbPath, false) : openV3Db(dbPath, false);
-  const hasLegacyIdMap = !detectV4 && hasTable(db, "legacy_id_map");
-  const hasSkillAliases = detectV4 && hasTable(db, "skill_aliases");
+  const db = openV4Db(dbPath, false);
+  const hasSkillAliases = hasTable(db, "skill_aliases");
   const verCols = new Set(
     (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
   );
@@ -84,13 +73,6 @@ export function executeTakedown(opts: {
     .prepare("SELECT object_id FROM object_versions WHERE skill_id = ?")
     .all(needle) as { object_id: string }[];
   for (const r of byVerSkill) targetIds.add(r.object_id);
-
-  if (hasLegacyIdMap) {
-    const byLegacy = db
-      .prepare("SELECT object_id FROM legacy_id_map WHERE skill_id = ?")
-      .all(needle) as { object_id: string }[];
-    for (const r of byLegacy) targetIds.add(r.object_id);
-  }
 
   if (hasSkillAliases) {
     const byAlias = db
@@ -222,14 +204,6 @@ export function executeTakedown(opts: {
           if (ar.skill_id) objSkillIds.add(ar.skill_id);
         }
       }
-      if (hasLegacyIdMap) {
-        const legRows = db
-          .prepare("SELECT skill_id FROM legacy_id_map WHERE object_id = ?")
-          .all(objectId) as { skill_id: string | null }[];
-        for (const lr of legRows) {
-          if (lr.skill_id) objSkillIds.add(lr.skill_id);
-        }
-      }
 
       for (const sid of objSkillIds) {
         insExcluded.run(
@@ -252,9 +226,6 @@ export function executeTakedown(opts: {
       }
 
       db.prepare("DELETE FROM objects_fts WHERE object_id = ?").run(objectId);
-      if (hasLegacyIdMap) {
-        db.prepare("DELETE FROM legacy_id_map WHERE object_id = ?").run(objectId);
-      }
       db.prepare("DELETE FROM objects WHERE object_id = ?").run(objectId);
     }
 

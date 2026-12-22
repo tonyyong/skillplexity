@@ -6,7 +6,6 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "../core/env.js";
-import { accessProfileFor } from "../access/sidecar.js";
 import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import type { CanonicalSkill, PackageFile, SkillObject } from "../identity/types.js";
 import { GeminiV3Client, mapWithConcurrency, quantizeInt8 } from "../core/gemini-client.js";
@@ -15,6 +14,7 @@ import {
   buildV4EmbeddingDocument,
   computeObjectStars,
   detectSkillLanguage,
+  hasV4SchemaMeta,
   isV4CleanDb,
   MAX_OBJECT_AUTHOR_CHARS,
   MAX_OBJECT_NAME_CHARS,
@@ -109,7 +109,7 @@ function normalizeExclusionUrl(raw: string): string {
 }
 
 function resolveRefreshTargetDbPath(): string {
-  const override = process.env.SKILLS_DB_PATH?.trim() || process.env.SKILLS_V3_DB_PATH?.trim();
+  const override = process.env.SKILLS_DB_PATH?.trim();
   const target = path.resolve(override || DEFAULT_V3_DB_PATH);
   const demoResolved = path.resolve(DEMO_DB_PATH);
   let realTarget = target;
@@ -504,6 +504,16 @@ function buildVersionPayloads(
     if (!chosen) continue;
     const ext = extractSkillPackage(chosen);
     const fm = extractFrontmatterSignals(ext.skillMd);
+    const pkgSource = chosen.package?.source;
+    const pkgSrc = pkgSource
+      ? chosen.provenance.sources.find(
+          (s) =>
+            s.platform === pkgSource.platform &&
+            (!pkgSource.url || s.url === pkgSource.url),
+        )
+      : undefined;
+    const freshMdSha = pkgSrc?.skillMdSha256 ?? chosen.provenance.sources.find((s) => s.skillMdSha256)?.skillMdSha256 ?? null;
+    const freshPkgSha = pkgSrc?.packageSha ?? chosen.provenance.sources.find((s) => s.packageSha)?.packageSha ?? null;
     out.push({
       versionId: v.versionId,
       skill: chosen,
@@ -516,8 +526,8 @@ function buildVersionPayloads(
       publishedAt: v.publishedAt ?? "",
       selectionReason: v.selectionReason ?? "",
       downloads: v.downloads,
-      skillMdSha256: v.skillMdSha256 ?? sha256Text(ext.skillMd),
-      packageSha256: v.packageSha256,
+      skillMdSha256: freshMdSha ?? v.skillMdSha256 ?? sha256Text(ext.skillMd),
+      packageSha256: freshPkgSha ?? v.packageSha256,
       cleanPackageSha256: computeCleanPackageSha256(ext.files),
       frontmatterName: fm.name,
       homepageUrl: fm.homepage,
@@ -747,16 +757,18 @@ export async function syncIncrementalObjects(opts: {
   const dbPath = resolveRefreshTargetDbPath();
   if (fs.existsSync(dbPath)) {
     const probe = new DatabaseSync(dbPath, { readOnly: true });
-    const v4Ready = isV4CleanDb(probe);
+    const hasMeta = hasV4SchemaMeta(probe);
     probe.close();
-    if (!v4Ready) {
-      throw new Error(
-        `Target database ${dbPath} is not in v4-clean schema. Run "npm run migrate-v4" before running daily-refresh-v4.`,
-      );
+    if (!hasMeta) {
+      throw new Error(`Target database ${dbPath} is not in v4-clean schema.`);
     }
   }
 
   const db = openV4Db(dbPath, false);
+  if (!isV4CleanDb(db)) {
+    db.close();
+    throw new Error(`Target database ${dbPath} is not in v4-clean schema.`);
+  }
   const corpusBefore = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
   const { views: existingViews, byObjectId, knownCleanShasByObj, knownMdShasByObj } =
     loadExistingV4Views(db);
@@ -808,14 +820,9 @@ export async function syncIncrementalObjects(opts: {
       for (const lid of v.legacySkillIds) coveredSkillIds.add(lid);
     }
   }
-  let unmappedSkillsCount = 0;
   for (const [sid, skill] of skillsById) {
     if (coveredSkillIds.has(sid)) continue;
     incomingObjects.push(synthesizeSkillObject(skill));
-    unmappedSkillsCount += 1;
-  }
-  if (unmappedSkillsCount > 0) {
-    console.log(`[daily-v4] Picked up ${unmappedSkillsCount} direct skills rows not in legacy skill_objects`);
   }
 
   interface Candidate {
@@ -1521,6 +1528,13 @@ export async function syncIncrementalObjects(opts: {
   );
 
   const pkgDir = packagesDirPath();
+  const referencedZipRealpaths = new Set<string>();
+  for (const row of db
+    .prepare("SELECT DISTINCT zip_key FROM object_versions WHERE zip_key IS NOT NULL")
+    .all() as { zip_key: string }[]) {
+    const resolved = resolvePackageZipFile(row.zip_key, pkgDir);
+    if (resolved) referencedZipRealpaths.add(resolved);
+  }
   const bucket = getGcsBucketName();
   const uploadedZips: string[] = [];
   const uploadedZipSet = new Set<string>();
@@ -1532,6 +1546,7 @@ export async function syncIncrementalObjects(opts: {
   let totalPurged = 0;
   let attachedAsVersion = 0;
   let totalRetryLater = 0;
+  let deferredDeletedLocalZips = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
 
@@ -1564,10 +1579,6 @@ export async function syncIncrementalObjects(opts: {
 
     await mapWithConcurrency(batch, extractConcurrency, async (c) => {
       const pv = c.primaryVer;
-      if (pv.ext.skillMd.trim().length < 80) {
-        batchPurged.push({ c, reason: "empty-or-tiny-skill-md", invProb: null, subProb: null });
-        return;
-      }
       const hasMdEntry = Boolean(pv.ext.entryPath && /\.md(?:own)?$/i.test(pv.ext.entryPath));
       const entryIsRawCode = Boolean(pv.ext.entryPath && RAW_CODE_EXT_RE.test(pv.ext.entryPath));
       const allSourcesRawCode =
@@ -1583,6 +1594,47 @@ export async function syncIncrementalObjects(opts: {
         batchPurged.push({ c, reason: "non_markdown_source_code_file", invProb: 0, subProb: 0 });
         return;
       }
+
+      const localZip = resolvePackageZipFile(pv.ext.zipPath, pkgDir);
+      let rawEntries = null;
+      if (localZip) {
+        try {
+          rawEntries = readPackageTextEntriesFromZip(localZip, pv.skill.package?.rootDir ?? "");
+        } catch {
+          rawEntries = null;
+        }
+      }
+      if (!rawEntries || rawEntries.length === 0) {
+        if (localZip && fs.existsSync(localZip) && !referencedZipRealpaths.has(localZip)) {
+          try {
+            fs.unlinkSync(localZip);
+            deferredDeletedLocalZips += 1;
+          } catch {
+          }
+        }
+        console.warn(`[daily-v4] Deferring "${c.obj.name}" (${c.obj.objectId}): package archive missing or unreadable; will retry next run`);
+        batchRetryLater += 1;
+        return;
+      }
+      if (
+        !localZip ||
+        !verifyPackageZipIntegrity(localZip, {
+          rootDir: pv.skill.package?.rootDir ?? "",
+          entryPath: pv.ext.entryPath,
+          packageSha256: pv.packageSha256,
+          skillMdSha256: pv.skillMdSha256,
+        })
+      ) {
+        console.warn(`[daily-v4] Deferring "${c.obj.name}" (${c.obj.objectId}): package archive failed integrity check; will retry next run`);
+        batchRetryLater += 1;
+        return;
+      }
+      const zipEntries = rawEntries;
+
+      if (pv.ext.skillMd.trim().length < 80) {
+        batchPurged.push({ c, reason: "empty-or-tiny-skill-md", invProb: null, subProb: null });
+        return;
+      }
       const scriptFileCount = countScriptsInFiles(pv.ext.files);
       if (
         pv.ext.packageCompleteness === "complete" &&
@@ -1593,25 +1645,6 @@ export async function syncIncrementalObjects(opts: {
         return;
       }
 
-      const accessProfile = accessProfileFor(pv.skill.id);
-      const localZip = resolvePackageZipFile(pv.ext.zipPath, pkgDir);
-      let zipEntries = null;
-      if (
-        localZip &&
-        verifyPackageZipIntegrity(localZip, {
-          rootDir: pv.skill.package?.rootDir ?? "",
-          entryPath: pv.ext.entryPath,
-          packageSha256: pv.packageSha256,
-          skillMdSha256: pv.skillMdSha256,
-        })
-      ) {
-        try {
-          zipEntries = readPackageTextEntriesFromZip(localZip, pv.skill.package?.rootDir ?? "");
-        } catch {
-          zipEntries = null;
-        }
-      }
-
       const detLang = detectSkillLanguage(c.obj.name, pv.ext.skillMd);
       const { staticFacts, promptContext } = extractStaticFacts({
         name: c.obj.name,
@@ -1620,7 +1653,6 @@ export async function syncIncrementalObjects(opts: {
         entryPath: pv.ext.entryPath,
         zipEntries,
         fileTreeJson: JSON.stringify(pv.ext.files),
-        accessProfileJson: accessProfile ? JSON.stringify(accessProfile) : null,
       });
 
       const packed = packFullPackageForLlm({
@@ -2052,6 +2084,10 @@ export async function syncIncrementalObjects(opts: {
             rawZipKey && verifiedVersionZipKeys.has(versionZipVerificationKey(targetObjectId, v.versionId, rawZipKey))
               ? rawZipKey
               : null;
+          if (zipKey) {
+            const resolvedCommittedZip = resolvePackageZipFile(zipKey, pkgDir);
+            if (resolvedCommittedZip) referencedZipRealpaths.add(resolvedCommittedZip);
+          }
           if (existingPrimaryRow && v.versionId === existingPrimaryRow.primary_version_id) {
             continue;
           }
@@ -2471,7 +2507,7 @@ export async function syncIncrementalObjects(opts: {
     refreshedMetadata,
     skippedExcluded,
     uploadedZips,
-    deletedLocalZips,
+    deletedLocalZips: deletedLocalZips + deferredDeletedLocalZips,
     reportId,
   };
 }
@@ -2496,10 +2532,10 @@ async function main(): Promise<void> {
   }
 
   if (!skipCrawl) {
-    runStep("1-2/5 crawl + metadata + packages + access", "npx", [
+    runStep("1-2/5 crawl + metadata + packages", "npx", [
       "tsx",
       "src/pipeline/daily-crawl.ts",
-      "--only=crawl-skillhub,crawl-clawhub,crawl-investment,crawl-modelscope,crawl-skillssh,crawl-agentskill,refresh-metadata,backfill-packages,scan-access",
+      "--only=crawl-skillhub,crawl-clawhub,crawl-investment,crawl-modelscope,crawl-skillssh,crawl-agentskill,refresh-metadata,backfill-packages",
     ]);
   }
 

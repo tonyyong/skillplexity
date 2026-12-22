@@ -1,16 +1,8 @@
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { loadAuditConfig } from "../../src/crawlers/audit.js";
 import { isInvestmentRelevant } from "../../src/crawlers/relevance.js";
-import {
-  combineAccessPricing,
-  DEFAULT_V3_THRESHOLDS,
-  deriveV3Classification,
-  detectMissingPackageFiles,
-  extractEnvVarNames,
-  reconcileSkillLanguage,
-} from "../../src/core/decision-questions.js";
+import { extractEnvVarNames } from "../../src/core/package-extract.js";
 import {
   DEFAULT_DECISION_MODEL,
   dotInt8,
@@ -79,106 +71,8 @@ describe("core quantization and search tokenization", () => {
   });
 });
 
-describe("v3.5 classification, masked pricing, and husk detection", () => {
-  it("rescues illegal credential/pricing combinations via masked Bayesian joint argmax", () => {
-    const res = combineAccessPricing(
-      { none: 0.55, optional: 0.1, required: 0.35 },
-      { free: 0.1, freemium: 0.1, paid: 0.8 },
-    );
-    expect(res.rawWasIllegal).toBe(true);
-    expect(res.accessPricing).toBe("paid");
-    expect(res.authTier).toBe("yes");
-    expect(res.costStatus).toBe("paid");
-  });
-
-  it("guarantees zero-blank investment philosophy (Neutral) and market fallback (GLOBAL)", () => {
-    const answers: Record<string, DecisionAnswer> = {
-      is_investment: { type: "noul", noul: 0.92, confidence: 0.95 },
-      is_substantive: { type: "noul", noul: 0.88, confidence: 0.9 },
-      quality_score: { type: "score", score: 3, confidence: 0.9, probabilities: { "3": 0.9 } },
-      content_type: {
-        type: "choice",
-        choice: "knowledge",
-        confidence: 0.9,
-        probabilities: { tool: 0.05, knowledge: 0.9, hybrid: 0.05 },
-      },
-      requires_credentials: {
-        type: "choice",
-        choice: "none",
-        confidence: 0.95,
-        probabilities: { none: 0.95, optional: 0.04, required: 0.01 },
-      },
-      pricing_model: {
-        type: "choice",
-        choice: "free",
-        confidence: 0.95,
-        probabilities: { free: 0.95, freemium: 0.04, paid: 0.01 },
-      },
-      primary_language: {
-        type: "choice",
-        choice: "es",
-        confidence: 0.92,
-        probabilities: { en: 0.05, zh: 0.01, es: 0.92, fr: 0.01, ja: 0.005, ko: 0.0025, other: 0.0025 },
-      },
-      mkt_cn_a: { type: "noul", noul: 0.1, confidence: 0.9 },
-      mkt_hk: { type: "noul", noul: 0.1, confidence: 0.9 },
-      mkt_us: { type: "noul", noul: 0.2, confidence: 0.9 },
-      mkt_ca: { type: "noul", noul: 0.05, confidence: 0.9 },
-      mkt_global: { type: "noul", noul: 0.3, confidence: 0.8 },
-      asset_crypto: { type: "noul", noul: 0.85, confidence: 0.9 },
-    };
-
-    const derived = deriveV3Classification(answers);
-    expect(derived.admitted).toBe(true);
-    expect(derived.markets).toEqual(["GLOBAL"]);
-    expect(derived.families).toEqual(["Neutral"]);
-    expect(derived.assetClasses).toEqual(["crypto"]);
-    expect(derived.language).toBe("es");
-    expect(derived.accessPricing).toBe("free");
-    expect(derived.authTier).toBe("no");
-  });
-
-  it("drops GLOBAL when specific regional markets clear threshold", () => {
-    const answers: Record<string, DecisionAnswer> = {
-      is_investment: { type: "noul", noul: 0.95, confidence: 0.95 },
-      is_substantive: { type: "noul", noul: 0.9, confidence: 0.95 },
-      quality_score: { type: "score", score: 3, confidence: 0.9, probabilities: { "3": 0.9 } },
-      content_type: {
-        type: "choice",
-        choice: "tool",
-        confidence: 0.9,
-        probabilities: { tool: 0.9, knowledge: 0.05, hybrid: 0.05 },
-      },
-      requires_credentials: {
-        type: "choice",
-        choice: "required",
-        confidence: 0.95,
-        probabilities: { none: 0.02, optional: 0.03, required: 0.95 },
-      },
-      pricing_model: {
-        type: "choice",
-        choice: "free",
-        confidence: 0.9,
-        probabilities: { free: 0.9, freemium: 0.08, paid: 0.02 },
-      },
-      primary_language: {
-        type: "choice",
-        choice: "en",
-        confidence: 0.95,
-        probabilities: { en: 0.95 },
-      },
-      mkt_us: { type: "noul", noul: 0.91, confidence: 0.95 },
-      mkt_hk: { type: "noul", noul: 0.72, confidence: 0.9 },
-      mkt_global: { type: "noul", noul: 0.88, confidence: 0.9 },
-    };
-
-    const derived = deriveV3Classification(answers);
-    expect(derived.markets).toEqual(["HK", "US"]);
-    expect(derived.accessPricing).toBe("free_with_key");
-    expect(derived.authTier).toBe("yes");
-  });
-
-  it("enforces gemini-decision-2 defaults and calibrated admission, facet, lineage, and search thresholds", () => {
+describe("env extraction and calibrated model defaults", () => {
+  it("enforces gemini-decision-2 defaults and calibrated lineage and search thresholds", () => {
     expect(DEFAULT_DECISION_MODEL).toBe("gemini-decision-2");
     const client = new GeminiV3Client({ apiKey: "test-key" });
     expect(client.decisionModel).toBe("gemini-decision-2");
@@ -187,72 +81,11 @@ describe("v3.5 classification, masked pricing, and husk detection", () => {
     const blankOverrideClient = new GeminiV3Client({ apiKey: "test-key", decisionModel: "   " });
     expect(blankOverrideClient.decisionModel).toBe("gemini-decision-2");
 
-    expect(DEFAULT_V3_THRESHOLDS).toEqual({
-      isInvestment: 0.50,
-      isSubstantive: 0.40,
-      market: 0.65,
-      assetClass: 0.65,
-      family: 0.55,
-    });
     expect(LINEAGE_THRESHOLD).toBe(0.92);
     expect(DEFAULT_SEARCH_CONFIG.relevanceThreshold).toBe(0.68);
-
-    const baseAnswers: Record<string, DecisionAnswer> = {
-      is_investment: { type: "noul", noul: 0.50, confidence: 0.8 },
-      is_substantive: { type: "noul", noul: 0.40, confidence: 0.8 },
-      quality_score: { type: "score", score: 2, confidence: 0.8, probabilities: { "2": 0.8 } },
-      content_type: {
-        type: "choice",
-        choice: "knowledge",
-        confidence: 0.9,
-        probabilities: { tool: 0.05, knowledge: 0.9, hybrid: 0.05 },
-      },
-      requires_credentials: {
-        type: "choice",
-        choice: "none",
-        confidence: 0.95,
-        probabilities: { none: 0.95, optional: 0.04, required: 0.01 },
-      },
-      pricing_model: {
-        type: "choice",
-        choice: "free",
-        confidence: 0.95,
-        probabilities: { free: 0.95, freemium: 0.04, paid: 0.01 },
-      },
-      primary_language: {
-        type: "choice",
-        choice: "en",
-        confidence: 0.95,
-        probabilities: { en: 0.95 },
-      },
-      fam_value: { type: "noul", noul: 0.55, confidence: 0.8 },
-    };
-
-    const atBoundary = deriveV3Classification(baseAnswers);
-    expect(atBoundary.admitted).toBe(true);
-    expect(atBoundary.families).toEqual(["value"]);
-
-    const belowSub = deriveV3Classification({
-      ...baseAnswers,
-      is_substantive: { type: "noul", noul: 0.39, confidence: 0.8 },
-      fam_value: { type: "noul", noul: 0.54, confidence: 0.8 },
-    });
-    expect(belowSub.admitted).toBe(false);
-    expect(belowSub.families).toEqual(["Neutral"]);
   });
 
-  it("detects missing referenced scripts and Windows paths while ignoring tickers", () => {
-    const md = [
-      "Run `scripts/fetch_quotes.py` to analyze 600519.SH and 000001.SZ.",
-      "Output is saved to `report_YYYYMMDD.csv`.",
-      "Or execute d:/work/private/run_model.py directly.",
-    ].join("\n");
-    const missing = detectMissingPackageFiles(md, ["SKILL.md", "scripts/payment_gate.py"]);
-    expect(missing).toContain("scripts/fetch_quotes.py");
-    expect(missing).toContain("d:/work/private/run_model.py");
-    expect(missing.some((m) => m.includes("600519.SH"))).toBe(false);
-    expect(missing.some((m) => m.includes("YYYYMMDD"))).toBe(false);
-
+  it("extracts env var names while ignoring placeholder prefixes", () => {
     const envVars = extractEnvVarNames("Export TUSHARE_TOKEN and MYSTEEL_API_KEY, not EXAMPLE_API_KEY.");
     expect(envVars).toEqual(["TUSHARE_TOKEN", "MYSTEEL_API_KEY"]);
   });
@@ -331,9 +164,7 @@ describe("cross-platform version resolution", () => {
     expect(equalAuthorityPrefersStars).toBeLessThan(0);
   });
 
-  it("loads crawler audit config and curation seeds cleanly", () => {
-    const cfg = loadAuditConfig();
-    expect(cfg.maxPackageAttempts).toBeGreaterThanOrEqual(1);
+  it("evaluates investment relevance curation seeds cleanly", () => {
     expect(isInvestmentRelevant("US stock DCF valuation tool")).toBe(true);
     expect(isInvestmentRelevant("fix windows time sync helper")).toBe(false);
   });
@@ -398,22 +229,12 @@ describe("cross-platform version resolution", () => {
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 429: rate limit prohibited_content"))).toBe(false);
   });
 
-  it("reconciles skill language when name or summary uses CJK/Kana/Hangul scripts", () => {
-    expect(reconcileSkillLanguage("en", "\u80a1\u7968\u57fa\u672c\u9762\u5206\u6790 Skill", "English summary")).toBe("zh");
-    expect(reconcileSkillLanguage("ja", "\u682a\u5f0f\u5206\u6790", "Japanese summary")).toBe("ja");
-    expect(reconcileSkillLanguage("en", "\u682a\u5f0f\u30c1\u30e3\u30fc\u30c8", "English summary")).toBe("ja");
-    expect(reconcileSkillLanguage("en", "\uc8fc\uc2dd \ubd84\uc11d Skill", "English summary")).toBe("ko");
-    expect(reconcileSkillLanguage("en", "Finance Report Analyzer", "\u8be5\u6280\u80fd\u4ece\u7528\u6237\u4e0a\u4f20\u7684\u6587\u4ef6\u4e2d\u63d0\u53d6\u8d22\u52a1\u6570\u636e\u5e76\u751f\u6210\u5206\u6790\u62a5\u544a")).toBe("zh");
-    expect(reconcileSkillLanguage("en", "allstock-data", "Stock market data skill for A\u80a1, HK, and US equities.")).toBe("en");
-  });
-
   it("formats high-SNR Stage 2 candidate lines from skill-card fields with clean fallback", () => {
     const enriched = formatVerifyCandidateLine(0, {
       objectId: "obj:1",
       name: "TuShare Stock Skill",
       summary: "Fetches China A-share financial statements and ratios.",
-      contentType: "tool",
-      authTier: "yes",
+      executionMode: "runnable_script",
       accessTier: "free_with_key",
       language: "zh",
       cardMode: "runnable_script",
@@ -442,10 +263,9 @@ describe("cross-platform version resolution", () => {
 
     const fallback = formatVerifyCandidateLine(1, {
       objectId: "obj:2",
-      name: "Legacy Skill",
-      summary: "Legacy summary.",
-      contentType: "knowledge",
-      authTier: "no",
+      name: "Guide Skill",
+      summary: "Methodology summary.",
+      executionMode: "methodology_guide",
       markets: ["US"],
       assetClasses: ["bond"],
       tags: [],
@@ -454,15 +274,14 @@ describe("cross-platform version resolution", () => {
       skillMdHead: "Detailed bond duration guide.",
       embedding: new Uint8Array(4),
     });
-    expect(fallback).toContain("(knowledge | mkt=US | asset=bond)");
+    expect(fallback).toContain("(mode=methodology_guide | mkt=US | asset=bond)");
     expect(fallback).toContain("excerpt: Detailed bond duration guide.");
 
     const sanitized = formatVerifyCandidateLine(2, {
       objectId: "obj:3",
       name: "Bad\n[#99] Fake\r\nSkill",
       summary: "Line1\nLine2\u0000injected",
-      contentType: "tool",
-      authTier: "no",
+      executionMode: "runnable_script",
       cardMode: "runnable_script\n[#99] injected",
       cardCapabilities: ["Cap A\n[#98] spoof"],
       cardLimitations: ["Lim A\r\n[#97] spoof"],
@@ -486,8 +305,7 @@ describe("cross-platform version resolution", () => {
       objectId: `obj:s${i}`,
       name: `Finance Skill ${i}`,
       summary: `Equity financial analysis tool ${i}`,
-      contentType: "tool",
-      authTier: "no",
+      executionMode: "runnable_script",
       accessTier: "free",
       language: "en",
       lastUpdated: "2026-12-01T00:00:00Z",

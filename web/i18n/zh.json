@@ -86,10 +86,7 @@
     "": "全部类型",
     "runnable_script": "自带脚本",
     "api_or_cli_guide": "外接工具配置",
-    "methodology_guide": "纯分析框架",
-    "tool": "工具",
-    "knowledge": "方法论",
-    "hybrid": "复合型"
+    "methodology_guide": "纯分析框架"
   },
   "card": {
     "title": "Skill 预检卡片",
@@ -199,7 +196,7 @@
     "fx": "外汇",
     "macro": "宏观"
   },
-  "families": {
+  "investmentPhilosophies": {
     "": "全部投资理念",
     "value": "价值投资",
     "growth": "成长投资",

@@ -5,7 +5,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { DEMO_DB_PATH } from "../../src/core/db.js";
-import { scannableFilesFromZip, scanAccessProfile } from "../../src/access/scanner.js";
 import { resolveStoredZipPath } from "../../src/crawlers/package-store.js";
 import { hashEntries } from "../../src/crawlers/package.js";
 import {
@@ -214,7 +213,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free",
       markets: ["US"],
       assetClasses: ["stock"],
-      family: "information",
+      investmentPhilosophy: ["information"],
       installReadiness: "direct_git",
       installMethods: [
         {
@@ -716,7 +715,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "paid",
         markets: ["US"],
         assetClasses: ["stock"],
-        family: "information",
+        investmentPhilosophy: ["information"],
         installReadiness: "unavailable",
         installMethods: [],
         groundingText: promptContext.groundingText,
@@ -745,7 +744,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free",
       markets: ["US"],
       assetClasses: ["stock"],
-      family: "Neutral",
+      investmentPhilosophy: ["Neutral"],
       installReadiness: "unavailable",
       installMethods: [],
     });
@@ -815,15 +814,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     const zipKeys = (pubDb.prepare("SELECT count(*) AS c FROM object_versions WHERE zip_key IS NOT NULL").get() as { c: number }).c;
     const excluded = (pubDb.prepare("SELECT count(*) AS c FROM excluded_fingerprints").get() as { c: number }).c;
     const totalObjs = (pubDb.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
-    if (!verCols.has("pipeline_meta") && verCols.has("access_profile_json")) {
-      const pubAccess = pubDb
-        .prepare("SELECT access_profile_json FROM object_versions WHERE access_profile_json IS NOT NULL")
-        .all() as { access_profile_json: string }[];
-      for (const row of pubAccess) {
-        const parsed = JSON.parse(row.access_profile_json) as { external_api?: { evidence?: unknown[] } };
-        expect(parsed.external_api?.evidence ?? []).toEqual([]);
-      }
-    } else if (verCols.has("pipeline_meta")) {
+    if (verCols.has("pipeline_meta")) {
       const nonEmptyMeta = (pubDb.prepare("SELECT count(*) AS c FROM object_versions WHERE pipeline_meta != '{}'").get() as { c: number }).c;
       expect(nonEmptyMeta).toBe(0);
     }
@@ -835,16 +826,11 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(excluded).toBe(0);
   });
 
-  it("blocks unscoped legacy accessProfile pollution, protects Tier 2 live-trading guides, scans shell deps & Unicode paths", () => {
+  it("protects Tier 2 live-trading guides, scans shell deps & Unicode paths", () => {
     const { staticFacts: pollutedZip } = extractStaticFacts({
       name: "Clean A-Share Sector Analyst",
       language: "en",
       skillMd: "# Clean Sector Analyst\nReads C:/Users/YOUR_USERNAME/notes.md",
-      accessProfileJson: JSON.stringify({
-        pip: ["-r", "1.185.0", "playwright", "torch", "fastapi"],
-        npm: ["numpy", "pandas", "react"],
-        domains: ["playwright.dev"],
-      }),
       zipEntries: [
         {
           rel: "SKILL.md",
@@ -901,7 +887,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free_with_key",
       markets: ["GLOBAL"],
       assetClasses: ["crypto"],
-      family: "Neutral",
+      investmentPhilosophy: ["Neutral"],
       installReadiness: "direct_git",
       installMethods: [],
     });
@@ -933,7 +919,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free",
       markets: ["GLOBAL"],
       assetClasses: ["fund_etf"],
-      family: "Neutral",
+      investmentPhilosophy: ["Neutral"],
       installReadiness: "direct_git",
       installMethods: [],
     });
@@ -949,11 +935,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       "not-skills/a/requirements.txt": strToU8("playwright\n"),
       "skills/a/../b/trade.py": strToU8("import ccxt\nplace_order()\n"),
     };
-    const scopedScanner = scannableFilesFromZip(zipEntriesRaw, "skills/a");
-    expect(scopedScanner.map((f) => f.path).sort()).toEqual(["SKILL.md", "run.py"]);
-    const scopedAccess = scanAccessProfile(scopedScanner, { schema_version: "1", gated_domains: [], modules: {} });
-    expect(scopedAccess.external_api.evidence.some((e) => e.kind === "env-key" && e.detail.includes("OPENAI_API_KEY"))).toBe(true);
-
     const zipBytes = zipSync(zipEntriesRaw);
     const validZipPath = path.join(tmpDir, "scoped.zip");
     fs.writeFileSync(validZipPath, zipBytes);
@@ -1016,7 +997,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free_with_key",
       markets: ["US"],
       assetClasses: ["equities"],
-      family: "Neutral",
+      investmentPhilosophy: ["Neutral"],
       installReadiness: "direct_git",
       installMethods: [],
       groundingText: `${safeScopedPrompt.groundingText}\nCalls place_order on mainnet and reads Yahoo Finance`,
@@ -1055,7 +1036,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free",
       markets: ["US"],
       assetClasses: ["equities"],
-      family: "Neutral",
+      investmentPhilosophy: ["Neutral"],
       installReadiness: "direct_git",
       installMethods: [],
     });
@@ -1129,7 +1110,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free_with_key",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "direct_git",
         installMethods: [],
         groundingText:
@@ -1177,7 +1158,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free_with_key",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "direct_git",
         installMethods: [],
         groundingText: "ACCESS_TOKEN ALPACA_ACCESS_TOKEN",
@@ -1202,7 +1183,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "direct_git",
         installMethods: [],
       },
@@ -1248,7 +1229,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "direct_git",
         installMethods: [],
         groundingText: "Calls place_order on mainnet app/Widget.tsx",
@@ -1268,17 +1249,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       ],
     }).staticFacts;
     expect(parenthesizedFallbackFacts.envEvidence.find((e) => e.envVar === "IB_API_KEY")?.hardFail).toBe(false);
-    const scannerFallbackCheck = scanAccessProfile(
-      [
-        {
-          path: "run.mjs",
-          text: "const k = ((process.env.IB_API_KEY)) || 'fallback'; const req = process.env['ALPACA_API_KEY']; // require key\n",
-        },
-      ],
-      { schema_version: "1", gated_domains: [], modules: {} },
-    );
-    expect(scannerFallbackCheck.external_api.evidence.some((e) => e.detail.includes("IB_API_KEY"))).toBe(false);
-    expect(scannerFallbackCheck.external_api.evidence.some((e) => e.detail.includes("ALPACA_API_KEY"))).toBe(true);
 
     expect(
       isValidSkillCardV1({
@@ -1309,7 +1279,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "direct_git",
         installMethods: [],
         groundingText: "app/Widget.tsx",
@@ -1348,7 +1318,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       language: "en",
       skillMd: "# TSX Widget\n",
       fileTreeJson: JSON.stringify([null, { path: { bad: 1 } }]),
-      accessProfileJson: "null",
       zipEntries: tsxEntries,
     });
     expect(tsxFacts.scriptsCount).toBe(1);
@@ -1412,18 +1381,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     }).staticFacts;
     expect(ccxtFacts.hasBrokerOrders).toBe(true);
 
-    const scannerBracketFallback = scanAccessProfile(
-      [
-        {
-          path: "run.mjs",
-          text: "const a = process.env['ALPACA_API_KEY'] ?? 'demo';\nconst b = process.env['API_KEY'];\n",
-        },
-      ],
-      { schema_version: "1", gated_domains: [], modules: {} },
-    );
-    expect(scannerBracketFallback.external_api.evidence.some((e) => e.detail.includes("ALPACA_API_KEY"))).toBe(false);
-    expect(scannerBracketFallback.external_api.evidence.some((e) => e.detail.includes("API_KEY required"))).toBe(true);
-
     const manyScriptsFacts = extractStaticFacts({
       name: "Many Scripts",
       language: "en",
@@ -1453,22 +1410,13 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "direct_git",
         installMethods: [],
         groundingText: "outside/run.py scripts/run0.py-malicious scripts/run11.py",
       },
     );
     expect(manyHintCard.install.quickStartHints).toEqual(["python scripts/run11.py"]);
-
-    const disclaimerPlusCodeKey = scanAccessProfile(
-      [
-        { path: "SKILL.md", text: "Works without API key for public mode." },
-        { path: "run.py", text: "import os\nk = os.environ['OPENAI_API_KEY']  # public mode\n" },
-      ],
-      { schema_version: "1", gated_domains: [], modules: {} },
-    );
-    expect(disclaimerPlusCodeKey.external_api.evidence.some((e) => e.detail.includes("OPENAI_API_KEY"))).toBe(true);
 
     const caseSensitiveEntries = readPackageTextEntriesFromZip(
       zipSyncToPath(path.join(tmpDir, "case-check.zip"), {
@@ -1480,29 +1428,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       "skills/a",
     );
     expect(caseSensitiveEntries.map((e) => e.rel)).toEqual(["SKILL.md"]);
-
-    const sameLineAndMultiLineAccess = scanAccessProfile(
-      [
-        {
-          path: "SKILL.md",
-          text: "ALPACA_API_KEY is required; process.env.IB_API_KEY || \"free\"",
-        },
-        {
-          path: "run.js",
-          text: [
-            "const a = process.env.IB_API_KEY; const b = process.env.IB_API_KEY || 'default';",
-            "const k = (",
-            "  process.env.POLYGON_API_KEY",
-            ") || 'fallback';",
-          ].join("\n"),
-        },
-      ],
-      { schema_version: "1", gated_domains: [], modules: {} },
-    );
-    const sameLineEv = sameLineAndMultiLineAccess.external_api.evidence.map((e) => e.detail).join("\n");
-    expect(sameLineEv).toContain("ALPACA_API_KEY");
-    expect(sameLineEv).toContain("IB_API_KEY");
-    expect(sameLineEv).not.toContain("POLYGON_API_KEY");
 
     const { staticFacts: multiFacts } = extractStaticFacts({
       name: "multi-line-fallback",
@@ -1537,7 +1462,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free_with_key",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "unavailable",
         installMethods: [],
       },
@@ -1563,7 +1488,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free_with_key",
         markets: ["US"],
         assetClasses: ["equities"],
-        family: "Neutral",
+        investmentPhilosophy: ["Neutral"],
         installReadiness: "unavailable",
         installMethods: [],
       },
@@ -1593,7 +1518,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
           accessTier: "free_with_key",
           markets: ["US"],
           assetClasses: ["equities"],
-          family: "Neutral",
+          investmentPhilosophy: ["Neutral"],
           installReadiness: "unavailable",
           installMethods: [],
         },
@@ -1667,7 +1592,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free",
       markets: ["US"],
       assetClasses: ["equities"],
-      family: "Neutral",
+      investmentPhilosophy: ["Neutral"],
       installReadiness: "direct_git",
       installMethods: [],
       groundingText: "# Run dir/run.py",
@@ -1895,10 +1820,18 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         { path: "tushare/scripts/x.py", size: 400 },
         { path: "src/skills/yfinance/references/a.md", size: 300 },
       ]),
-      accessProfileJson: JSON.stringify({
-        pip: ["tushare", "yfinance", "pandas", "python-docx"],
-        npm: [],
-      }),
+      zipEntries: [
+        {
+          rel: "tushare/scripts/x.py",
+          size: 400,
+          text: "import tushare\nimport yfinance\nimport pandas\n",
+        },
+        {
+          rel: "requirements.txt",
+          size: 20,
+          text: "python-docx\n",
+        },
+      ],
     }).staticFacts;
     expect(metaOnlyFinanceFacts.pip).toEqual(expect.arrayContaining(["tushare", "yfinance", "pandas", "python-docx"]));
 
@@ -2075,7 +2008,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       accessTier: "free",
       markets: ["US"],
       assetClasses: ["stock"],
-      family: "Neutral",
+      investmentPhilosophy: ["Neutral"],
       installReadiness: "unavailable",
       installMethods: [],
     });
@@ -2373,7 +2306,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
         accessTier: "free_with_key",
         markets: ["US"],
         assetClasses: ["option"],
-        family: "alternatives",
+        investmentPhilosophy: ["alternatives"],
         installReadiness: "unavailable",
         installMethods: [],
       },

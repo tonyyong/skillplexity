@@ -82,7 +82,7 @@ export function loadExcludedCatalogLookup(
     }
   }
 
-  const envDbPath = process.env.SKILLS_DB_PATH?.trim() || process.env.SKILLS_V3_DB_PATH?.trim();
+  const envDbPath = process.env.SKILLS_DB_PATH?.trim();
   const dbPath = opts.v3DbPath ?? (envDbPath ? path.resolve(envDbPath) : DEFAULT_V3_DB_PATH);
   if (fs.existsSync(dbPath)) {
     let db: DatabaseSync | null = null;
@@ -136,15 +136,6 @@ export function loadExcludedCatalogLookup(
             .all(...ids) as { skill_id: string | null }[];
           for (const ar of aliasRows) {
             if (ar.skill_id) optedOutSkillIds.add(ar.skill_id);
-          }
-        } catch {
-        }
-        try {
-          const legRows = db
-            .prepare(`SELECT skill_id FROM legacy_id_map WHERE object_id IN (${placeholders})`)
-            .all(...ids) as { skill_id: string | null }[];
-          for (const lr of legRows) {
-            if (lr.skill_id) optedOutSkillIds.add(lr.skill_id);
           }
         } catch {
         }

@@ -15,7 +15,7 @@ Returns server readiness, object count, hybrid search state, public file-inspect
 ```json
 {
   "ok": true,
-  "engine": "skill-library-v3",
+  "engine": "skill-library-v4",
   "objects": 9314,
   "hybridSearchReady": true,
   "fileInspectionEnabled": false,
@@ -41,16 +41,14 @@ Unified browse and 2-stage hybrid search endpoint. Search mode (non-empty `q`) s
 | `limit` | integer | Page size, `1..50` (default `24`). |
 | `sort` | enum | `downloads` (default), `recent` (applies to browse mode). |
 | `executionMode` | enum | `runnable_script`, `api_or_cli_guide`, `methodology_guide`. |
-| `contentType` | enum | Legacy compat alias: `tool`, `knowledge`, `hybrid`. |
 | `market` | enum | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`. |
 | `assetClass` | enum | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`. |
-| `family` | enum | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral`. |
+| `investmentPhilosophy` | enum | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral`. |
 | `accessTier` | enum | Third-party external API / credential access tier filter (Skillplexity itself is free): `free`, `free_with_key`, `freemium`, `paid`. |
-| `authTier` | enum | Legacy/compat filter: `no`, `optional`, `yes`. |
 | `language` | enum | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other`. |
 | `updatedWithin` | enum | Rolling freshness window: `1d`, `7d`, `30d`, `90d`. |
 
-**Response (`200 OK`)** *(additive `v4-clean` fields `stars`, `installs`, `qualityScore`, `executionMode`, `dataInput`, `investmentPhilosophy` [including `["Neutral"]` on REST], `implementationQuality`, `liveTrading`, `rankScore`, `demotedReason`, top-level abstention `reason`, and `nearMatches` appear alongside legacy `taxonomy.*` including `costStatus`. Browse mode omits `query`, `poolSize`, `stage1Ms`, and `stage2Ms`)*:
+**Response (`200 OK`)** *(Clean-Slate `v4-clean` fields `stars`, `installs`, `executionMode`, `dataInput`, `investmentPhilosophy`, `implementationQuality`, `liveTrading`, `rankScore`, `demotedReason`, top-level abstention `reason`, and `nearMatches`. Browse mode omits `query`, `poolSize`, `stage1Ms`, and `stage2Ms`)*:
 ```json
 {
   "mode": "search",
@@ -84,14 +82,12 @@ Unified browse and 2-stage hybrid search endpoint. Search mode (non-empty `q`) s
       "rankScore": 0.971,
       "versions": [{ "versionId": "ver:..." }],
       "taxonomy": {
-        "contentType": "hybrid",
-        "authTier": "no",
-        "authModes": ["none"],
+        "executionMode": "runnable_script",
         "accessTier": "free",
         "toolCoverageMarkets": ["US"],
         "methodMarkets": ["US"],
         "assetClasses": ["option"],
-        "families": ["arbitrage"],
+        "investmentPhilosophy": ["arbitrage"],
         "envVars": []
       }
     }
@@ -146,7 +142,7 @@ Structured JSON `{"error":{"code":"...","message":"..."}}`:
 * `503` `service_unavailable` — local service outage.
 
 ### `GET /objects/:objectId/wiki?versionId=...`
-Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`contentType`, `accessTier`, `authTier`, `authModes`, `costStatus`, `verificationLevel`, `toolCoverageMarkets`, `methodMarkets`, `assetClasses`, `families`, `envVars`), and version list for a specific object/version.
+Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`executionMode`, `accessTier`, `toolCoverageMarkets`, `methodMarkets`, `assetClasses`, `investmentPhilosophy`, `envVars`), and version list for a specific object/version.
 
 ### `GET /objects/resolve?skillId=...`
 Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.
@@ -496,14 +492,14 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 
 ## 4. Downstream Service Endpoints
 
-These endpoints preserve wire-format compatibility for downstream catalogs and evaluation integrations:
+Downstream catalog and integration endpoints serving the Clean-Slate v4 schema:
 
 | Endpoint | Purpose |
 | :--- | :--- |
-| `GET /browse` | Paginated browse (`q`, `limit` 1..100, `page`, `market`, `contentType`, `authTier`, `accessTier`). |
-| `GET /browse/facets` | Aggregated facet counts (`markets`, `contentTypes`, `families`, `authTiers`, `accessTiers`, `assetClasses`). |
+| `GET /browse` | Paginated browse (`q`, `limit` 1..100, `page`, `market`, `executionMode`, `investmentPhilosophy`, `assetClass`, `accessTier`). |
+| `GET /browse/facets` | Aggregated facet counts (`markets`, `executionModes`, `investmentPhilosophies`, `accessTiers`, `assetClasses`). |
 | `GET /skills/:id` | Detailed skill metadata record (accepts either `object_id` or a version-specific `skill_id`), including `classification`, `stats`, `versions`, file manifest, and version-scoped upstream `provenance.sources`. |
-| `GET /skills/:id/access` | `skill-access@1` profile: `external_api.required` is strictly aligned with `auth_tier === "yes"`, combined with scanned `domains`, `data_sources`, `pip`, and `npm`. |
+| `GET /skills/:id/access` | `skill-access@1` profile: `external_api.required` derived from `object_versions.credentials` and `access_tier`, combined with `domains`, `data_sources`, `pip`, and `npm`. |
 
 ---
 

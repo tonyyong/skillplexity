@@ -32,8 +32,7 @@ export interface SearchCliOptions {
   market?: string;
   assetClass?: string;
   executionMode?: string;
-  contentType?: string;
-  family?: string;
+  investmentPhilosophy?: string;
   accessTier?: string;
   language?: string;
   updatedWithin?: string;

@@ -4,7 +4,19 @@ import { streamingUnzipBounded } from "../crawlers/package.js";
 import { resolveStoredZipPath } from "../crawlers/package-store.js";
 import { entryPathOf } from "../crawlers/package-gate.js";
 import type { CanonicalSkill, PackageFetchMethod, PackageFile } from "../identity/types.js";
-import { extractEnvVarNames } from "./decision-questions.js";
+
+const ENV_NAME_RE = /\b[A-Z][A-Z0-9_]{2,}_(?:API_?KEY|TOKEN|SECRET|ACCESS_KEY|APP_KEY|CLIENT_ID)\b/g;
+
+export function extractEnvVarNames(text: string): string[] {
+  const seen = new Set<string>();
+  for (const match of text.matchAll(ENV_NAME_RE)) {
+    const token = match[0];
+    if (token && !token.startsWith("EXAMPLE_") && !token.startsWith("YOUR_")) {
+      seen.add(token);
+    }
+  }
+  return [...seen].slice(0, 20);
+}
 
 const MAX_SKILL_MD_BYTES = 2 * 1024 * 1024;
 

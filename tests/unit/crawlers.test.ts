@@ -5,9 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { zipSync, strToU8 } from "fflate";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
-import { buildSkillDecisionInput } from "../../src/core/decision-questions.js";
 import { isGeminiSafetyBlock } from "../../src/pipeline/daily-refresh.js";
-import { loadDataSourceMap, scannableFilesFromZip, scanAccessProfile } from "../../src/access/scanner.js";
 import {
   backfillPackages,
   createCachedDownloader,
@@ -333,7 +331,6 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     expect(parts.sequentialPost).toEqual([
       "refresh-metadata",
       "backfill-packages",
-      "scan-access",
     ]);
 
     const makeSkill = (idx: number): CanonicalSkill => ({
@@ -805,50 +802,6 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
       globalThis.fetch = origFetch;
     }
 
-    const partialPrompt = buildSkillDecisionInput({
-      objectId: "obj:test",
-      name: "DCF Skill",
-      summary: "DCF valuation",
-      tags: ["dcf"],
-      files: ["SKILL.md"],
-      envVars: [],
-      skillMd: "# DCF Skill\nRun `scripts/calc.py` to compute valuation.",
-      packageCompleteness: "partial",
-      packageIncompleteReason: "subdir-cap",
-      omittedFileCount: 3,
-    });
-    expect(partialPrompt).toContain("Package Completeness: partial (subdir-cap)");
-    expect(partialPrompt).toContain("3 file(s) omitted");
-    expect(partialPrompt).toContain("Missing Referenced Scripts/Data Not In Package: (not checked -- incomplete package listing)");
-
-    const partialWinPrompt = buildSkillDecisionInput({
-      objectId: "obj:test",
-      name: "Broken Local Skill",
-      summary: "Local script",
-      tags: [],
-      files: ["SKILL.md"],
-      envVars: [],
-      skillMd: "# Broken\nRun `D:/work/secret.py` and `scripts/ok.py`",
-      packageCompleteness: "partial",
-      packageIncompleteReason: "subdir-cap",
-      omittedFileCount: 2,
-    });
-    expect(partialWinPrompt).toContain("D:/work/secret.py (relative paths not checked -- incomplete package listing)");
-    expect(partialWinPrompt).not.toContain("scripts/ok.py (relative paths");
-
-    const completePrompt = buildSkillDecisionInput({
-      objectId: "obj:test",
-      name: "DCF Skill",
-      summary: "DCF valuation",
-      tags: ["dcf"],
-      files: ["SKILL.md"],
-      envVars: [],
-      skillMd: "# DCF Skill\nRun `scripts/calc.py` to compute valuation.",
-      packageCompleteness: "complete",
-    });
-    expect(completePrompt).not.toContain("Package Completeness:");
-    expect(completePrompt).toContain("Missing Referenced Scripts/Data Not In Package: scripts/calc.py");
-
     const manyFiles: Record<string, Uint8Array> = {};
     const tiny = strToU8("x");
     for (let i = 0; i < MAX_FILES + 5; i++) {
@@ -865,58 +818,6 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     expect(isGeminiSafetyBlock(new Error('Gemini API HTTP 400: {"error":{"code":"prohibited_content"}}'))).toBe(true);
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: safety service unavailable"))).toBe(false);
     expect(isGeminiSafetyBlock(new Error("Gemini API HTTP 503: Service Unavailable"))).toBe(false);
-
-    const monoAccessZip = {
-      "mono-main/skills/a/SKILL.md": strToU8("# Skill A\nPure stdlib research guide"),
-      "mono-main/skills/a/requirements.txt": strToU8("-r base.txt\n1.2.3\npandas>=2.0\n"),
-      "mono-main/skills/b/requirements.txt": strToU8("playwright>=1.40\ntorch>=2.1\n"),
-      "mono-main/frontend/package.json": strToU8('{"dependencies":{"react":"19.0.0"}}'),
-    };
-    const scopedFiles = scannableFilesFromZip(monoAccessZip, "skills/a");
-    expect(scopedFiles.map((f) => f.path)).toEqual(["SKILL.md", "requirements.txt"]);
-    const scopedProfile = scanAccessProfile(scopedFiles, loadDataSourceMap());
-    expect(scopedProfile.pip).toEqual(["pandas"]);
-    expect(scopedProfile.npm).toEqual([]);
-
-    const spoofTarget = zipSync(
-      {
-        "repo-main/SKILL.md": strToU8("# Trader\n"),
-        "repo-main/trade.py": strToU8("import os\nkey = os.environ[\"ALPACA_API_KEY\"]\nplace_order(key)\n# padding to exceed 16 bytes cleanly\n"),
-      },
-      { level: 6 },
-    );
-    const spoofed = new Uint8Array(spoofTarget);
-    const sigLocal = [0x50, 0x4b, 0x03, 0x04];
-    const sigCentral = [0x50, 0x4b, 0x01, 0x02];
-    for (let i = 0; i + 30 < spoofed.length; i++) {
-      if (sigLocal.every((b, idx) => spoofed[i + idx] === b)) {
-        const nameLen = spoofed[i + 26] | (spoofed[i + 27] << 8);
-        const name = Buffer.from(spoofed.subarray(i + 30, i + 30 + nameLen)).toString("utf8");
-        if (name.endsWith("trade.py")) {
-          spoofed[i + 22] = 16;
-          spoofed[i + 23] = 0;
-          spoofed[i + 24] = 0;
-          spoofed[i + 25] = 0;
-        }
-      }
-      if (sigCentral.every((b, idx) => spoofed[i + idx] === b) && i + 46 <= spoofed.length) {
-        const nameLen = spoofed[i + 28] | (spoofed[i + 29] << 8);
-        const name = Buffer.from(spoofed.subarray(i + 46, i + 46 + nameLen)).toString("utf8");
-        if (name.endsWith("trade.py")) {
-          spoofed[i + 24] = 16;
-          spoofed[i + 25] = 0;
-          spoofed[i + 26] = 0;
-          spoofed[i + 27] = 0;
-        }
-      }
-    }
-    const spoofedUnzip = safeUnzipWithReason(spoofed);
-    expect(spoofedUnzip.ok).toBe(true);
-    if (spoofedUnzip.ok) {
-      const spoofedScan = scanAccessProfile(scannableFilesFromZip(spoofedUnzip.entries), loadDataSourceMap());
-      expect(spoofedScan.external_api.required).toBe(true);
-      expect(spoofedScan.external_api.evidence.some((e) => e.detail.includes("ALPACA_API_KEY"))).toBe(true);
-    }
 
     expect(
       isPureMcpServerWrapper(

@@ -3,11 +3,10 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { loadEnv } from "../core/env.js";
-import { resolveV3DbPath, upsertFtsRow } from "../core/db.js";
+import { resolveV3DbPath } from "../core/db.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import {
   computeObjectStars,
-  isV4CleanDb,
   parseStringArray,
   parseV4Credentials,
   upsertV4FtsRow,
@@ -660,11 +659,10 @@ export function repairV3Sources(
       }
     }
 
-    const isV4 = isV4CleanDb(db);
     const objCols = new Set(
       (db.prepare("PRAGMA table_info(objects)").all() as { name: string }[]).map((c) => c.name),
     );
-    const hasStarsCol = isV4 && objCols.has("stars");
+    const hasStarsCol = objCols.has("stars");
     const verCols = new Set(
       (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
     );
@@ -815,21 +813,10 @@ export function repairV3Sources(
       const updObjCountsStmt = hasStarsCol
         ? db.prepare("UPDATE objects SET source_count = ?, version_count = ?, stars = ? WHERE object_id = ?")
         : db.prepare("UPDATE objects SET source_count = ?, version_count = ? WHERE object_id = ?");
-      const getVerV4FtsStmt = isV4
-        ? db.prepare(
-            "SELECT skill_md, capabilities, expected_input, credentials, config_env_vars FROM object_versions WHERE version_id = ?",
-          )
-        : null;
-      const getVerSkillMdStmt = !isV4
-        ? db.prepare("SELECT skill_md FROM object_versions WHERE version_id = ?")
-        : null;
-      const getFacetsStmt = !isV4
-        ? db.prepare("SELECT facet_type, value FROM object_facets WHERE object_id = ? AND facet_type IN ('tag', 'env_var')")
-        : null;
+      const getVerV4FtsStmt = db.prepare(
+        "SELECT skill_md, capabilities, expected_input, credentials, config_env_vars FROM object_versions WHERE version_id = ?",
+      );
       const getSrcObjStmt = db.prepare("SELECT object_id FROM object_sources WHERE id = ?");
-      const invalidateCardStmt = verCols.has("skill_card_json")
-        ? db.prepare("UPDATE object_versions SET skill_card_json = NULL WHERE object_id = ?")
-        : null;
       const touchedObjectIds = new Set<string>();
 
       for (const id of deleteIds) {
@@ -856,45 +843,32 @@ export function repairV3Sources(
         touchedObjectIds.add(r.objectId);
         updObjPrimaryStmt.run(r.newPrimaryVersionId, r.objectId);
         try {
-          if (isV4 && getVerV4FtsStmt) {
-            const verRow = getVerV4FtsStmt.get(r.newPrimaryVersionId) as
-              | {
-                  skill_md?: string;
-                  capabilities?: string;
-                  expected_input?: string;
-                  credentials?: string;
-                  config_env_vars?: string;
-                }
-              | undefined;
-            const envVars = [
-              ...new Set([
-                ...parseV4Credentials(verRow?.credentials)
-                  .map((c) => c.envVar)
-                  .filter((x): x is string => Boolean(x)),
-                ...filterUserFacingConfigEnvVars(parseStringArray(verRow?.config_env_vars)),
-              ]),
-            ];
-            upsertV4FtsRow(db, {
-              objectId: r.objectId,
-              name: r.name,
-              summary: r.summary,
-              capabilities: parseStringArray(verRow?.capabilities),
-              expectedInput: verRow?.expected_input ?? "",
-              envVars,
-              skillMd: verRow?.skill_md ?? "",
-            });
-          } else if (getVerSkillMdStmt && getFacetsStmt) {
-            const verMd = getVerSkillMdStmt.get(r.newPrimaryVersionId) as { skill_md?: string } | undefined;
-            const facets = getFacetsStmt.all(r.objectId) as { facet_type: string; value: string }[];
-            upsertFtsRow(db, {
-              objectId: r.objectId,
-              name: r.name,
-              summary: r.summary,
-              tags: facets.filter((f) => f.facet_type === "tag").map((f) => f.value),
-              envVars: facets.filter((f) => f.facet_type === "env_var").map((f) => f.value),
-              skillMd: verMd?.skill_md ?? "",
-            });
-          }
+          const verRow = getVerV4FtsStmt.get(r.newPrimaryVersionId) as
+            | {
+                skill_md?: string;
+                capabilities?: string;
+                expected_input?: string;
+                credentials?: string;
+                config_env_vars?: string;
+              }
+            | undefined;
+          const envVars = [
+            ...new Set([
+              ...parseV4Credentials(verRow?.credentials)
+                .map((c) => c.envVar)
+                .filter((x): x is string => Boolean(x)),
+              ...filterUserFacingConfigEnvVars(parseStringArray(verRow?.config_env_vars)),
+            ]),
+          ];
+          upsertV4FtsRow(db, {
+            objectId: r.objectId,
+            name: r.name,
+            summary: r.summary,
+            capabilities: parseStringArray(verRow?.capabilities),
+            expectedInput: verRow?.expected_input ?? "",
+            envVars,
+            skillMd: verRow?.skill_md ?? "",
+          });
         } catch {
         }
       }
@@ -909,11 +883,6 @@ export function repairV3Sources(
           updObjCountsStmt.run(c.sourceCount, c.versionCount, c.stars ?? 0, c.objectId);
         } else {
           updObjCountsStmt.run(c.sourceCount, c.versionCount, c.objectId);
-        }
-      }
-      if (invalidateCardStmt) {
-        for (const oid of touchedObjectIds) {
-          invalidateCardStmt.run(oid);
         }
       }
     }
@@ -1087,60 +1056,35 @@ export async function resolveVerifiedGithubPins(
   token: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Map<number, string>> {
-  const isV4 = isV4CleanDb(db);
   const verCols = new Set(
     (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
   );
   const hasEntryPathCol = verCols.has("entry_path");
   const entrySelect = hasEntryPathCol ? "v.entry_path" : "NULL AS entry_path";
-  const rows = isV4
-    ? (
-        db
-          .prepare(
-            `SELECT s.id, s.url, v.skill_md, v.file_tree, ${entrySelect}
-             FROM object_sources s
-             JOIN object_versions v ON v.version_id = s.version_id
-             WHERE s.platform IN ('skillssh', 'agentskill')
-               AND v.skill_md IS NOT NULL
-               AND trim(v.skill_md) != ''`,
-          )
-          .all() as {
-          id: number;
-          url: string;
-          skill_md: string;
-          file_tree: string;
-          entry_path: string | null;
-        }[]
-      ).map((r) => ({
-        id: r.id,
-        url: r.url,
-        expectedSkillMdSha: sha256Hex(normalizeForChecksum(r.skill_md)),
-        fileTreeJson: r.file_tree,
-        entryPath: (r.entry_path ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, ""),
-      }))
-    : (
-        db
-          .prepare(
-            `SELECT s.id, s.url, v.skill_md_sha256, v.file_tree_json, ${entrySelect}
-             FROM object_sources s
-             JOIN object_versions v ON v.version_id = s.version_id
-             WHERE s.platform IN ('skillssh', 'agentskill')
-               AND v.skill_md_sha256 IS NOT NULL`,
-          )
-          .all() as {
-          id: number;
-          url: string;
-          skill_md_sha256: string;
-          file_tree_json: string;
-          entry_path: string | null;
-        }[]
-      ).map((r) => ({
-        id: r.id,
-        url: r.url,
-        expectedSkillMdSha: r.skill_md_sha256,
-        fileTreeJson: r.file_tree_json,
-        entryPath: (r.entry_path ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, ""),
-      }));
+  const rows = (
+    db
+      .prepare(
+        `SELECT s.id, s.url, v.skill_md, v.file_tree, ${entrySelect}
+         FROM object_sources s
+         JOIN object_versions v ON v.version_id = s.version_id
+         WHERE s.platform IN ('skillssh', 'agentskill')
+           AND v.skill_md IS NOT NULL
+           AND trim(v.skill_md) != ''`,
+      )
+      .all() as {
+      id: number;
+      url: string;
+      skill_md: string;
+      file_tree: string;
+      entry_path: string | null;
+    }[]
+  ).map((r) => ({
+    id: r.id,
+    url: r.url,
+    expectedSkillMdSha: sha256Hex(normalizeForChecksum(r.skill_md)),
+    fileTreeJson: r.file_tree,
+    entryPath: (r.entry_path ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, ""),
+  }));
 
   const shaCache = new Map<string, string | null>();
   const out = new Map<number, string>();

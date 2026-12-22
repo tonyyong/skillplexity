@@ -31,14 +31,10 @@ function seedObject(
 ): void {
   db.prepare(
     `INSERT INTO objects (
-      object_id, name, author, summary, primary_version_id, group_kind,
-      content_type, auth_tier, cost_status, access_pricing, verification_level, language, quality_score,
-      downloads, installs, source_count, version_count, first_seen, last_updated,
-      links_json, decision_meta_json, embedding
-    ) VALUES (?, ?, 'alice', 'Test investment skill', ?, 'single',
-      'tool', 'no', 'free', 'free', 'code-inspected', 'en', 3,
-      ?, 0, ?, ?, '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z',
-      '{}', '{}', X'00')`,
+      object_id, name, author, summary, language, primary_version_id,
+      downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+    ) VALUES (?, ?, 'alice', 'Test investment skill', 'en', ?,
+      ?, 0, 0, ?, ?, '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z', ?)`,
   ).run(
     opts.objectId,
     opts.name,
@@ -46,6 +42,7 @@ function seedObject(
     opts.downloads ?? 100,
     opts.sourceCount ?? 1,
     opts.versionCount ?? 1,
+    new Uint8Array(772),
   );
 }
 
@@ -63,12 +60,11 @@ function seedVersion(
 ): void {
   db.prepare(
     `INSERT INTO object_versions (
-      version_id, object_id, skill_id, version_label, label_source, published_at,
-      selection_reason, is_primary, downloads, skill_md, entry_path, root_dir,
-      file_tree_json, fingerprint_json, zip_key, package_sha256, clean_package_sha256,
-      skill_md_sha256, frontmatter_name, access_profile_json
-    ) VALUES (?, ?, ?, ?, 'package-frontmatter', ?, 'only-version', ?, ?, '# Skill', 'SKILL.md', '',
-      '[{"path":"SKILL.md","size":10}]', '{}', NULL, NULL, NULL, 'sha-md', 'test-skill', NULL)`,
+      version_id, object_id, skill_id, version_label, published_at,
+      is_primary, downloads, entry_path, root_dir, zip_key, package_sha256, clean_package_sha256,
+      skill_md, file_tree, execution_mode, data_input, access_tier
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SKILL.md', '', NULL, NULL, NULL,
+      '# Skill', '[{"path":"SKILL.md","size":10}]', 'methodology_guide', 'none', 'free')`,
   ).run(
     opts.versionId,
     opts.objectId,
@@ -95,8 +91,8 @@ function seedSource(
   db.prepare(
     `INSERT INTO object_sources (
       object_id, version_id, platform, url, raw_id, author, downloads,
-      stars, forks, license, safety_json, ai_eval_json, fetched_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, NULL, NULL, ?)`,
+      stars, license, fetched_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
   ).run(
     opts.objectId,
     opts.versionId,

@@ -86,7 +86,6 @@ const ALLOWED_ISSUE_CATEGORIES = new Set([
   "install_error",
   "wrong_metadata",
   "access_tier",
-  "access_pricing",
   "takedown",
   "other",
 ]);

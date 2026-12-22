@@ -2626,8 +2626,12 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     const prevStagingDb = process.env.CRAWL_STAGING_DB_PATH;
     const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
     const prevOptOut = process.env.OPT_OUT_PATH;
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    const prevOfflineKey = process.env.OFFLINE_LLM_API_KEY;
     process.env.SKILL_PACKAGES_DIR = pkgDir;
     process.env.OPT_OUT_PATH = path.join(deferDir, "empty-optout.json");
+    process.env.GEMINI_API_KEY = "test-dummy-gemini-key";
+    process.env.OFFLINE_LLM_API_KEY = "test-dummy-offline-key";
     fs.writeFileSync(process.env.OPT_OUT_PATH, "[]");
     try {
       const validZip = path.join(pkgDir, "valid.zip");
@@ -2913,6 +2917,10 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
       if (prevOptOut === undefined) delete process.env.OPT_OUT_PATH;
       else process.env.OPT_OUT_PATH = prevOptOut;
+      if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGeminiKey;
+      if (prevOfflineKey === undefined) delete process.env.OFFLINE_LLM_API_KEY;
+      else process.env.OFFLINE_LLM_API_KEY = prevOfflineKey;
       fs.rmSync(deferDir, { recursive: true, force: true });
     }
   });

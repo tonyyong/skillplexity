@@ -1422,6 +1422,33 @@ function buildIssueReportUrl(category, ctx) {
   return `https://github.com/tonyyong/skillplexity/issues/new?${params.toString()}`;
 }
 
+function extractGithubRepoAndSubpath(sourceUrl) {
+  try {
+    const u = new URL(String(sourceUrl || ""));
+    if (!/^(?:www\.)?github\.com$/i.test(u.hostname)) return null;
+    const segs = u.pathname.split("/").filter(Boolean);
+    if (segs.length < 2) return null;
+    const isRefPath = segs[2] === "tree" || segs[2] === "blob";
+    return {
+      repo: segs[1].replace(/\.git$/i, ""),
+      ref: isRefPath ? (segs[3] || "") : "",
+      subpath: isRefPath && segs.length > 4 ? segs.slice(4).join("/") : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function nonGithubPathTail(sourceUrl) {
+  try {
+    const u = new URL(String(sourceUrl || ""));
+    const clean = u.pathname.replace(/^\/+|\/+$/g, "");
+    if (clean) return clean;
+  } catch {
+  }
+  return String(sourceUrl || "").replace(/\/+$/, "").split("/").slice(-2).join("/");
+}
+
 function serverMethodsToInstallOptions(methods) {
   if (!Array.isArray(methods) || methods.length === 0) return [];
   const raw = methods
@@ -1450,6 +1477,7 @@ function serverMethodsToInstallOptions(methods) {
       return {
         platform,
         label,
+        baseLabel: label,
         publisher: m.publisher || null,
         command: m.command || null,
         pinned: Boolean(m.pinned),
@@ -1466,14 +1494,39 @@ function serverMethodsToInstallOptions(methods) {
         noteKey,
       };
     });
-  const counts = new Map();
-  for (const opt of raw) counts.set(opt.label, (counts.get(opt.label) || 0) + 1);
-  return raw.map((opt) => {
-    if (counts.get(opt.label) > 1 && opt.sourceUrl) {
-      const tail = String(opt.sourceUrl).replace(/\/+$/, "").split("/").slice(-2).join("/");
-      return { ...opt, label: `${opt.label} (${tail})` };
+  const baseCounts = new Map();
+  for (const opt of raw) baseCounts.set(opt.baseLabel, (baseCounts.get(opt.baseLabel) || 0) + 1);
+  const pass1 = raw.map((opt) => {
+    if (baseCounts.get(opt.baseLabel) > 1 && opt.sourceUrl) {
+      const gh = extractGithubRepoAndSubpath(opt.sourceUrl);
+      const detail = gh && gh.repo ? gh.repo : nonGithubPathTail(opt.sourceUrl);
+      return { ...opt, label: `${opt.baseLabel} (${detail})`, gh };
+    }
+    return { ...opt, gh: null };
+  });
+  const pass1Counts = new Map();
+  for (const opt of pass1) pass1Counts.set(opt.label, (pass1Counts.get(opt.label) || 0) + 1);
+  const pass2 = pass1.map((opt) => {
+    if (pass1Counts.get(opt.label) > 1 && opt.gh && opt.gh.repo) {
+      if (opt.gh.subpath) {
+        return { ...opt, label: `${opt.baseLabel} (${opt.gh.repo}/${opt.gh.subpath})` };
+      }
+      if (opt.gh.ref) {
+        return { ...opt, label: `${opt.baseLabel} (${opt.gh.repo}@${opt.gh.ref.slice(0, 7)})` };
+      }
     }
     return opt;
+  });
+  const usedLabels = new Set();
+  return pass2.map(({ baseLabel: _baseLabel, gh: _gh, ...opt }) => {
+    let candidate = opt.label;
+    if (usedLabels.has(candidate)) {
+      let suffix = 2;
+      while (usedLabels.has(`${opt.label} #${suffix}`)) suffix += 1;
+      candidate = `${opt.label} #${suffix}`;
+    }
+    usedLabels.add(candidate);
+    return candidate === opt.label ? opt : { ...opt, label: candidate };
   });
 }
 

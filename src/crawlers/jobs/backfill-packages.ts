@@ -1,11 +1,66 @@
 #!/usr/bin/env node
 import "../../core/env.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadCorpus, saveCorpus, upsertSkills } from "../corpus.js";
 import { backfillPackages } from "../backfill.js";
 import { loadExcludedCatalogLookup } from "../exclusions.js";
 import { writeRemovals } from "../removals.js";
-import { loadAuditConfig, parkUndeliverable } from "../audit.js";
-import type { Platform } from "../../identity/types.js";
+import type { CanonicalSkill, Platform } from "../../identity/types.js";
+
+const AUDIT_CONFIG_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../config/audit.json");
+
+function loadAuditDefaults(): { ruleVersion: number; maxPackageAttempts: number } {
+  try {
+    const raw = JSON.parse(fs.readFileSync(AUDIT_CONFIG_FILE, "utf8")) as {
+      ruleVersion?: unknown;
+      maxPackageAttempts?: unknown;
+    };
+    return {
+      ruleVersion: typeof raw.ruleVersion === "number" && Number.isInteger(raw.ruleVersion) ? raw.ruleVersion : 9,
+      maxPackageAttempts:
+        typeof raw.maxPackageAttempts === "number" && Number.isInteger(raw.maxPackageAttempts) && raw.maxPackageAttempts >= 1
+          ? raw.maxPackageAttempts
+          : 3,
+    };
+  } catch {
+    return { ruleVersion: 9, maxPackageAttempts: 3 };
+  }
+}
+
+function parkUndeliverable(
+  skills: CanonicalSkill[],
+  purgedIds: string[],
+  cfg: { ruleVersion: number; maxPackageAttempts: number },
+): number {
+  const gone = new Set(purgedIds);
+  const now = new Date().toISOString();
+  let parked = 0;
+  for (const skill of skills) {
+    if (!gone.has(skill.id)) continue;
+    skill.audit = {
+      ruleVersion: cfg.ruleVersion,
+      stage: "pending-review",
+      verdict: "incomplete",
+      reason: {
+        code: "evidence-unavailable",
+        detail: `every source struck out ×${cfg.maxPackageAttempts}; never delivered a package — parked for review (rerun backfill with --force to retry)`,
+      },
+      defect: "undeliverable",
+      evidenceSource: "summary",
+      truncatedSummary: skill.audit?.truncatedSummary ?? false,
+      evidenceHash: null,
+      retry: { retryable: false, attempts: cfg.maxPackageAttempts, maxAttempts: cfg.maxPackageAttempts },
+      decidedBy: "rule",
+      included: false,
+      softHidden: true,
+      decidedAt: now,
+    };
+    parked += 1;
+  }
+  return parked;
+}
 
 const onlyArg = process.argv.find((a) => a.startsWith("--source="));
 const ONLY = onlyArg ? (onlyArg.split("=")[1] as Platform) : null;
@@ -17,7 +72,7 @@ const SOFT_PURGE = process.argv.includes("--soft-purge");
 const PURGE_GONE = process.argv.includes("--purge-gone");
 
 async function main() {
-  const config = loadAuditConfig();
+  const config = loadAuditDefaults();
   console.log("📦 Package backfill\n");
   const purgeFlag = SOFT_PURGE ? " --soft-purge" : PURGE_GONE ? " --purge-gone" : "";
   if (ONLY || LIMIT || FORCE || purgeFlag) {

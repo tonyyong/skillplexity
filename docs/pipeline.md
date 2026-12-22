@@ -8,10 +8,10 @@ Skillplexity maintains corpus freshness via an idempotent 5-step pipeline orches
 
 ```mermaid
 flowchart LR
-  S1["1. Incremental Crawl (9 active stages -> crawl-staging.db)"]
+  S1["1. Incremental Crawl (8 active stages -> crawl-staging.db)"]
   S2["2. Package Extraction & Missing-File Audit"]
   S3["3. 2-Step Identity & Version Resolution"]
-  S4["4. Single-Pass v4 (daily-refresh.ts / process-v4.ts)"]
+  S4["4. Single-Pass v4 (daily-refresh.ts)"]
   S5["5. Atomic SQLite UPSERT -> Structured Report"]
 
   S1 --> S2 --> S3 --> S4 --> S5
@@ -19,7 +19,7 @@ flowchart LR
 
 ### Step 1 — Parallel Discovery & Enrichment Crawl (`src/pipeline/daily-crawl.ts`)
 
-Runs the nine active crawler and enrichment stages against the local staging database (`data/corpus/crawl-staging.db`, keeping production `skills-v3.db` completely isolated until admission), driven by the multilingual corpus- and ontology-mined query catalog (`data/curation/discovery-queries.json`) and relevance filter (`data/curation/relevance-seeds.json`, covering EN, ZH, JA, KO, ES, and FR). All six `crawl-*` discovery stages run **in parallel** using incremental SQLite `BEGIN IMMEDIATE` merge-upserts (`mergeUpsertSkills` with `busy_timeout = 15000`, preserving existing package metadata and merging cross-platform provenance), followed by concurrent `refresh-metadata` (`REFRESH_CONCURRENCY=6` with per-run GitHub repo caching), `backfill-packages` (`BACKFILL_CONCURRENCY=4`), and `scan-access` (pass `--serial` to `daily-crawl.ts` to force sequential execution):
+Runs the eight active crawler and enrichment stages against the local staging database (`data/corpus/crawl-staging.db`, keeping production `skills-v3.db` completely isolated until admission), driven by the multilingual corpus- and ontology-mined query catalog (`data/curation/discovery-queries.json`) and relevance filter (`data/curation/relevance-seeds.json`, covering EN, ZH, JA, KO, ES, and FR). All six `crawl-*` discovery stages run **in parallel** using incremental SQLite `BEGIN IMMEDIATE` merge-upserts (`mergeUpsertSkills` with `busy_timeout = 15000`, preserving existing package metadata and merging cross-platform provenance), followed by concurrent `refresh-metadata` (`REFRESH_CONCURRENCY=6` with per-run GitHub repo caching) and `backfill-packages` (`BACKFILL_CONCURRENCY=4`) (pass `--serial` to `daily-crawl.ts` to force sequential execution):
 
 1. `crawl-skillhub` — Multi-category SkillHub sweep (`pageSize=100` across `professional`, `data-analysis`, `pay-skill`, `business-ops`, `life-service`, `education`, `ai-agent`, `knowledge-management`) plus full-site server-side `?keyword=` search; uses `latestVersion.createdAt` so download counter ticks do not pollute `last_updated`
 2. `crawl-clawhub` — Cursor-paginated `/api/v1/skills?category=finance&sort=downloads` walk plus expanded bilingual `/api/v1/search` queries (`nonSuspiciousOnly=true`); deduplicates by `(ownerHandle, slug)` and passes `ownerHandle` across discovery, metadata refresh, and package backfill so multi-publisher slugs resolve cleanly without `409` collisions
@@ -27,9 +27,8 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 4. `crawl-modelscope` — ModelScope Skills Center (`PUT /api/v1/dolphin/skills`) bilingual keyword search with configurable per-author cap (`MODELSCOPE_MAX_PER_AUTHOR`), recursive file tree inspection, and local package zip assembly
 5. `crawl-skillssh` — `robots.txt`-compliant `skills.sh` sitemap enumeration (`sitemap-skills-*.xml`), slug filtering, and direct GitHub `SKILL.md` resolution (attributed to `skillssh`)
 6. `crawl-agentskill` — `agentskill.sh` (`category=finance-accounting` + keyword search) with direct GitHub `SKILL.md` resolution (attributed to `agentskill`)
-7. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps while opening `skills-v3.db` read-only (`SKILLS_DB_PATH` / `SKILLS_V3_DB_PATH`) to skip previously excluded records from `excluded_fingerprints` and `data/opt-out-sources.json` (bypassed with `--force`)
+7. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps while opening `skills-v3.db` read-only (`SKILLS_DB_PATH`) to skip previously excluded records from `excluded_fingerprints` and `data/opt-out-sources.json` (bypassed with `--force`)
 8. `backfill-packages` — Fetches upstream package metadata and file manifests concurrently (`BACKFILL_CONCURRENCY=4`), opening `skills-v3.db` read-only to skip already-excluded records (`excluded_fingerprints` and `data/opt-out-sources.json`, bypassed with `--force`), with streaming 20 MB early-abort (no 45s waits on chunked oversized repos), a per-run LRU archive cache deduplicating shared GitHub monorepo ZIP downloads, SHA-aware staleness checks (skipping unchanged 40-char GitHub `blob`/`tree` commit SHAs and ignoring GitHub star/fork `updated_at` bumps while preserving `pushed_at`/release and non-GitHub freshness updates), and a GitHub single-directory Contents API fallback (`fetchMethod: "github-subdir"`) when a monorepo ZIP exceeds 20 MB compressed, 5,000 entries, or 100 MB decompressed; records explicit `completeness` (`complete` / `partial` / `content-only`), `incompleteReason`, and `omittedFileCount` in staging metadata (`completeness === "complete"` is checked by the pre-LLM pure-MCP wrapper guard in `daily-refresh.ts`; Single-Pass 1 MB extraction uses `packageSource` and full-ZIP static inspection)
-9. `scan-access` — Static dependency & external-domain scanner (`pip`, `npm`, `domains`, `data_sources`) producing `skill-access@1` profiles (reads `skills-v3.db` read-only to skip already-excluded records unless `--force` is passed)
 
 > Note: `crawl-skillsmp` is retired from the default DAG because the upstream `/api/skills` listing endpoint returns `403`. Historical SkillsMP records remain supported in the schema and backfill adapter.
 
@@ -46,12 +45,12 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 
 ### Step 4 — Classification, IO Extraction & Embedding (Clean-Slate v4 Single-Pass 1 MB)
 
-> **Unified Clean-Slate v4 pipeline**: `daily-refresh.ts` (`npm run refresh`), `migrate-v4.ts` (`npm run migrate-v4`), `process-v4.ts`, `repair-sources.ts`, `takedown.ts`, `audit-db.ts`, and `export-public-db.ts` all operate natively on the Clean-Slate v4 (`v4-clean`) schema (`repair-sources.ts`, `takedown.ts`, `audit-db.ts`, and `export-public-db.ts` also retain legacy v3 compatibility via `isV4CleanDb`). All crawlers and `findSkillMdPath` enforce a Markdown-only entry gate (`isMarkdownEntryPath`) so raw source code files cannot enter as standalone skills. For the exact input/output contracts of the static scanner and every offline/online model call, see [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md).
+> **Unified Clean-Slate v4 pipeline**: `daily-refresh.ts` (`npm run refresh`), `repair-sources.ts`, `takedown.ts`, `audit-db.ts`, and `export-public-db.ts` all operate natively and exclusively on the Clean-Slate v4 (`v4-clean`) schema. All crawlers and `findSkillMdPath` enforce a Markdown-only entry gate (`isMarkdownEntryPath`) so raw source code files cannot enter as standalone skills, and `daily-refresh.ts` defers candidates with missing or unreadable ZIP archives (`retryLater`) rather than admitting metadata-only snippets. For the exact input/output contracts of the static scanner and every offline/online model call, see [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md).
 
-For every new or modified skill version processed by the Clean-Slate v4 Single-Pass pipeline (`src/pipeline/process-v4.ts`):
+For every new or modified skill version processed by the Clean-Slate v4 Single-Pass pipeline (`src/pipeline/daily-refresh.ts`):
 
 1. **Stage 0 — Full-ZIP Static Scanner, Deterministic Language & 1 MB Packer (0 API calls)**: `extractStaticFacts()` inspects all bundled scripts and docs for `scripts_count` (excluding non-logic boilerplate `handler.py`/`install.sh` while retaining dependency extraction), manifests, `pip`/`npm`/OS requirements (filtering test/fixture files, local `.py` modules/repo roots, and respecting Python manifests), `outbound_hosts` (excluding loopback, RFC 2606 TLDs, and placeholder domains), `data_providers`, secret vs. user-facing `config_env_vars` (`filterUserFacingConfigEnvVars`), `external_dependencies` (extracting `mcp__<server>__<tool>` and excluding `clawhub` from runtime `cliTools`), paywall gates, full-package security signals (`detectStaticSecurityEvidence()`), and full-script CLI/IO clues (`extractStaticIoClues()`). `repairCorruptedSkillName()` strips decorative banner wrappers (`=== ... ===`), and `detectSkillLanguage()` deterministically classifies `objects.language`. `packFullPackageForLlm()` emits 100% verbatim files for `<= 1 MB` packages (~97.5%) and 5-tier output-relevance sampled packages for `> 1 MB` monorepos.
-2. **Stage 1 — Single-Pass Full-Package Extraction (`glm-5.3-flash` Low default, `thinking: disabled`, `temperature: 0`, 1M window; or `--provider gemini` fallback)**: Pre-LLM guard excludes any object lacking a Markdown entry file whose sources point strictly to raw source-code files (`non_markdown_source_code_file` in `excluded_fingerprints`). For eligible skills, emits all 22 JSON keys (admission, MECE classification, `credentialRequirement` × `serviceTier` -> locked 6-cell `access_tier`, `security_status` + `security_note`, `implementation_quality` + `doc_code_drift_note` incl. `scripts_count === 0` missing-script `doc_code_mismatch`, `mutation_scope`, `live_trading` without doc-keyword `unverified` overrides, 8 `markets`, 10 `asset_classes`, tightened `INVESTMENT_PHILOSOPHY_TAXONOMY`, canonical English `summary`, `expected_input`, optional `expected_output`, `capabilities`, `limitations`, `credentials` with `<= 140`-char rationale & optional/required reconciliation, and `quick_start_hints`) in 1 call, validated by deterministic post-LLM guardrails (`normalizeSinglePassResult()`). Non-primary versions set `analysis_scope = secondaryScriptsCount > 0 ? "static_scripts_only" : "doc_only"`. With `--filter-admission`, rejected skills are logged into `excluded_fingerprints`.
+2. **Stage 1 — Single-Pass Full-Package Extraction (`glm-5.3-flash` Low default, `thinking: disabled`, `temperature: 0`, 1M window; or `--provider gemini` fallback)**: Pre-LLM guard excludes any object lacking a Markdown entry file whose sources point strictly to raw source-code files (`non_markdown_source_code_file` in `excluded_fingerprints`). For eligible skills, emits all 22 JSON keys (admission, MECE classification, `credentialRequirement` × `serviceTier` -> locked 6-cell `access_tier`, `security_status` + `security_note`, `implementation_quality` + `doc_code_drift_note` incl. `scripts_count === 0` missing-script `doc_code_mismatch`, `mutation_scope`, `live_trading` without doc-keyword `unverified` overrides, 8 `markets`, 10 `asset_classes`, tightened `INVESTMENT_PHILOSOPHY_TAXONOMY`, canonical English `summary`, `expected_input`, optional `expected_output`, `capabilities`, `limitations`, `credentials` with `<= 140`-char rationale & optional/required reconciliation, and `quick_start_hints`) in 1 call, validated by deterministic post-LLM guardrails (`normalizeSinglePassResult()`). Non-primary versions set `analysis_scope = secondaryScriptsCount > 0 ? "static_scripts_only" : "doc_only"`. Rejected skills are logged into `excluded_fingerprints`.
 3. **Stage 2 — Embedding & Popularity Aggregation (`gemini-embedding-2` + `computeObjectStars()`)**: Generates an L2-normalized 768-dim Int8 vector (`772` bytes: 4-byte Float32 scale + 768 Int8 dims) over the deduplicated structured header + structure-preserving `distillSkillMd(skill_md, 5000)`, and computes non-double-counted `objects.stars` (GitHub-hosted `MAX(stars)` first, platform-native fallback). `skill-card@1` JSON and single-channel Mini Skill Card Markdown are projected dynamically at read time from canonical columns rather than cached as duplicate DB blobs.
 
 ### Step 5 — Safe Storage Commit & Structured Reporting
@@ -70,7 +69,7 @@ For every new or modified skill version processed by the Clean-Slate v4 Single-P
 # Download the latest published public metadata-only SQLite snapshot (--url, --out, SKILLS_DB_RELEASE_URL)
 npm run download-db
 
-# Run the standalone crawl + metadata + package + access staging pipeline (--limit, --resume, --from=<stage>, --serial)
+# Run the standalone crawl + metadata + package staging pipeline (--limit, --resume, --from=<stage>, --serial)
 npm run crawl
 
 # Full incremental refresh (crawl -> resolve -> classify -> index -> report; --skip-crawl, --provider <glm|gemini>)
@@ -82,30 +81,12 @@ npm run refresh -- --skip-crawl
 # Run a single crawler stage subset
 npx tsx src/pipeline/daily-crawl.ts --only=crawl-skillhub,refresh-metadata
 
-# Build or resume a Clean-Slate v4 Single-Pass 1 MB database (supports --limit, --model, --concurrency 1..12; default GLM-5.3-Flash Low)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/skills-sample.db --concurrency 6
-
-# Shard a Clean-Slate v4 build across independent output DBs (0 <= index < total, max 64 shards; merge offline)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/tmp-shard0.db --shard 0/3 --concurrency 3
-
-# Targeted re-extraction of specific object IDs into a non-protected v4 DB (preserves existing run_signature metadata)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/skills-sample-spot.db --object-ids-file=/path/to/object-ids.txt --concurrency 4
-
-# Rebuild an existing v4 DB from scratch (required when switching --provider, --model, or --filter-admission)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/skills-sample.db --provider gemini --reset --filter-admission
-
 # Permanently remove a skill (author takedown / opt-out; alias: --url, default --reason "author-opt-out") and block re-ingestion
 npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 
-# Repair legacy upstream URLs, cross-platform author attribution, and verify GitHub commit pins (supports v4-clean and legacy v3)
+# Repair legacy upstream URLs, cross-platform author attribution, and verify GitHub commit pins
 npx tsx src/pipeline/repair-sources.ts --dry-run
 npx tsx src/pipeline/repair-sources.ts --resolve-skillhub --resolve-clawhub --pin-github
-
-# Migrate an entire legacy v3 database into a Clean-Slate v4 database (--work-dir, --model, --reset, --allow-high-concurrency)
-npm run migrate-v4 -- --src data/corpus/skills-v3.db --out data/corpus/skills-v4-staged.db --shards 3 --concurrency 2 --provider glm --filter-admission
-
-# Re-run merge step only after resuming any shard
-npm run migrate-v4 -- --src data/corpus/skills-v3.db --out data/corpus/skills-v4-staged.db --shards 3 --provider glm --filter-admission --merge-only
 
 # Atomically export a metadata-only public snapshot (--src, --no-gzip, --skip-audit; strips raw SKILL.md, zip_key, pipeline_meta, excluded_fingerprints; writes .db.gz by default)
 npm run export-public-db -- --out data/corpus/skills-public-index.db
@@ -132,7 +113,7 @@ npm run test:e2e -- --url=http://localhost:3000 --per-lang=2 --seed=42
 
 `daily-refresh.ts` automatically runs local integrity repair (`repairV3Sources`) and invariant auditing (`auditV3Db`) at the end of every refresh, and `export-public-db.ts` blocks snapshot export if any hard invariant fails:
 
-1. **Full-Corpus Invariant Gate (`src/pipeline/audit-db.ts`, `npm run audit-db`)**: verifies zero orphan primary versions, zero zero-source objects, zero `is_primary` mismatches, zero multiple primary versions, zero duplicate exact or same-repo GitHub rows per version, zero `source_count`/`version_count` drift, zero malformed/unencoded URLs, zero residual 2-segment SkillHub URLs, zero `legacy_sample_input_column`, zero missing object embeddings, zero orphan `skill_aliases`, zero missing object names or primary `SKILL.md`, zero duplicate install tab labels, and valid taxonomy enums (plus warnings for `empty_summary`, `legacy_clawhub_slug_urls`, `primary_zero_install_commands`, and `cjk_name_tagged_en`).
+1. **Full-Corpus Invariant Gate (`src/pipeline/audit-db.ts`, `npm run audit-db`)**: verifies zero orphan primary versions, zero zero-source objects, zero `is_primary` mismatches, zero multiple primary versions, zero duplicate exact or same-repo GitHub rows per version, zero `source_count`/`version_count` drift, zero malformed/unencoded URLs, zero residual 2-segment SkillHub URLs, zero missing object embeddings, zero orphan `skill_aliases`, zero missing object names or primary `SKILL.md`, zero duplicate install tab labels, and valid v4 taxonomy enums (plus warnings for `empty_summary`, `legacy_clawhub_slug_urls`, `primary_zero_install_commands`, and `cjk_name_tagged_en`).
 2. **Live Upstream Link Canary (`src/pipeline/canary-links.ts`, `npm run canary-links`)**: probes Top-N downloaded skills plus a deterministic stratified sample across all upstream platforms, enforcing a Top-10 zero-failure gate and detecting platform-specific soft-404s (such as SkillHub `<15 KB` empty HTML shells, ModelScope `<5 KB` shells, and ClawHub `409` / `404` API responses).
 3. **Real-Corpus API & CLI Matrix (`src/pipeline/verify-corpus.ts`, `npm run test:corpus`)**: boots the real in-process Hono server against the target database and verifies `GET /objects/:id`, `/wiki`, `/skills/:id`, `/file`, `/access`, `POST /mcp`, and `packages/cli` (`info` + explicit `--version`) across top, multi-source, multi-version, and all-platform samples.
 4. **Headless Browser E2E Audit (`src/pipeline/e2e-browser.ts`, `npm run test:e2e`)**: drives real headless Chrome/Chromium over native CDP (zero extra npm dependencies; requires local Chrome/Chromium or `CHROME_PATH`) across desktop (`1280×900`) and mobile (`390×844`) viewports in EN and ZH locales. Samples detail pages with a reproducible random seed (`--seed`) from per-platform Top-20 and per-language Top-20 pools (plus multi-source and multi-version objects), verifies real same-origin API requests for filters, `Try:` sample queries, version switching, and update reports, exercises all 5 Connect MCP tabs, and asserts zero uncaught JS exceptions, zero console errors, zero same-origin HTTP `>= 400` / network load failures, zero duplicate install tabs, and zero horizontal overflow.

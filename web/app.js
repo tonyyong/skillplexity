@@ -363,9 +363,6 @@ const EN_DICT = {
     runnable_script: "Bundled script",
     api_or_cli_guide: "External tool setup",
     methodology_guide: "Analysis framework only",
-    tool: "Tools",
-    knowledge: "Methodology",
-    hybrid: "Hybrid",
   },
   card: {
     title: "Pre-install Skill Card",
@@ -475,7 +472,7 @@ const EN_DICT = {
     fx: "FX",
     macro: "Macro",
   },
-  families: {
+  investmentPhilosophies: {
     "": "Any investment philosophy",
     value: "Value",
     growth: "Growth",
@@ -671,7 +668,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=113`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=114`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -699,7 +696,7 @@ const lib = {
   market: "",
   assetClass: "",
   executionMode: "",
-  family: "",
+  investmentPhilosophy: "",
   accessTier: "",
   language: initialLocale.catalogLang,
   updatedWithin: "",
@@ -709,19 +706,15 @@ const lib = {
 const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL"];
 const LIB_ASSET_KEYS = ["", "stock", "fund_etf", "reit", "bond", "option", "futures", "commodity", "crypto", "fx", "macro"];
 const LIB_TYPE_KEYS = ["", "runnable_script", "api_or_cli_guide", "methodology_guide"];
-const LIB_FAMILY_KEYS = ["", "value", "growth", "indexing", "quantitative", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
+const LIB_PHILOSOPHY_KEYS = ["", "value", "growth", "indexing", "quantitative", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
 const LIB_ACCESS_TIER_KEYS = ["", "free", "free_with_key", "freemium", "paid"];
 const LIB_LANGUAGE_KEYS = ["", "en", "zh", "es", "fr", "ja", "ko", "other"];
 const LIB_UPDATED_KEYS = ["", "1d", "7d", "30d", "90d"];
 
 const accessTierOf = (t) => {
-  const explicit = t?.accessTier || t?.accessPricing;
+  const explicit = t?.accessTier;
   if (explicit && EN_DICT.accessTiers[explicit]) return explicit;
-  const auth = t?.authTier || "no";
-  const cost = t?.costStatus || "free";
-  if (cost === "paid") return "paid";
-  if (cost === "freemium") return "freemium";
-  return auth === "no" ? "free" : "free_with_key";
+  return "free";
 };
 
 const labelOf = (group, key) => L()[group]?.[key] ?? EN_DICT[group]?.[key] ?? key;
@@ -979,7 +972,7 @@ async function renderLibrary() {
       <select id="lib-type" class="sort">${optHtml(LIB_TYPE_KEYS, "types", lib.executionMode)}</select>
       <select id="lib-market" class="sort">${optHtml(LIB_MARKET_KEYS, "markets", lib.market)}</select>
       <select id="lib-asset" class="sort">${optHtml(LIB_ASSET_KEYS, "assets", lib.assetClass)}</select>
-      <select id="lib-family" class="sort">${optHtml(LIB_FAMILY_KEYS, "families", lib.family)}</select>
+      <select id="lib-philosophy" class="sort">${optHtml(LIB_PHILOSOPHY_KEYS, "investmentPhilosophies", lib.investmentPhilosophy)}</select>
       <select id="lib-access-tier" class="sort">${optHtml(LIB_ACCESS_TIER_KEYS, "accessTiers", lib.accessTier)}</select>
       <select id="lib-lang" class="sort">${optHtml(LIB_LANGUAGE_KEYS, "languages", lib.language)}</select>
       <select id="lib-updated" class="sort">${optHtml(LIB_UPDATED_KEYS, "updated", lib.updatedWithin)}</select>
@@ -1054,7 +1047,7 @@ async function renderLibrary() {
   $("#lib-market").addEventListener("change", (e) => { lib.market = e.target.value; resetLoad(); });
   $("#lib-asset").addEventListener("change", (e) => { lib.assetClass = e.target.value; resetLoad(); });
   $("#lib-type").addEventListener("change", (e) => { lib.executionMode = e.target.value; resetLoad(); });
-  $("#lib-family").addEventListener("change", (e) => { lib.family = e.target.value; resetLoad(); });
+  $("#lib-philosophy").addEventListener("change", (e) => { lib.investmentPhilosophy = e.target.value; resetLoad(); });
   $("#lib-access-tier").addEventListener("change", (e) => { lib.accessTier = e.target.value; resetLoad(); });
   $("#lib-lang").addEventListener("change", (e) => {
     autoLanguageDefault = false;
@@ -1074,7 +1067,7 @@ async function loadLibrary() {
   if (lib.market) p.set("market", lib.market);
   if (lib.assetClass) p.set("assetClass", lib.assetClass);
   if (lib.executionMode) p.set("executionMode", lib.executionMode);
-  if (lib.family) p.set("family", lib.family);
+  if (lib.investmentPhilosophy) p.set("investmentPhilosophy", lib.investmentPhilosophy);
   if (lib.accessTier) p.set("accessTier", lib.accessTier);
   if (lib.language) p.set("language", lib.language);
   if (lib.updatedWithin) p.set("updatedWithin", lib.updatedWithin);
@@ -1097,7 +1090,7 @@ async function loadLibrary() {
     !lib.market &&
     !lib.assetClass &&
     !lib.executionMode &&
-    !lib.family &&
+    !lib.investmentPhilosophy &&
     !lib.accessTier &&
     !lib.updatedWithin &&
     (!res.data || res.data.length === 0);
@@ -1178,7 +1171,7 @@ function libCard(h) {
   const assets = [...new Set(t.assetClasses || [])].filter((a) => a && a !== "n/a");
   const accessTier = accessTierOf(t);
   const accessTierBadge = `<span class="badge-access-tier p-${esc(accessTier)}">${esc(labelOf("accessTiers", accessTier))}</span>`;
-  const execMode = h.executionMode || t.executionMode || t.contentType || "";
+  const execMode = h.executionMode || t.executionMode || "";
   const typeBadge = execMode
     ? `<span class="badge-cat">${esc(labelOf("types", execMode))}</span>`
     : "";
@@ -1552,7 +1545,7 @@ function buildSkillCardMarkdown(card, d) {
   const marketText = (dom.markets || []).map((m) => labelOf("markets", m)).join(", ");
   const assetText = (dom.assetClasses || []).map((a) => labelOf("assets", a)).join(", ");
   const philList = (dom.investmentPhilosophy || []).filter((p) => p && p !== "Neutral");
-  const philText = philList.map((p) => labelOf("families", p)).join(", ");
+  const philText = philList.map((p) => labelOf("investmentPhilosophies", p)).join(", ");
   const dataSrcText = (dom.dataProviders || []).length > 0
     ? dom.dataProviders.join(", ")
     : (rt.outboundHosts || []).length > 0
@@ -1685,8 +1678,8 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
   const marketsMethod = (t.methodMarkets || []).filter((m) => m && m !== "UNKNOWN" && m !== "CROSS_MARKET" && m !== "CRYPTO");
   const marketsTool = (t.toolCoverageMarkets || []).filter((m) => m && m !== "UNKNOWN" && m !== "CROSS_MARKET" && m !== "CRYPTO");
   const allMarkets = dom ? [...new Set(dom.markets || [])] : [...new Set([...marketsTool, ...marketsMethod])];
-  const families = dom ? (dom.investmentPhilosophy || []).filter((f) => f && f !== "Unknown") : (t.families || []).filter((f) => f && f !== "Unknown");
-  const familyText = families.length ? families.map((f) => labelOf("families", f)).join(", ") : labelOf("families", "Neutral");
+  const philosophies = dom ? (dom.investmentPhilosophy || []).filter((f) => f && f !== "Unknown") : (t.investmentPhilosophy || []).filter((f) => f && f !== "Unknown");
+  const philosophyText = philosophies.length ? philosophies.map((f) => labelOf("investmentPhilosophies", f)).join(", ") : labelOf("investmentPhilosophies", "Neutral");
   const assetClasses = dom
     ? [...new Set(dom.assetClasses || [])]
     : [
@@ -1709,7 +1702,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
   const accessTier = embeddedCard?.runtime?.accessTier || accessTierOf(t);
   const totalDownloads = o?.downloads ?? s?.stats?.totalDownloads;
   const totalStars = o?.stars ?? 0;
-  const contentTypeRaw = embeddedCard?.purpose?.executionMode || t.contentType || s?.audit?.contentType;
+  const execModeRaw = embeddedCard?.purpose?.executionMode || t.executionMode;
   const langRaw = embeddedCard?.language || o?.language || s?.classification?.language;
   const primarySkillId = activeVersion?.skillId || o?.primarySkillId || s?.id || "";
   const firstSeenIso = o?.firstSeen || s?.stats?.firstSeen || null;
@@ -1718,9 +1711,9 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
   const metaRows = [
     [mk.id, primarySkillId, true],
     [mk.objectId, o?.objectId || v?.objectId, true],
-    [mk.category, contentTypeRaw ? labelOf("types", contentTypeRaw) : null, false],
+    [mk.category, execModeRaw ? labelOf("types", execModeRaw) : null, false],
     [mk.language, langRaw ? labelOf("languages", langRaw) : null, false],
-    [mk.philosophy, familyText, false],
+    [mk.philosophy, philosophyText, false],
     [mk.markets, marketText, false],
     [mk.assetClasses, assetText, false],
     [mk.accessTier, labelOf("accessTiers", accessTier), false],

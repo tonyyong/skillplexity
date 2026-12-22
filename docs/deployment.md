@@ -102,10 +102,10 @@ Run `npm run refresh` on your preferred scheduler (`cron`, `systemd` timer, or C
 | `SKILLPLEXITY_API_BASE` | No | `https://skillplexity.com` | Optional API origin override used by the `skillplexity` CLI (`packages/cli`). |
 | `TELEMETRY_ENABLED` | No | `true` | Emit structured single-line JSON access/usage events (`logType: "skillplexity_event"`) to `stdout`. Set to `false` to disable. |
 | `TELEMETRY_LOG_PATH` | No | *(unset)* | Optional local JSONL file path to mirror structured telemetry events on self-hosted deployments. |
-| `OFFLINE_LLM_PROVIDER` | No | Auto-detect (`glm` if key set, else `gemini`) | Offline Single-Pass v4 provider (`glm` or `gemini`) used by `daily-refresh.ts`, `process-v4.ts`, and `migrate-v4.ts`. |
+| `OFFLINE_LLM_PROVIDER` | No | Auto-detect (`glm` if key set, else `gemini`) | Offline Single-Pass v4 provider (`glm` or `gemini`) used by `daily-refresh.ts`. |
 | `OFFLINE_LLM_API_KEY` | For `--provider glm` offline v4 | *(unset)* | API key for the Anthropic-compatible offline Single-Pass endpoint. |
 | `OFFLINE_LLM_BASE_URL` | No | `https://open.bigmodel.cn/api/anthropic` | Optional base URL override for the offline Single-Pass Anthropic-compatible endpoint. |
-| `OFFLINE_LLM_MODEL` | No | `glm-5.3-flash` / `gemini-3.5-flash-lite` | Optional model override for offline Single-Pass extraction in `daily-refresh.ts` / `process-v4.ts`. |
+| `OFFLINE_LLM_MODEL` | No | `glm-5.3-flash` / `gemini-3.5-flash-lite` | Optional model override for offline Single-Pass extraction in `daily-refresh.ts`. |
 | `SKILLPLEXITY_ENV_FILE` | No | `.env` | Optional path override for the local dotenv file loaded by server and pipeline scripts (not used by the standalone `packages/cli` binary). |
 | `CHROME_PATH` | No | Auto-detected | Optional Chrome/Chromium binary path override for `npm run test:e2e`. |
 | `SKILLS_DB_RELEASE_URL` | No | Latest GitHub Release `data-latest` | Optional URL override for `npm run download-db`. |

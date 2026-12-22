@@ -59,9 +59,7 @@ describe("skillplexity CLI unit tests", () => {
         "--asset-class=option",
         "--execution-mode",
         "runnable_script",
-        "--type",
-        "tool",
-        "--family",
+        "--philosophy",
         "arbitrage",
         "--access-tier",
         "free",
@@ -85,8 +83,7 @@ describe("skillplexity CLI unit tests", () => {
         market: "US",
         assetClass: "option",
         executionMode: "runnable_script",
-        contentType: "tool",
-        family: "arbitrage",
+        investmentPhilosophy: "arbitrage",
         accessTier: "free",
         language: "en",
         updatedWithin: "30d",
@@ -98,7 +95,7 @@ describe("skillplexity CLI unit tests", () => {
       },
     });
 
-    const browseDeep = parseCliArgs(["search", "--market", "US", "--pricing", "free", "--page", "11"], {});
+    const browseDeep = parseCliArgs(["search", "--market", "US", "--access-tier", "free", "--page", "11"], {});
     expect(browseDeep.command).toBe("search");
     if (browseDeep.command === "search") {
       expect(browseDeep.opts.query).toBe("");
@@ -374,7 +371,7 @@ describe("skillplexity CLI unit tests", () => {
             versionId: "ver:v1",
             name: "Multi Version Skill",
             frontmatterName: "multi-skill",
-            taxonomy: { accessTier: "free", contentType: "tool" },
+            taxonomy: { accessTier: "free", executionMode: "runnable_script" },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );

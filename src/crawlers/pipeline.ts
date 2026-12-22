@@ -9,7 +9,6 @@ export const DAG: StageName[] = [
   "crawl-agentskill",
   "refresh-metadata",
   "backfill-packages",
-  "scan-access",
 ];
 
 export function stageArgs(name: StageName, limit = ""): string[] {

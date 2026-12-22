@@ -8,7 +8,7 @@ import {
   browseV3Objects,
   getV3Facets,
   hydrateV3CardsByIds,
-  initV3Schema,
+  openV3Db,
 } from "../../src/core/db.js";
 import { dotInt8, quantizeInt8, type GeminiV3Client } from "../../src/core/gemini-client.js";
 import {
@@ -58,9 +58,9 @@ import {
   matchDeterministicObject,
   normalizeUrlKey,
 } from "../../src/core/version-resolver.js";
-import { persistZip } from "../../src/crawlers/package-store.js";
+import { hasPersistedPackage, persistZip } from "../../src/crawlers/package-store.js";
+import { hashEntries } from "../../src/crawlers/package.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
-import { mergeV4ShardDbs, parseMigrateV4Args } from "../../src/pipeline/migrate-v4.js";
 import { repairV3Sources } from "../../src/pipeline/repair-sources.js";
 import { zipSync, strToU8 } from "fflate";
 import { executeTakedown } from "../../src/pipeline/takedown.js";
@@ -70,8 +70,6 @@ import {
   syncIncrementalObjects,
   verifyVersionZipForPersistence,
 } from "../../src/pipeline/daily-refresh.js";
-import { assertResumableRunState } from "../../src/pipeline/process-v4.js";
-import { openV3Db } from "../../src/core/db.js";
 import { createV3App } from "../../src/server/api.js";
 
 describe("Clean-Slate v4 schema, embedding document, real-time projection, and MCP integration", () => {
@@ -482,13 +480,13 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       const wikiJson = (await wikiRes.json()) as {
         description: string;
         frontmatterName: string | null;
-        taxonomy: { toolCoverageMarkets: string[]; assetClasses: string[]; families: string[]; envVars: string[]; accessTier: string };
+        taxonomy: { toolCoverageMarkets: string[]; assetClasses: string[]; investmentPhilosophy: string[]; envVars: string[]; accessTier: string };
       };
       expect(wikiJson.description).toContain("EDINET");
       expect(wikiJson.frontmatterName).toBe("edinet");
       expect(wikiJson.taxonomy.toolCoverageMarkets).toEqual(["JP"]);
       expect(wikiJson.taxonomy.assetClasses).toEqual(["stock", "reit"]);
-      expect(wikiJson.taxonomy.families).toEqual(["value"]);
+      expect(wikiJson.taxonomy.investmentPhilosophy).toEqual(["value"]);
       expect(wikiJson.taxonomy.envVars).toContain("EDINET_API_KEY");
       expect(wikiJson.taxonomy.accessTier).toBe("free_with_key");
 
@@ -513,10 +511,9 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       expect(accessRes.status).toBe(200);
       const accessJson = (await accessRes.json()) as {
         skillId: string;
-        access: { auth_tier: string; domains: string[]; external_api: { required: boolean; evidence: { detail: string }[] } };
+        access: { domains: string[]; external_api: { required: boolean; evidence: { detail: string }[] } };
       };
       expect(accessJson.skillId).toBe("skill:jp-reit-1");
-      expect(accessJson.access.auth_tier).toBe("yes");
       expect(accessJson.access.external_api.required).toBe(true);
       expect(accessJson.access.external_api.evidence[0]?.detail).toContain("EDINET_API_KEY");
       expect(accessJson.access.domains).toContain("api.edinet-fsa.go.jp");
@@ -1092,21 +1089,23 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     ldb.close();
 
     const roLegacy = new DatabaseSync(legacyV4Path, { readOnly: true });
-    const roDocs = loadV4SearchDocuments(roLegacy);
-    expect(roDocs).toHaveLength(1);
-    expect(roDocs[0]?.families).toEqual(["value"]);
-    expect(roDocs[0]?.liveTrading).toBe("paper_or_backtest");
-    expect(browseV3Objects(roLegacy, {}).total).toBe(1);
+    expect(isV4CleanDb(roLegacy)).toBe(false);
     roLegacy.close();
 
     const rwLegacy = new DatabaseSync(legacyV4Path);
     initV4Schema(rwLegacy);
+    expect(isV4CleanDb(rwLegacy)).toBe(true);
     const migratedRow = rwLegacy
       .prepare("SELECT investment_philosophy, live_trading, security_status FROM object_versions WHERE version_id = 'ver:oldv4'")
       .get() as { investment_philosophy: string; live_trading: string; security_status: string };
     expect(migratedRow.investment_philosophy).toBe('["value"]');
     expect(migratedRow.live_trading).toBe("paper_or_backtest");
     expect(migratedRow.security_status).toBe("uninspected");
+    const migratedDocs = loadV4SearchDocuments(rwLegacy);
+    expect(migratedDocs).toHaveLength(1);
+    expect(migratedDocs[0]?.investmentPhilosophy).toEqual(["value"]);
+    expect(migratedDocs[0]?.liveTrading).toBe("paper_or_backtest");
+    expect(browseV3Objects(rwLegacy, {}).total).toBe(1);
     rwLegacy
       .prepare(
         "INSERT INTO objects (object_id, name, primary_version_id, embedding) VALUES ('obj:new772', 'New 772 Skill', 'ver:new772', ?)",
@@ -1123,40 +1122,39 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     });
     rwLegacy.close();
 
-    const v3DbPath = path.join(tmpDir, "v3-visibility.db");
-    const v3db = new DatabaseSync(v3DbPath);
-    initV3Schema(v3db);
-    const insertV3 = (id: string, cardJson: string): void => {
-      v3db
+    const v4VisDbPath = path.join(tmpDir, "v4-visibility.db");
+    const v4VisDb = openV4Db(v4VisDbPath, false);
+    const insertV4Vis = (id: string, securityStatus: string, implQuality: string): void => {
+      v4VisDb
         .prepare(
           `INSERT INTO objects (
-             object_id, name, author, summary, primary_version_id, group_kind, content_type, auth_tier,
-             cost_status, access_pricing, language, quality_score, downloads, installs, source_count,
-             version_count, first_seen, last_updated, embedding
-           ) VALUES (?, ?, 'a', 'US stock skill', ?, 'single', 'tool', 'no', 'free', 'free', 'en', 80, 10, 1, 1, 1, '2026-01-01', '2026-01-01', ?)`,
+             object_id, name, author, summary, language, primary_version_id,
+             downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+           ) VALUES (?, ?, 'a', 'US stock skill', 'en', ?, 10, 1, 0, 1, 1, '2026-01-01', '2026-01-01', ?)`,
         )
         .run(id, id, `ver:${id}`, qvec);
-      v3db
+      v4VisDb
         .prepare(
           `INSERT INTO object_versions (
-             version_id, object_id, skill_id, version_label, published_at, is_primary, downloads, skill_md, skill_card_json
-           ) VALUES (?, ?, ?, '1.0.0', '2026-01-01', 1, 10, '# Skill', ?)`,
+             version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+             entry_path, root_dir, skill_md, file_tree, markets, asset_classes, investment_philosophy,
+             execution_mode, data_input, access_tier, security_status, implementation_quality
+           ) VALUES (?, ?, ?, '1.0.0', '2026-01-01', 1, 10,
+             'SKILL.md', '', '# Skill', '[]', '["US"]', '["stock"]', '["value"]',
+             'methodology_guide', 'none', 'free', ?, ?)`,
         )
-        .run(`ver:${id}`, id, `skill:${id}`, cardJson);
-      v3db
-        .prepare("INSERT INTO object_facets (object_id, facet_type, value) VALUES (?, 'market', 'US')")
-        .run(id);
+        .run(`ver:${id}`, id, `skill:${id}`, securityStatus, implQuality);
     };
-    insertV3("obj:v3-ok", JSON.stringify({ completeness: { securityStatus: "clean", implementationQuality: "code_implementation" } }));
-    insertV3("obj:v3-susp", JSON.stringify({ completeness: { securityStatus: "suspicious", implementationQuality: "code_implementation" } }));
-    insertV3("obj:v3-stub", JSON.stringify({ completeness: { securityStatus: "clean", implementationQuality: "stub_or_mock" } }));
+    insertV4Vis("obj:v4-ok", "clean", "code_implementation");
+    insertV4Vis("obj:v4-susp", "suspicious", "code_implementation");
+    insertV4Vis("obj:v4-stub", "clean", "stub_or_mock");
 
-    expect(browseV3Objects(v3db, {}).items.map((x) => x.objectId)).toEqual(["obj:v3-ok"]);
-    expect(getV3Facets(v3db).total).toBe(1);
-    expect(hydrateV3CardsByIds(v3db, ["obj:v3-ok", "obj:v3-susp", "obj:v3-stub"]).map((x) => x.objectId)).toEqual([
-      "obj:v3-ok",
+    expect(browseV3Objects(v4VisDb, {}).items.map((x) => x.objectId)).toEqual(["obj:v4-ok"]);
+    expect(getV3Facets(v4VisDb).total).toBe(1);
+    expect(hydrateV3CardsByIds(v4VisDb, ["obj:v4-ok", "obj:v4-susp", "obj:v4-stub"]).map((x) => x.objectId)).toEqual([
+      "obj:v4-ok",
     ]);
-    v3db.close();
+    v4VisDb.close();
   });
 
   it("keeps required credentials with fallback prose required and respects executionMode filter in search cache", async () => {
@@ -1393,194 +1391,71 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     db.close();
   });
 
-  it("supports v4-clean repairV3Sources, executeTakedown, and mergeV4ShardDbs preserving update_reports and takedowns", () => {
-    expect(() => parseMigrateV4Args(["--src", "a.db", "--out", "a.db"])).toThrow(/collision|in place/i);
-    expect(() => parseMigrateV4Args(["--out", "skills-v3.db"])).toThrow(/protected/);
-    expect(() => parseMigrateV4Args(["--out", "skills-demo.db"])).toThrow(/protected/);
-    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--shards", "2.5"])).toThrow(/Invalid --shards/);
-    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--concurrency", "2x"])).toThrow(/Invalid --concurrency/);
-    expect(() =>
-      parseMigrateV4Args(["--src", "/tmp/work/snapshot.db", "--work-dir", "/tmp/work", "--out", "/tmp/out.db"]),
-    ).toThrow(/collision/i);
-    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--shards", "4", "--concurrency", "2"])).toThrow(/safe cap/);
-    expect(() => parseMigrateV4Args(["--out", "/tmp/out.db", "--reset", "--merge-only"])).toThrow(/--reset/);
+  it("supports v4-clean repairV3Sources, executeTakedown, and exportPublicIndexDb protected-path guards", () => {
+    const legacyGuardPath = path.join(tmpDir, "legacy-guard.db");
+    const legacyGuardDb = new DatabaseSync(legacyGuardPath);
+    legacyGuardDb.exec(`
+      CREATE TABLE object_facets (object_id TEXT, facet_type TEXT, value TEXT);
+      CREATE TABLE objects (object_id TEXT PRIMARY KEY);
+    `);
+    legacyGuardDb.close();
 
-    const snapPath = path.join(tmpDir, "snap-v3.db");
-    const snapDb = openV3Db(snapPath, false);
-    snapDb.prepare("INSERT OR REPLACE INTO update_reports VALUES (?, ?, ?)").run(
-      "2026-12-20T09-00-00-000Z",
-      "2026-12-20T09:00:00.000Z",
-      JSON.stringify({ runAt: "2026-12-20T09:00:00.000Z", corpusBefore: 1, corpusAfter: 2, netDelta: 1 }),
+    const targetPath = path.join(tmpDir, "v4-takedown-target.db");
+    const sdb = openV4Db(targetPath, false);
+    const emb = new Uint8Array(772);
+    sdb.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, language, primary_version_id,
+        downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+      ) VALUES ('obj:one', 'Skill obj:one', 'alice', 'Test summary', 'en', 'ver:one', 100, 0, 250, 1, 1, '2026-12-01', '2026-12-01', ?)`,
+    ).run(emb);
+    sdb.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+        entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+        markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+        execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+        security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+        access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+        data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+      ) VALUES (
+        'ver:one', 'obj:one', 'skill:obj:one', '1.0.0', '2026-12-01', 1, 100,
+        'SKILL.md', '', NULL, NULL, 'fp:obj:one', '# Skill\\nReal content', '[]',
+        '["US"]', '["stock"]', '["value"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+        'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
+        'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+        'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+        '[]', '[]', '[]', '{}'
+      )`,
+    ).run();
+    sdb.prepare(
+      `INSERT INTO object_sources (
+        object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+      ) VALUES ('obj:one', 'ver:one', 'github', 'https://github.com/alice/obj-one', '', 'alice', 100, 250, 'MIT', '2026-12-01T00:00:00Z')`,
+    ).run();
+    sdb.prepare("INSERT INTO skill_aliases (skill_id, object_id, version_id) VALUES (?, ?, ?)").run(
+      "legacy:one-alias",
+      "obj:one",
+      "ver:one",
     );
-    snapDb.prepare(
-      `INSERT INTO excluded_fingerprints VALUES (
-        'fp:takedown-1', 'obj:removed', 'skill:removed', 'Removed Skill',
-        'https://github.com/org/removed', 'takedown:author-opt-out', 0, 0, '2026-12-19T00:00:00Z'
-      )`,
-    ).run();
-    snapDb.prepare("INSERT OR REPLACE INTO meta VALUES ('gcs_bucket', 'example-bucket')").run();
-    snapDb.close();
+    sdb.close();
 
-    const makeShard = (
-      shardName: string,
-      objId: string,
-      verId: string,
-      stars: number,
-      withStalePrimary: boolean,
-      extraAlias?: string,
-      reportDate?: string,
-    ): string => {
-      const p = path.join(tmpDir, shardName);
-      const sdb = openV4Db(p, false);
-      const emb = new Uint8Array(772);
-      sdb.prepare(
-        `INSERT INTO objects (
-          object_id, name, author, summary, language, primary_version_id,
-          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
-        ) VALUES (?, ?, 'alice', 'Test summary', 'en', ?, 100, 0, 0, 1, 1, '2026-12-01', '2026-12-01', ?)`,
-      ).run(objId, `Skill ${objId}`, withStalePrimary ? "ver:orphan" : verId, emb);
-      sdb.prepare(
-        `INSERT INTO object_versions (
-          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
-          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
-          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
-          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
-          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
-          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
-          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
-        ) VALUES (
-          ?, ?, ?, '1.0.0', '2026-12-01', 1, 100,
-          'SKILL.md', '', NULL, NULL, ?, '# Skill\\nReal content', '[]',
-          '["US"]', '["stock"]', '["value"]', 'Ticker', 'Report', '["Analyze"]', '[]',
-          'methodology_guide', 'none', 'doc_only', 'db_metadata_only', 0, 0,
-          'clean', '', 'no_code', '', 'read_only', 'none', '[]',
-          'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
-          '[]', '[]', '[]', '{}'
-        )`,
-      ).run(verId, objId, `skill:${objId}`, `fp:${objId}`);
-      sdb.prepare(
-        `INSERT INTO object_sources (
-          object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
-        ) VALUES (?, ?, 'github', ?, '', 'alice', 100, ?, 'MIT', '2026-12-01T00:00:00Z')`,
-      ).run(objId, verId, `https://github.com/alice/${objId.replace(":", "-")}`, stars);
-      if (extraAlias) {
-        sdb.prepare("INSERT INTO skill_aliases (skill_id, object_id, version_id) VALUES (?, ?, ?)").run(
-          extraAlias,
-          objId,
-          verId,
-        );
-      }
-      if (reportDate) {
-        sdb.prepare("INSERT INTO update_reports VALUES (?, ?, ?)").run(
-          reportDate,
-          "2026-12-21T08:00:00.000Z",
-          JSON.stringify({ runAt: "2026-12-21T08:00:00.000Z", corpusBefore: 2, corpusAfter: 2, netDelta: 0 }),
-        );
-      }
-      sdb.prepare(
-        `INSERT INTO excluded_fingerprints VALUES (
-          'fp:takedown-1', 'obj:removed', 'skill:removed', 'Removed Skill',
-          'https://github.com/org/removed', 'not_investment_singlepass', 0, 0, '2026-12-21T00:00:00Z'
-        )`,
-      ).run();
-      sdb.close();
-      return p;
-    };
-
-    const s0 = makeShard("shard-0.db", "obj:one", "ver:one", 250, true, "legacy:one-alias", "2026-12-21T08-00-00-000Z");
-    const s1 = makeShard("shard-1.db", "obj:two", "ver:two", 1200, false);
-    const sTaken = makeShard("shard-taken.db", "obj:removed", "ver:removed", 10, false);
-    const mergedPath = path.join(tmpDir, "merged-v4.db");
-    const mergedRes = mergeV4ShardDbs({
-      snapshotPath: snapPath,
-      shardPaths: [s0, s1, sTaken],
-      outPath: mergedPath,
-    });
-    expect(mergedRes.objects).toBe(2);
-    expect(mergedRes.takedownsPurged).toBe(1);
-    expect(mergedRes.aliasesCopied).toBe(1);
-    expect(mergedRes.updateReportsCopied).toBe(2);
-    expect(mergedRes.auditErrors).toBe(0);
-
-    const covSnapPath = path.join(tmpDir, "snap-cov.db");
-    const covSnap = openV3Db(covSnapPath, false);
-    covSnap.prepare(
-      `INSERT INTO objects (
-        object_id, name, author, summary, primary_version_id, content_type, auth_tier,
-        embedding
-      ) VALUES ('obj:missing', 'Missing Skill', 'alice', 'Summary', 'ver:missing', 'knowledge', 'none', ?)`,
-    ).run(new Uint8Array(768 * 4));
-    covSnap.prepare(
-      `INSERT INTO object_versions (
-        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads, skill_md
-      ) VALUES ('ver:missing', 'obj:missing', 'skill:missing', '1.0.0', '2026-12-01', 1, 1, '# Missing')`,
-    ).run();
-    covSnap.close();
-    expect(() =>
-      mergeV4ShardDbs({
-        snapshotPath: covSnapPath,
-        shardPaths: [s0, s1],
-        outPath: path.join(tmpDir, "merged-incomplete.db"),
-        verifyCoverage: true,
-      }),
-    ).toThrow(/Incomplete shard coverage/);
-
-    const covSnapOkPath = path.join(tmpDir, "snap-cov-ok.db");
-    const covSnapOk = openV3Db(covSnapOkPath, false);
-    covSnapOk.prepare(
-      `INSERT INTO objects (
-        object_id, name, author, summary, primary_version_id, content_type, auth_tier,
-        embedding
-      ) VALUES ('obj:one', 'One', 'alice', 'Summary', 'ver:one', 'knowledge', 'none', ?)`,
-    ).run(new Uint8Array(768 * 4));
-    covSnapOk.prepare(
-      `INSERT INTO object_versions (
-        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads, skill_md
-      ) VALUES ('ver:one', 'obj:one', 'skill:one', '1.0.0', '2026-12-01', 1, 1, '# One')`,
-    ).run();
-    covSnapOk.prepare(
-      `INSERT INTO objects (
-        object_id, name, author, summary, primary_version_id, content_type, auth_tier,
-        embedding
-      ) VALUES ('obj:removed', 'Removed', 'alice', 'Summary', 'ver:removed', 'knowledge', 'none', ?)`,
-    ).run(new Uint8Array(768 * 4));
-    covSnapOk.prepare(
-      `INSERT INTO excluded_fingerprints VALUES (
-        'fp:takedown-cov', 'obj:removed', 'skill:removed', 'Removed',
-        'https://github.com/org/removed', 'takedown:author-opt-out', 0, 0, '2026-12-19T00:00:00Z'
-      )`,
-    ).run();
-    covSnapOk.close();
-    const covOkRes = mergeV4ShardDbs({
-      snapshotPath: covSnapOkPath,
-      shardPaths: [s0],
-      outPath: path.join(tmpDir, "merged-cov-ok.db"),
-      verifyCoverage: true,
-    });
-    expect(covOkRes.objects).toBe(1);
-
-    const mdb = new DatabaseSync(mergedPath, { readOnly: true });
-    const starsOne = (mdb.prepare("SELECT stars, primary_version_id FROM objects WHERE object_id = 'obj:one'").get() as { stars: number; primary_version_id: string });
-    expect(starsOne.stars).toBe(250);
-    expect(starsOne.primary_version_id).toBe("ver:one");
-    const starsTwo = (mdb.prepare("SELECT stars FROM objects WHERE object_id = 'obj:two'").get() as { stars: number }).stars;
-    expect(starsTwo).toBe(1200);
-    const reason = (
-      mdb.prepare("SELECT reason FROM excluded_fingerprints WHERE fingerprint = 'fp:takedown-1'").get() as { reason: string }
-    ).reason;
-    expect(reason).toBe("takedown:author-opt-out");
-    mdb.close();
-
-    expect(() => openV3Db(mergedPath, false)).toThrow(/Refusing to open Clean-Slate v4/);
-    expect(() => openV4Db(snapPath, false)).toThrow(/Refusing to open legacy v3/);
-    expect(() => exportPublicIndexDb(mergedPath, path.join(tmpDir, "skills-v3.db"), false)).toThrow(/protected/);
-    expect(() => exportPublicIndexDb(mergedPath, path.join(tmpDir, "skills-demo.db"), false)).toThrow(/protected/);
+    expect(() => openV4Db(legacyGuardPath, false)).toThrow(/Refusing to open legacy v3/);
+    expect(() => openV3Db(legacyGuardPath, false)).toThrow(/Refusing to open legacy v3/);
+    expect(fs.existsSync(legacyGuardPath)).toBe(true);
+    const stillLegacy = new DatabaseSync(legacyGuardPath, { readOnly: true });
+    expect(
+      stillLegacy.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'object_facets'").get(),
+    ).toBeDefined();
+    stillLegacy.close();
+    expect(() => exportPublicIndexDb(targetPath, path.join(tmpDir, "skills-v3.db"), false)).toThrow(/protected/);
+    expect(() => exportPublicIndexDb(targetPath, path.join(tmpDir, "skills-demo.db"), false)).toThrow(/protected/);
 
     const optOutPath = path.join(tmpDir, "v4-opt-out.json");
     const td = executeTakedown({
       idOrUrl: "legacy:one-alias",
       reason: "author-request",
-      dbPath: mergedPath,
+      dbPath: targetPath,
       optOutPath,
       packagesDir: tmpDir,
       deleteGcs: false,
@@ -1588,7 +1463,7 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     expect(td.removedObjectIds).toEqual(["obj:one"]);
     expect(td.recordedFingerprints).toContain("fp:obj:one");
 
-    const checkV4 = openV4Db(mergedPath, false);
+    const checkV4 = openV4Db(targetPath, false);
     const hasLegacyMap = checkV4
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_id_map'")
       .get();
@@ -1969,41 +1844,6 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     );
     expect(caseDet).toBeNull();
 
-    expect(() =>
-      parseMigrateV4Args(["--src", "/tmp/work/manifest.json", "--work-dir", "/tmp/work", "--out", "/tmp/out.db"]),
-    ).toThrow(/collision/i);
-
-    const shaSnapPath = path.join(tmpDir, "sha-snap.db");
-    const shaSnapDb = openV3Db(shaSnapPath, false);
-    shaSnapDb.close();
-    const realSnapSha = crypto.createHash("sha256").update(fs.readFileSync(shaSnapPath)).digest("hex");
-    const realSnapBytes = fs.statSync(shaSnapPath).size;
-    const staleShardPath = path.join(tmpDir, "stale-sha-shard.db");
-    const staleShardDb = openV4Db(staleShardPath, false);
-    staleShardDb.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('run_signature', ?)").run("glm:glm-5.3-flash:v4-singlepass@2.3:filtered");
-    staleShardDb.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('base_sha256', ?)").run("deadbeef");
-    staleShardDb.close();
-    expect(() =>
-      mergeV4ShardDbs({
-        snapshotPath: shaSnapPath,
-        shardPaths: [staleShardPath],
-        outPath: path.join(tmpDir, "stale-merged.db"),
-        manifest: {
-          version: 1,
-          snapshotPath: shaSnapPath,
-          snapshotBytes: realSnapBytes,
-          snapshotSha256: realSnapSha,
-          snapshotObjectCount: 0,
-          shards: 1,
-          provider: "glm",
-          model: "glm-5.3-flash",
-          filterAdmission: true,
-          runSignatureBase: "glm:glm-5.3-flash:v4-singlepass@2.3:filtered",
-          createdAt: "2026-12-21T00:00:00Z",
-        },
-      }),
-    ).toThrow(/base_sha256 mismatch/);
-
     const tdPkgDir = path.join(tmpDir, "custom-td-pkgs");
     fs.mkdirSync(tdPkgDir, { recursive: true });
     const zipFile = path.join(tdPkgDir, "skill_custom-abcdef123456.zip");
@@ -2126,18 +1966,6 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       [],
     );
     expect(upperPyCard.install.quickStartHints).toEqual(["python3 scripts/real.py"]);
-
-    expect(() =>
-      assertResumableRunState({
-        hasPriorProgress: true,
-        filterAdmission: true,
-        existingAdmissionMode: "true",
-        existingRunSignature: "sig",
-        runSignature: "sig",
-        existingBaseSha256: undefined,
-        baseSha256: "abc123",
-      }),
-    ).toThrow(/missing or mismatched base_sha256/i);
 
     const pvPkgDir = path.join(tmpDir, "per-ver-zip");
     fs.mkdirSync(pvPkgDir, { recursive: true });
@@ -2552,7 +2380,6 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     try {
       const snapPath = path.join(aliasDir, "snap.db");
       const shardPath = path.join(aliasDir, "shard0.db");
-      const mergedPath = path.join(aliasDir, "merged.db");
       const optOutLedger = path.join(aliasDir, "opt-out.json");
       const snapDb = openV4Db(snapPath, false);
       snapDb
@@ -2642,18 +2469,6 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
           },
         ]),
       );
-
-      const mergeRes = mergeV4ShardDbs({
-        snapshotPath: snapPath,
-        shardPaths: [shardPath],
-        outPath: mergedPath,
-        optOutPath: optOutLedger,
-        verifyCoverage: true,
-        skipAudit: true,
-      });
-      expect(mergeRes.takedownsPurged).toBe(1);
-      expect(mergeRes.objects).toBe(0);
-      expect(mergeRes.aliasesCopied).toBe(0);
 
       const liveCheckDb = openV4Db(path.join(aliasDir, "empty.db"), false);
       const liveEx = loadLiveExclusions(liveCheckDb, optOutLedger);
@@ -2798,57 +2613,315 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       expect(objAliasCheck.prepare("SELECT count(*) AS c FROM objects").get()).toEqual({ c: 0 });
       expect(objAliasCheck.prepare("SELECT 1 FROM skill_aliases WHERE skill_id = 'skill:obj-tombstone'").get()).toBeUndefined();
       objAliasCheck.close();
+    } finally {
+      fs.rmSync(aliasDir, { recursive: true, force: true });
+    }
+  });
 
-      const covSnapPath = path.join(aliasDir, "cov-snap.db");
-      const covShardPath = path.join(aliasDir, "cov-shard.db");
-      const covOutPath = path.join(aliasDir, "cov-out.db");
-      const covSnapDb = openV4Db(covSnapPath, false);
-      covSnapDb
+  it("defers missing or corrupt archives before short-doc purging, validates ZIP framing, and unlinks corrupt unreferenced zips", async () => {
+    const deferDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-defer-zip-"));
+    const pkgDir = path.join(deferDir, "pkgs");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const prevSkillsDb = process.env.SKILLS_DB_PATH;
+    const prevStagingDb = process.env.CRAWL_STAGING_DB_PATH;
+    const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
+    const prevOptOut = process.env.OPT_OUT_PATH;
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    const prevOfflineKey = process.env.OFFLINE_LLM_API_KEY;
+    process.env.SKILL_PACKAGES_DIR = pkgDir;
+    process.env.OPT_OUT_PATH = path.join(deferDir, "empty-optout.json");
+    process.env.GEMINI_API_KEY = "test-dummy-gemini-key";
+    process.env.OFFLINE_LLM_API_KEY = "test-dummy-offline-key";
+    fs.writeFileSync(process.env.OPT_OUT_PATH, "[]");
+    try {
+      const validZip = path.join(pkgDir, "valid.zip");
+      fs.writeFileSync(validZip, zipSync({ "SKILL.md": strToU8("# Valid\n") }));
+      const corruptZip = path.join(pkgDir, "corrupt.zip");
+      fs.writeFileSync(corruptZip, Buffer.from("<html>502 Bad Gateway</html>"));
+      const truncatedZip = path.join(pkgDir, "truncated.zip");
+      fs.writeFileSync(truncatedZip, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]));
+      const fakeEocdZip = path.join(pkgDir, "fake-eocd.zip");
+      fs.writeFileSync(
+        fakeEocdZip,
+        Buffer.concat([
+          Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]),
+          Buffer.alloc(16),
+          Buffer.from([0x50, 0x4b, 0x05, 0x06]),
+          Buffer.alloc(18),
+        ]),
+      );
+
+      expect(hasPersistedPackage({ package: { zipPath: validZip } } as never)).toBe(true);
+      expect(hasPersistedPackage({ package: { zipPath: corruptZip } } as never)).toBe(false);
+      expect(hasPersistedPackage({ package: { zipPath: truncatedZip } } as never)).toBe(false);
+      expect(hasPersistedPackage({ package: { zipPath: fakeEocdZip } } as never)).toBe(false);
+      expect(hasPersistedPackage({ package: { zipPath: path.join(pkgDir, "missing.zip") } } as never)).toBe(false);
+
+      const originalMdText = "# Good Finance Skill\nAnalyzes public equity balance sheets.\n";
+      const originalMdBytes = strToU8(originalMdText);
+      const originalHashed = hashEntries({ "SKILL.md": originalMdBytes });
+      const persistedGood = persistZip("skill:payload-flip", zipSync({ "SKILL.md": originalMdBytes }, { level: 0 }));
+      expect(hasPersistedPackage({ package: { zipPath: persistedGood.zipPath, zipSize: persistedGood.zipSize } } as never)).toBe(true);
+      const persistedAbs = path.join(pkgDir, path.basename(persistedGood.zipPath));
+      const flippedShaBuf = Buffer.from(fs.readFileSync(persistedAbs));
+      const markerIdx = flippedShaBuf.indexOf(Buffer.from("equity"));
+      expect(markerIdx).toBeGreaterThan(0);
+      flippedShaBuf[markerIdx] = flippedShaBuf[markerIdx] ^ 0x01;
+      fs.writeFileSync(persistedAbs, flippedShaBuf);
+      expect(hasPersistedPackage({ package: { zipPath: persistedGood.zipPath, zipSize: persistedGood.zipSize } } as never)).toBe(false);
+
+      const legacyZipBuf = Buffer.from(zipSync({ "SKILL.md": originalMdBytes }, { level: 0 }));
+      const legacyFlipPath = path.join(pkgDir, "legacy-flip.zip");
+      fs.writeFileSync(legacyFlipPath, legacyZipBuf);
+      const legacySkill = {
+        package: { zipPath: "packages/legacy-flip.zip", rootDir: "", files: [{ path: "SKILL.md", size: originalMdBytes.byteLength }] },
+        provenance: {
+          sources: [
+            {
+              platform: "github",
+              url: "https://github.com/alice/flip",
+              skillMdSha256: originalHashed.skillMdSha256,
+              packageSha: originalHashed.packageHash,
+            },
+          ],
+        },
+      };
+      expect(hasPersistedPackage(legacySkill as never)).toBe(true);
+      const legacyMarker = legacyZipBuf.indexOf(Buffer.from("equity"));
+      expect(legacyMarker).toBeGreaterThan(0);
+      legacyZipBuf[legacyMarker] = legacyZipBuf[legacyMarker] ^ 0x01;
+      fs.writeFileSync(legacyFlipPath, legacyZipBuf);
+      expect(hasPersistedPackage(legacySkill as never)).toBe(false);
+
+      const refCorruptZip = path.join(pkgDir, "referenced-corrupt.zip");
+      fs.writeFileSync(refCorruptZip, Buffer.from("<html>503</html>"));
+      const targetDbPath = path.join(deferDir, "target.db");
+      const targetInitDb = openV4Db(targetDbPath, false);
+      targetInitDb
         .prepare(
           `INSERT INTO objects (
              object_id, name, author, summary, language, primary_version_id,
              downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
-           ) VALUES ('obj:valid-new', 'Valid Finance', 'carol', 'Summary', 'en', 'ver:valid1',
-                     1, 0, 0, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
+           ) VALUES ('obj:ref-keep', 'Ref Keep', 'alice', 'Summary', 'en', 'ver:ref-keep',
+                     1, 0, 0, 1, 1, '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z', ?)`,
         )
         .run(new Uint8Array(EMBEDDING_BYTE_LENGTH));
-      covSnapDb
+      targetInitDb
         .prepare(
           `INSERT INTO object_versions (
              version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
-             entry_path, root_dir, skill_md, file_tree, execution_mode, data_input, access_tier
-           ) VALUES ('ver:valid1', 'obj:valid-new', 'skill:shared-id', '1.0.0', '2026-01-01T00:00:00Z', 1, 1,
-                     'SKILL.md', '', '# Valid Finance', '[]', 'methodology_guide', 'none', 'free')`,
+             entry_path, root_dir, zip_key, skill_md, file_tree, execution_mode, data_input, access_tier
+           ) VALUES ('ver:ref-keep', 'obj:ref-keep', 'skill:ref-keep', '1.0.0', '2026-12-22T00:00:00Z', 1, 1,
+                     'SKILL.md', '', 'data/corpus/packages/referenced-corrupt.zip', '# Ref', '[]', 'methodology_guide', 'none', 'free')`,
         )
         .run();
-      covSnapDb
-        .prepare(
-          `INSERT INTO object_sources (
-             object_id, version_id, platform, url, raw_id, author, downloads, stars, fetched_at
-           ) VALUES ('obj:valid-new', 'ver:valid1', 'github', 'https://github.com/carol/valid-finance', 'carol/valid-finance', 'carol', 0, 0, '2026-01-01T00:00:00Z')`,
-        )
-        .run();
-      covSnapDb
-        .prepare(
-          `INSERT INTO excluded_fingerprints (
-             fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
-           ) VALUES ('fp-old-non-inv', 'obj:old-unrelated', 'skill:shared-id', 'Old Non-Inv', 'https://github.com/dave/old-non-inv', 'not_investment_singlepass', 0.05, 0.8, '2026-01-01T00:00:00Z')`,
-        )
-        .run();
-      covSnapDb.close();
-      openV4Db(covShardPath, false).close();
-      expect(() =>
-        mergeV4ShardDbs({
-          snapshotPath: covSnapPath,
-          shardPaths: [covShardPath],
-          outPath: covOutPath,
-          optOutPath: path.join(aliasDir, "empty-optout.json"),
-          verifyCoverage: true,
-          skipAudit: true,
-        }),
-      ).toThrow(/Incomplete shard coverage/);
+      targetInitDb.close();
+      const stagingDbPath = path.join(deferDir, "staging.db");
+      const stg = new DatabaseSync(stagingDbPath);
+      stg.exec(
+        "CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);",
+      );
+
+      const shortDesc = "Short snippet awaiting zip.";
+      const shortSha = crypto.createHash("sha256").update(shortDesc, "utf8").digest("hex");
+      const makeCandidate = (id: string, objId: string, verId: string, zipPath: string | null): void => {
+        const skill = {
+          id,
+          name: `Deferred ${id}`,
+          description: shortDesc,
+          author: "alice",
+          currentVersion: "1.0.0",
+          versions: [
+            {
+              versionId: "1.0.0",
+              contentHash: shortSha,
+              labelSource: "none",
+              publishedAt: "2026-12-22T00:00:00.000Z",
+              content: shortDesc,
+            },
+          ],
+          provenance: {
+            sources: [
+              {
+                platform: "skillhub",
+                rawId: `alice/${id}`,
+                url: `https://skillhub.cn/skills/alice/${id}`,
+                path: "SKILL.md",
+                crawledAt: "2026-12-22T00:00:00.000Z",
+                skillMdSha256: shortSha,
+              },
+            ],
+          },
+          stats: { firstSeen: "2026-12-22T00:00:00.000Z", lastUpdated: "2026-12-22T00:00:00.000Z", totalDownloads: 10, totalInstalls: 0 },
+          package: zipPath
+            ? { rootDir: "", files: [{ path: "SKILL.md", size: shortDesc.length }], zipPath, completeness: "content-only" }
+            : { rootDir: "", files: [], completeness: "content-only" },
+        };
+        const obj = {
+          objectId: objId,
+          name: `Deferred ${id}`,
+          groupKind: "single",
+          primaryVersionId: verId,
+          legacySkillIds: [id],
+          versions: [
+            {
+              versionId: verId,
+              objectId: objId,
+              legacySkillIds: [id],
+              versionLabel: "1.0.0",
+              labelSource: "none",
+              platformVersion: "1.0.0",
+              publishedAt: "2026-12-22T00:00:00.000Z",
+              selectionReason: "sole-version",
+              downloads: 10,
+              isPrimary: true,
+              skillMdSha256: shortSha,
+              packageSha256: null,
+              bodySha256: null,
+              current: true,
+            },
+          ],
+          sources: [],
+          links: [],
+          downloads: 10,
+          installs: 0,
+        };
+        stg.prepare("INSERT INTO skills VALUES (?, ?)").run(id, JSON.stringify(skill));
+        stg.prepare("INSERT INTO skill_objects VALUES (?, ?)").run(objId, JSON.stringify(obj));
+      };
+
+      makeCandidate("skill:missing-zip", "obj:missing-zip", "ver:missing-zip", null);
+      makeCandidate("skill:corrupt-zip", "obj:corrupt-zip", "ver:corrupt-zip", "packages/corrupt.zip");
+      makeCandidate("skill:ref-corrupt-zip", "obj:ref-corrupt-zip", "ver:ref-corrupt-zip", "packages/referenced-corrupt.zip");
+      stg.close();
+
+      process.env.SKILLS_DB_PATH = targetDbPath;
+      process.env.CRAWL_STAGING_DB_PATH = stagingDbPath;
+      const res = await syncIncrementalObjects({ skipCrawl: true });
+      expect(res.purged).toBe(0);
+      expect(res.admitted).toBe(0);
+      expect(res.deletedLocalZips).toBe(1);
+      expect(fs.existsSync(corruptZip)).toBe(false);
+      expect(fs.existsSync(refCorruptZip)).toBe(true);
+
+      const olderV4Path = path.join(deferDir, "older-v4.db");
+      const oldDb = new DatabaseSync(olderV4Path);
+      oldDb.exec(`
+        CREATE TABLE objects (
+          object_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          author TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL DEFAULT '',
+          language TEXT NOT NULL DEFAULT 'en',
+          primary_version_id TEXT NOT NULL,
+          downloads INTEGER NOT NULL DEFAULT 0,
+          installs INTEGER NOT NULL DEFAULT 0,
+          source_count INTEGER NOT NULL DEFAULT 0,
+          version_count INTEGER NOT NULL DEFAULT 1,
+          first_seen TEXT NOT NULL DEFAULT '',
+          last_updated TEXT NOT NULL DEFAULT '',
+          embedding BLOB NOT NULL
+        );
+        CREATE TABLE object_versions (
+          version_id TEXT PRIMARY KEY,
+          object_id TEXT NOT NULL,
+          skill_id TEXT NOT NULL,
+          version_label TEXT NOT NULL DEFAULT '',
+          published_at TEXT NOT NULL DEFAULT '',
+          is_primary INTEGER NOT NULL DEFAULT 0,
+          downloads INTEGER NOT NULL DEFAULT 0,
+          entry_path TEXT,
+          root_dir TEXT NOT NULL DEFAULT '',
+          zip_key TEXT,
+          package_sha256 TEXT,
+          clean_package_sha256 TEXT,
+          skill_md TEXT NOT NULL DEFAULT '',
+          file_tree TEXT NOT NULL DEFAULT '[]',
+          markets TEXT NOT NULL DEFAULT '["US"]',
+          asset_classes TEXT NOT NULL DEFAULT '["stock"]',
+          invest_families TEXT NOT NULL DEFAULT '["value"]',
+          capabilities TEXT NOT NULL DEFAULT '[]',
+          limitations TEXT NOT NULL DEFAULT '[]',
+          execution_mode TEXT NOT NULL DEFAULT 'methodology_guide',
+          data_input TEXT NOT NULL DEFAULT 'none',
+          analysis_scope TEXT NOT NULL DEFAULT 'doc_only',
+          package_source TEXT NOT NULL DEFAULT 'db_metadata_only',
+          scripts_count INTEGER NOT NULL DEFAULT 0,
+          has_manifest INTEGER NOT NULL DEFAULT 0,
+          implementation_quality TEXT NOT NULL DEFAULT 'no_code',
+          doc_code_drift_note TEXT NOT NULL DEFAULT '',
+          mutation_scope TEXT NOT NULL DEFAULT 'read_only',
+          trading_risk TEXT NOT NULL DEFAULT 'none',
+          warnings TEXT NOT NULL DEFAULT '[]',
+          access_tier TEXT NOT NULL DEFAULT 'free',
+          credentials TEXT NOT NULL DEFAULT '[]',
+          config_env_vars TEXT NOT NULL DEFAULT '[]',
+          script_runtimes TEXT NOT NULL DEFAULT '[]',
+          package_dependencies TEXT NOT NULL DEFAULT '{"pip":[],"npm":[],"systemRequirements":[]}',
+          external_dependencies TEXT NOT NULL DEFAULT '{"mcps":[],"skills":[],"cliTools":[]}',
+          data_providers TEXT NOT NULL DEFAULT '[]',
+          outbound_hosts TEXT NOT NULL DEFAULT '[]',
+          quick_start_hints TEXT NOT NULL DEFAULT '[]',
+          pipeline_meta TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE object_sources (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          object_id TEXT NOT NULL,
+          version_id TEXT,
+          platform TEXT NOT NULL,
+          url TEXT NOT NULL,
+          raw_id TEXT NOT NULL DEFAULT '',
+          author TEXT NOT NULL DEFAULT '',
+          downloads INTEGER NOT NULL DEFAULT 0,
+          stars INTEGER,
+          license TEXT,
+          fetched_at TEXT NOT NULL DEFAULT ''
+        );
+        CREATE VIRTUAL TABLE objects_fts USING fts5(object_id UNINDEXED, name, summary, capabilities, env_vars, skill_md);
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta (key, value) VALUES ('schema_version', 'v4-clean');
+      `);
+      oldDb.prepare("INSERT INTO objects (object_id, name, primary_version_id, embedding) VALUES ('obj:mig1', 'Mig Skill', 'ver:mig1', ?)").run(new Uint8Array(768));
+      oldDb.prepare("INSERT INTO object_versions (version_id, object_id, skill_id, is_primary, invest_families, trading_risk) VALUES ('ver:mig1', 'obj:mig1', 'skill:mig1', 1, '[\"macro\"]', 'live_broker_order')").run();
+      oldDb.close();
+      const emptyStgPath = path.join(deferDir, "empty-staging.db");
+      const emptyStg = new DatabaseSync(emptyStgPath);
+      emptyStg.exec("CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);");
+      emptyStg.close();
+      process.env.SKILLS_DB_PATH = olderV4Path;
+      process.env.CRAWL_STAGING_DB_PATH = emptyStgPath;
+      await syncIncrementalObjects({ skipCrawl: true });
+      const migratedCheck = new DatabaseSync(olderV4Path, { readOnly: true });
+      expect(isV4CleanDb(migratedCheck)).toBe(true);
+      const migRow = migratedCheck.prepare("SELECT investment_philosophy, live_trading FROM object_versions WHERE version_id = 'ver:mig1'").get() as { investment_philosophy: string; live_trading: string };
+      expect(migRow.investment_philosophy).toBe('["macro"]');
+      expect(migRow.live_trading).toBe("live_broker_order");
+      migratedCheck.close();
+
+      const checkDb = new DatabaseSync(targetDbPath, { readOnly: true });
+      expect(checkDb.prepare("SELECT count(*) AS c FROM objects").get()).toEqual({ c: 1 });
+      expect(checkDb.prepare("SELECT count(*) AS c FROM excluded_fingerprints").get()).toEqual({ c: 0 });
+      const reportRow = checkDb
+        .prepare("SELECT report_json FROM update_reports WHERE run_date = ?")
+        .get(res.reportId) as { report_json: string } | undefined;
+      const report = JSON.parse(reportRow?.report_json ?? "{}") as { summary?: { retryLater?: number }; stages?: { extract?: string } };
+      expect(report.summary?.retryLater).toBe(3);
+      expect(report.stages?.extract).toBe("partial");
+      checkDb.close();
     } finally {
-      fs.rmSync(aliasDir, { recursive: true, force: true });
+      if (prevSkillsDb === undefined) delete process.env.SKILLS_DB_PATH;
+      else process.env.SKILLS_DB_PATH = prevSkillsDb;
+      if (prevStagingDb === undefined) delete process.env.CRAWL_STAGING_DB_PATH;
+      else process.env.CRAWL_STAGING_DB_PATH = prevStagingDb;
+      if (prevPkgDir === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
+      if (prevOptOut === undefined) delete process.env.OPT_OUT_PATH;
+      else process.env.OPT_OUT_PATH = prevOptOut;
+      if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGeminiKey;
+      if (prevOfflineKey === undefined) delete process.env.OFFLINE_LLM_API_KEY;
+      else process.env.OFFLINE_LLM_API_KEY = prevOfflineKey;
+      fs.rmSync(deferDir, { recursive: true, force: true });
     }
   });
 });

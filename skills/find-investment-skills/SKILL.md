@@ -40,7 +40,7 @@ Choose the transport available in your environment:
   ```sh
   curl -fsSG https://skillplexity.com/api/objects/search \
     --data-urlencode 'q=Compare three years of 10-K financial ratios' \
-    --data 'market=US&accessTier=free&authTier=no&limit=5&page=1'
+    --data 'market=US&accessTier=free&limit=5&page=1'
   ```
 
 Optional structured filter parameters for **CLI / REST** only (leave unstated filters unset, and never relax a user-stated hard constraint silently):
@@ -50,10 +50,8 @@ Optional structured filter parameters for **CLI / REST** only (leave unstated fi
 | `--market` | `market` | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL` |
 | `--asset` / `--asset-class` | `assetClass` | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro` |
 | `--execution-mode` | `executionMode` | `runnable_script`, `api_or_cli_guide`, `methodology_guide` |
-| `--type` / `--content-type` | `contentType` | `tool`, `knowledge`, `hybrid` *(legacy alias)* |
-| `--family` | `family` | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` |
+| `--philosophy` / `--investment-philosophy` | `investmentPhilosophy` | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` |
 | `--access-tier` | `accessTier` | `free`, `free_with_key`, `freemium`, `paid` *(external third-party API / credential tier)* |
-| *(REST only)* | `authTier` | `no`, `optional`, `yes` |
 | `--lang` / `--language` | `language` | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other` |
 | `--updated` / `--updated-within` | `updatedWithin` | `1d`, `7d`, `30d`, `90d` |
 

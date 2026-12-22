@@ -444,9 +444,7 @@ export interface SkillClassification {
 
 export type AuditStage = "screen" | "fetch-package" | "judge-from-evidence" | "pending-review";
 
-export type AuditVerdict = "keep" | "tool" | "hybrid" | "exclude" | "exclude-candidate" | "incomplete";
-
-export type ContentType = "knowledge" | "tool" | "hybrid";
+export type AuditVerdict = "keep" | "exclude" | "exclude-candidate" | "incomplete";
 
 export type EvidenceSource = "package" | "summary" | "none";
 
@@ -470,7 +468,6 @@ export interface SkillAudit {
   ruleVersion: number;
   stage: AuditStage;
   verdict: AuditVerdict;
-  contentType: ContentType;
   reason: AuditReason;
   defect?: AuditDefect;
   evidenceSource: EvidenceSource;
@@ -478,8 +475,6 @@ export interface SkillAudit {
   truncatedSummary: boolean;
 
   evidenceHash: string | null;
-
-  contributions?: { knowledge: string | null; tool: string | null };
 
   limits?: string[];
   included: boolean;

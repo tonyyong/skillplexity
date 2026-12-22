@@ -41,7 +41,7 @@ import {
 } from "./skill-card.js";
 
 export const ONE_MB_BYTES = 1_000_000;
-export const SINGLE_PASS_SEMANTICS_VERSION = "v4-singlepass@2.3";
+export const SINGLE_PASS_SEMANTICS_VERSION = "v4-singlepass@2.4";
 export const DEFAULT_GLM_BASE_URL = "https://open.bigmodel.cn/api/anthropic";
 export const DEFAULT_GLM_MODEL = "glm-5.3-flash";
 export const DEFAULT_GEMINI_SINGLE_PASS_MODEL = "gemini-3.5-flash-lite";
@@ -211,8 +211,8 @@ export const SINGLE_PASS_SYSTEM_PROMPT = [
   "- Strictly obey character and array-length caps: summary <= 185 chars, expectedInput <= 130 chars, expectedOutput <= 130 chars, capabilities 1..5 items, limitations 0..3 items.",
   "",
   "EXACT FIELD RUBRICS & ALLOWED ENUM VALUES (use ONLY the listed enum tokens):",
-  "1. isInvestment (boolean): true if meaningfully for investing, trading, financial markets, portfolio/wealth, macro/commodities/crypto/DeFi, corporate finance/FP&A, unit economics, credit/debt analysis, or M&A/IPO financial due diligence; false if unrelated to finance/investing.",
-  "2. isSubstantive (boolean): true if it provides actionable code, real API/CLI/MCP calls, or a structured financial methodology; false if empty, placeholder, or hardcoded mock/paywall fluff with no usable logic.",
+  "1. isInvestment (boolean): true ONLY if it is a reusable skill meaningfully built for investing, trading, financial markets, portfolio/wealth management, equity/ETF/fund/bond/option/futures/FX/commodity/macro/crypto/DeFi/prediction-market research or execution, quantitative factor/backtesting/risk modeling, or M&A/IPO/credit investment due diligence. Mark false for: (a) repo-internal software engineering, DevOps, VPS/Docker deployment, SSH status checks, CI/TDD/QA checklists, coding or UI-formatting conventions, project setup/RPC onboarding, backlog management, or personal cron/website/data-pipeline debugging runbooks even if hosted inside a trading or finance repo; and (b) non-investing commercial/corporate/personal utilities such as SMB bookkeeping, LLC accounting/tax logs, church/nonprofit budgets, generic corporate CFO/FP&A or business-analyst KPI roleplay, job-offer/salary negotiation, startup product discovery or generic idea evaluation, customs/tariff/sanctions trade compliance, consumer anti-fraud/scam classifiers, spreadsheet styling-only guides, general self-help/wealth book notes, pure Solidity/smart-contract development templates, or self-hosted crypto merchant payment gateways.",
+  "2. isSubstantive (boolean): true if it provides actionable code, real API/CLI/MCP calls, or a structured financial methodology usable by another investor; false if empty, placeholder, hardcoded mock/paywall fluff, or a private single-stock/closed-knowledge-base wrapper that cannot operate without the author's private unlisted account or workspace.",
   "3. executionMode (runnable_script|api_or_cli_guide|methodology_guide):",
   "   - runnable_script: scriptsCount > 0 in <static_audit> (bundles executable code scripts).",
   "   - api_or_cli_guide: scriptsCount == 0 AND SKILL.md specifies concrete, actionable external REST/GraphQL endpoints, named MCP tools (e.g. mcp__*, vendor MCP calls), RPC/CLI invocation syntax, or concrete data-fetching SDK/pip library calls. Merely mentioning financial websites, books, or tools without actionable invocation syntax is methodology_guide.",

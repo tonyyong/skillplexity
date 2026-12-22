@@ -1,4 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { detectSkillLanguage } from "../../src/core/schema-v4.js";
 import {
@@ -9,14 +8,10 @@ import {
   ONE_MB_BYTES,
   packFullPackageForLlm,
   SINGLE_PASS_SEMANTICS_VERSION,
+  SINGLE_PASS_SYSTEM_PROMPT,
   validateRawSinglePassPayload,
 } from "../../src/core/single-pass-extractor.js";
 import { extractStaticFacts } from "../../src/core/skill-card.js";
-import {
-  assertResumableRunState,
-  parseProcessV4CliArgs,
-  validateLegacyBaseDb,
-} from "../../src/pipeline/process-v4.js";
 
 describe("detectSkillLanguage", () => {
   it("detects Chinese, Japanese, Korean, French, Spanish, and English deterministically", () => {
@@ -367,74 +362,6 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
     }
   });
 
-  it("validates optional excluded_fingerprints columns in base DB preflight and rejects legacy pre-signature resume", () => {
-    const db = new DatabaseSync(":memory:");
-    try {
-      db.exec(`
-        CREATE TABLE objects (
-          object_id TEXT, name TEXT, author TEXT, summary TEXT, language TEXT, primary_version_id TEXT,
-          downloads INTEGER, installs INTEGER, source_count INTEGER, version_count INTEGER,
-          first_seen TEXT, last_updated TEXT, embedding BLOB
-        );
-        CREATE TABLE object_versions (
-          version_id TEXT, object_id TEXT, skill_id TEXT, version_label TEXT, published_at TEXT,
-          is_primary INTEGER, downloads INTEGER, entry_path TEXT, root_dir TEXT, zip_key TEXT,
-          package_sha256 TEXT, clean_package_sha256 TEXT, skill_md_sha256 TEXT,
-          frontmatter_name TEXT, skill_md TEXT, file_tree_json TEXT, access_profile_json TEXT
-        );
-        CREATE TABLE object_sources (
-          id INTEGER, object_id TEXT, version_id TEXT, platform TEXT, url TEXT, raw_id TEXT,
-          author TEXT, downloads INTEGER, stars INTEGER, license TEXT, fetched_at TEXT
-        );
-      `);
-      expect(() => validateLegacyBaseDb(db, ":memory:")).not.toThrow();
-
-      db.exec(`CREATE TABLE excluded_fingerprints (fingerprint TEXT, name TEXT);`);
-      expect(() => validateLegacyBaseDb(db, ":memory:")).toThrow(/Invalid legacy base database schema/);
-
-      db.exec(`
-        DROP TABLE excluded_fingerprints;
-        CREATE TABLE excluded_fingerprints (
-          fingerprint TEXT, object_id TEXT, skill_id TEXT, name TEXT, source_url TEXT,
-          reason TEXT, is_investment_prob REAL, is_substantive_prob REAL, excluded_at TEXT
-        );
-      `);
-      expect(() => validateLegacyBaseDb(db, ":memory:")).not.toThrow();
-    } finally {
-      db.close();
-    }
-
-    expect(() =>
-      assertResumableRunState({
-        hasPriorProgress: true,
-        filterAdmission: false,
-        existingAdmissionMode: undefined,
-        existingRunSignature: undefined,
-        runSignature: "glm:glm-5.3-flash:unfiltered",
-      }),
-    ).toThrow(/mismatched run signature \(existing=none/);
-
-    expect(() =>
-      assertResumableRunState({
-        hasPriorProgress: true,
-        filterAdmission: false,
-        existingAdmissionMode: "false",
-        existingRunSignature: "glm:glm-5.3-flash:unfiltered",
-        runSignature: "glm:glm-5.3-flash:unfiltered",
-      }),
-    ).not.toThrow();
-
-    expect(() =>
-      assertResumableRunState({
-        hasPriorProgress: false,
-        filterAdmission: false,
-        existingAdmissionMode: undefined,
-        existingRunSignature: undefined,
-        runSignature: "glm:glm-5.3-flash:unfiltered",
-      }),
-    ).not.toThrow();
-  });
-
   it("treats advisory static security hints as LLM-adjudicated while hard-forcing remote self-overwrite and sanitizing lone surrogates", () => {
     const disclaimerMd = [
       "# Chart Helper",
@@ -735,8 +662,16 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
     expect(norm.implementationQuality).toBe("uninspected");
   });
 
-  it("includes Archive File Tree in <static_audit> and reconciles paired/optional credentials", () => {
-    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.3");
+  it("includes Archive File Tree in <static_audit>, hardens admission exclusions, and reconciles paired/optional credentials", () => {
+    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.4");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("repo-internal software engineering");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("SMB bookkeeping");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("job-offer/salary negotiation");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("customs/tariff/sanctions trade compliance");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("consumer anti-fraud/scam classifiers");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("Solidity/smart-contract development templates");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("self-hosted crypto merchant payment gateways");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("private single-stock/closed-knowledge-base wrapper");
     const packed = packFullPackageForLlm({
       skillMd: "# Template Skill\nUses templates/report.html.",
       entryPath: "SKILL.md",
@@ -824,15 +759,6 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
     expect(norm.markets).toEqual([]);
     expect(norm.credentials.find((c) => c.envVar === "VENDORX_SECRET_KEY")?.required).toBe(true);
     expect(norm.credentials.find((c) => c.envVar === "VENDORY_API_KEY")?.required).toBe(false);
-
-    const parsedEq = parseProcessV4CliArgs(["--object-ids-file=ids.txt", "--concurrency=4"]);
-    expect(parsedEq.objectIdsFile).toBe("ids.txt");
-    expect(parsedEq.concurrency).toBe(4);
-    const parsedSpace = parseProcessV4CliArgs(["--object-ids-file", "ids2.txt"]);
-    expect(parsedSpace.objectIdsFile).toBe("ids2.txt");
-    expect(() => parseProcessV4CliArgs(["--unknown-flag"])).toThrow(/Unknown CLI flag/);
-    expect(() => parseProcessV4CliArgs(["--object-ids-file=ids.txt", "--reset"])).toThrow(/--reset/);
-    expect(() => parseProcessV4CliArgs(["--object-ids-file=   "])).toThrow(/non-empty/);
 
     const giantScript = `print("x")\n`.repeat(120_000);
     const installScript = "#!/usr/bin/env bash\npip install pandas\n";

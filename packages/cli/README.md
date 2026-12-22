@@ -33,8 +33,7 @@ Options:
 - `--market <CN_A|HK|US|JP|EU|UK|CA|GLOBAL>`
 - `--asset` / `--asset-class <stock|fund_etf|reit|bond|option|futures|commodity|crypto|fx|macro>`
 - `--execution-mode <runnable_script|api_or_cli_guide|methodology_guide>`
-- `--type` / `--content-type <tool|knowledge|hybrid>` (legacy alias)
-- `--family <value|growth|indexing|quantitative|arbitrage|market-timing|charting|information|alternatives|Neutral>`
+- `--philosophy` / `--investment-philosophy <value|growth|indexing|quantitative|arbitrage|market-timing|charting|information|alternatives|Neutral>`
 - `--access-tier <free|free_with_key|freemium|paid>`
 - `--lang` / `--language <en|zh|es|fr|ja|ko|other>`
 - `--updated` / `--updated-within <1d|7d|30d|90d>`

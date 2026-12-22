@@ -114,10 +114,10 @@ describe("regression: API, filters, 5 downstream compatibility contracts, takedo
   });
 
   it("filters accurately across all 7 homepage dimensions", async () => {
-    const byType = await app.request("/objects/search?contentType=knowledge");
-    const byTypeJson = (await byType.json()) as { data: { taxonomy: { contentType: string } }[] };
+    const byType = await app.request("/objects/search?executionMode=methodology_guide");
+    const byTypeJson = (await byType.json()) as { data: { taxonomy: { executionMode: string } }[] };
     expect(byTypeJson.data.length).toBeGreaterThan(0);
-    expect(byTypeJson.data.every((x) => x.taxonomy.contentType === "knowledge")).toBe(true);
+    expect(byTypeJson.data.every((x) => x.taxonomy.executionMode === "methodology_guide")).toBe(true);
 
     const byMarket = await app.request("/objects/search?market=CN_A");
     const byMarketJson = (await byMarket.json()) as { data: { taxonomy: { toolCoverageMarkets: string[] } }[] };
@@ -129,20 +129,15 @@ describe("regression: API, filters, 5 downstream compatibility contracts, takedo
     expect(byAssetJson.data.length).toBeGreaterThan(0);
     expect(byAssetJson.data.every((x) => x.taxonomy.assetClasses.includes("crypto"))).toBe(true);
 
-    const byFamily = await app.request("/objects/search?family=Neutral");
-    const byFamilyJson = (await byFamily.json()) as { data: { taxonomy: { families: string[] } }[] };
-    expect(byFamilyJson.data.length).toBeGreaterThan(0);
-    expect(byFamilyJson.data.every((x) => x.taxonomy.families.includes("Neutral"))).toBe(true);
+    const byPhil = await app.request("/objects/search?investmentPhilosophy=Neutral");
+    const byPhilJson = (await byPhil.json()) as { data: { taxonomy: { investmentPhilosophy: string[] } }[] };
+    expect(byPhilJson.data.length).toBeGreaterThan(0);
+    expect(byPhilJson.data.every((x) => x.taxonomy.investmentPhilosophy.includes("Neutral"))).toBe(true);
 
     const byAccessTier = await app.request("/objects/search?accessTier=paid");
     const byAccessTierJson = (await byAccessTier.json()) as { data: { taxonomy: { accessTier: string } }[] };
     expect(byAccessTierJson.data.length).toBe(1);
     expect(byAccessTierJson.data[0].taxonomy.accessTier).toBe("paid");
-
-    const byLegacyAlias = await app.request("/objects/search?accessPricing=paid");
-    const byLegacyAliasJson = (await byLegacyAlias.json()) as { data: { taxonomy: { accessTier: string } }[] };
-    expect(byLegacyAliasJson.data.length).toBe(1);
-    expect(byLegacyAliasJson.data[0].taxonomy.accessTier).toBe("paid");
 
     const byLang = await app.request("/objects/search?language=es");
     const byLangJson = (await byLang.json()) as { data: { language: string }[] };
@@ -309,10 +304,9 @@ describe("regression: API, filters, 5 downstream compatibility contracts, takedo
     const accessRes = await app.request(`/skills/${encodeURIComponent(optionsSkillId)}/access`);
     expect(accessRes.status).toBe(200);
     const accessJson = (await accessRes.json()) as {
-      access: { schema_version: string; auth_tier: string; external_api: { required: boolean } };
+      access: { schema_version: string; external_api: { required: boolean } };
     };
     expect(accessJson.access.schema_version).toBe("skill-access@1");
-    expect(accessJson.access.auth_tier).toBe("yes");
     expect(accessJson.access.external_api.required).toBe(true);
 
     const publicFileBlocked = await app.request(

@@ -480,11 +480,20 @@ export function initV4Schema(db: DatabaseSync): void {
   }
   const verCols = getV4TableColumns(db, "object_versions");
   if (!verCols.has("investment_philosophy")) {
-    db.exec(`ALTER TABLE object_versions ADD COLUMN investment_philosophy TEXT NOT NULL DEFAULT '["Neutral"]';`);
-    if (verCols.has("invest_families")) {
-      db.exec(
-        "UPDATE object_versions SET investment_philosophy = invest_families WHERE invest_families IS NOT NULL AND invest_families != '';",
-      );
+    db.exec("BEGIN;");
+    try {
+      db.exec(`ALTER TABLE object_versions ADD COLUMN investment_philosophy TEXT NOT NULL DEFAULT '["Neutral"]';`);
+      if (verCols.has("invest_families")) {
+        db.exec(
+          `UPDATE object_versions
+           SET investment_philosophy = invest_families
+           WHERE invest_families IS NOT NULL AND trim(invest_families) != '';`,
+        );
+      }
+      db.exec("COMMIT;");
+    } catch (err) {
+      db.exec("ROLLBACK;");
+      throw err;
     }
   }
   if (!verCols.has("expected_input")) {
@@ -494,11 +503,20 @@ export function initV4Schema(db: DatabaseSync): void {
     db.exec("ALTER TABLE object_versions ADD COLUMN expected_output TEXT NOT NULL DEFAULT '';");
   }
   if (!verCols.has("live_trading")) {
-    db.exec("ALTER TABLE object_versions ADD COLUMN live_trading TEXT NOT NULL DEFAULT 'none';");
-    if (verCols.has("trading_risk")) {
-      db.exec(
-        "UPDATE object_versions SET live_trading = trading_risk WHERE trading_risk IS NOT NULL AND trading_risk != '';",
-      );
+    db.exec("BEGIN;");
+    try {
+      db.exec("ALTER TABLE object_versions ADD COLUMN live_trading TEXT NOT NULL DEFAULT 'none';");
+      if (verCols.has("trading_risk")) {
+        db.exec(
+          `UPDATE object_versions
+           SET live_trading = trading_risk
+           WHERE trading_risk IS NOT NULL AND trim(trading_risk) != '';`,
+        );
+      }
+      db.exec("COMMIT;");
+    } catch (err) {
+      db.exec("ROLLBACK;");
+      throw err;
     }
   }
   if (!verCols.has("security_status")) {
@@ -605,6 +623,7 @@ export function initV4Schema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_skill_aliases_object ON skill_aliases(object_id);
     INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', 'v4-clean');
   `);
+  v4DbCache.delete(db);
 }
 
 export function openV4Db(dbPath: string, readOnly = false): DatabaseSync {
@@ -647,13 +666,24 @@ export function hasTable(db: DatabaseSync, tableName: string): boolean {
 
 const v4DbCache = new WeakMap<DatabaseSync, boolean>();
 
+export function hasV4SchemaMeta(db: DatabaseSync): boolean {
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value?: string } | undefined;
+    return row?.value === SCHEMA_V4_VERSION;
+  } catch {
+    return false;
+  }
+}
+
 export function isV4CleanDb(db: DatabaseSync): boolean {
   const cached = v4DbCache.get(db);
   if (cached !== undefined) return cached;
   let result = false;
   try {
-    const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value?: string } | undefined;
-    result = row?.value === SCHEMA_V4_VERSION;
+    if (hasV4SchemaMeta(db)) {
+      const verCols = getV4TableColumns(db, "object_versions");
+      result = verCols.has("investment_philosophy") && verCols.has("live_trading");
+    }
   } catch {
     result = false;
   }
@@ -846,19 +876,6 @@ export function resolveIndexedAt(
   return new Date().toISOString();
 }
 
-export function deriveLegacyContentType(mode: string): "tool" | "knowledge" | "hybrid" {
-  if (mode === "runnable_script") return "tool";
-  if (mode === "api_or_cli_guide") return "hybrid";
-  return "knowledge";
-}
-
-export function deriveLegacyAuthTier(accessTier: string, credentials: readonly SkillCardCredential[]): "no" | "optional" | "yes" {
-  if (credentials.some((c) => c.required)) return "yes";
-  if (accessTier === "free_with_key" || accessTier === "paid") return "yes";
-  if (accessTier === "freemium" || credentials.length > 0) return "optional";
-  return "no";
-}
-
 export function projectSkillCardFromV4(
   obj: Pick<V4ObjectRow, "object_id" | "name" | "summary" | "language" | "first_seen"> & { last_updated?: string },
   ver: V4VersionRow,
@@ -871,13 +888,7 @@ export function projectSkillCardFromV4(
 ): SkillCardV1 {
   const markets = normalizeV4Markets(parseStringArray(ver.markets));
   const assetClasses = parseStringArray(ver.asset_classes);
-  const legacyVer = ver as unknown as {
-    investment_philosophy?: string;
-    invest_families?: string;
-    live_trading?: string;
-    trading_risk?: string;
-  };
-  const investmentPhilosophy = parseStringArray(legacyVer.investment_philosophy ?? legacyVer.invest_families);
+  const investmentPhilosophy = parseStringArray(ver.investment_philosophy);
   const capabilities = parseStringArray(ver.capabilities);
   const limitations = parseStringArray(ver.limitations);
   const warnings = parseStringArray(ver.warnings);
@@ -1040,7 +1051,7 @@ export function projectSkillCardFromV4(
         assetClasses,
         investmentPhilosophy: investmentPhilosophy.length > 0 ? investmentPhilosophy : ["Neutral"],
         dataProviders,
-        liveTrading: (ver.live_trading || legacyVer.trading_risk || "none") as SkillCardLiveTradingState,
+        liveTrading: (ver.live_trading || "none") as SkillCardLiveTradingState,
       },
     },
   };
@@ -1500,17 +1511,9 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
   const objCols = getV4TableColumns(db, "objects");
   const verCols = getV4TableColumns(db, "object_versions");
   const starsExpr = objCols.has("stars") ? "o.stars" : "0 AS stars";
-  const philExpr = verCols.has("investment_philosophy")
-    ? "v.investment_philosophy"
-    : verCols.has("invest_families")
-      ? "v.invest_families"
-      : `'["Neutral"]'`;
+  const philExpr = verCols.has("investment_philosophy") ? "v.investment_philosophy" : `'["Neutral"]'`;
   const expectedInputExpr = verCols.has("expected_input") ? "v.expected_input" : "''";
-  const liveTradingExpr = verCols.has("live_trading")
-    ? "v.live_trading"
-    : verCols.has("trading_risk")
-      ? "v.trading_risk"
-      : "'none'";
+  const liveTradingExpr = verCols.has("live_trading") ? "v.live_trading" : "'none'";
   const secStatusExpr = verCols.has("security_status") ? "v.security_status" : "'clean'";
 
   const rows = db
@@ -1614,8 +1617,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       objectId: r.object_id,
       name: repairCorruptedSkillName(r.name, r.skill_md),
       summary: r.summary,
-      contentType: deriveLegacyContentType(r.execution_mode),
-      authTier: deriveLegacyAuthTier(r.access_tier, creds),
+      executionMode: r.execution_mode,
       accessTier: r.access_tier,
       language: r.language,
       lastUpdated: r.last_updated,
@@ -1632,7 +1634,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       cardDistilledMd: distillSkillMd(r.skill_md, MAX_STAGE2_SKILL_MD_CHARS) || undefined,
       markets: normalizeV4Markets(parseStringArray(r.markets)),
       assetClasses: parseStringArray(r.asset_classes),
-      families: parseStringArray(r.investment_philosophy),
+      investmentPhilosophy: parseStringArray(r.investment_philosophy),
       dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
       tags: [],
       envVars,

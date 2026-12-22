@@ -170,7 +170,6 @@ npm run typecheck
 npm run lint
 npm run audit
 npm run audit-db          # 全库 SQLite 数据一致性门禁
-npm run migrate-v4        # 多分片 legacy v3 -> Clean-Slate v4 全库迁移与原子合并
 npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
 npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机，中英双语）
 ```
@@ -194,9 +193,8 @@ skillplexity/
 ├── src/
 │   ├── server/           # Hono HTTP 服务、Skill Lab REST API、远端 MCP (/mcp)、限流与日志
 │   ├── core/             # SQLite 层、Clean-Slate v4 Schema/投影、Single-Pass 1 MB 提取、混合搜索、Gemini 客户端、版本归并
-│   ├── pipeline/         # 每日增量刷新（v4）、多分片迁移合并、并行抓取、索引下载、源修复、4 层验库、下架 CLI
+│   ├── pipeline/         # 每日增量刷新（v4）、并行抓取、索引下载、源修复、4 层验库、下架 CLI
 │   ├── crawlers/         # 6 大活跃上游抓取器与 >20MB 子目录回退
-│   ├── access/           # 外部 API 与依赖静态扫描（skill-access@1）
 │   ├── identity/         # 规范化类型、指纹与 Semver 工具
 │   └── parser/           # Skill 文档解析辅助模块
 ├── packages/cli/         # 零依赖 `npx skillplexity` CLI（`search` 与 `info`）

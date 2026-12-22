@@ -56,8 +56,7 @@ export type StageName =
   | "crawl-skillssh"
   | "crawl-agentskill"
   | "refresh-metadata"
-  | "backfill-packages"
-  | "scan-access";
+  | "backfill-packages";
 
 export type StageStatus = "pending" | "running" | "done" | "failed" | "skipped";
 

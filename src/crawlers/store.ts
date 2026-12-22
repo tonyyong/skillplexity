@@ -4,7 +4,6 @@ import * as path from "path";
 import { fileURLToPath } from "node:url";
 import type { CanonicalSkill } from "../identity/types.js";
 import { extractSkillHubPair, mergeNullableStars, parseIsoTimestampMs } from "../core/skill-card.js";
-import { isSoftHidden } from "./audit.js";
 
 const DB_PATH = process.env.CRAWL_STAGING_DB_PATH || path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), "../../data/corpus/crawl-staging.db");
@@ -353,8 +352,4 @@ export function getSkillsBySha(sha: string): CanonicalSkill[] {
 
 export function countSkills(): number {
   return (db().prepare("SELECT COUNT(*) AS n FROM skills").get() as { n: number }).n;
-}
-
-export function loadVisibleCorpus(): CanonicalSkill[] {
-  return loadCorpus().filter((s) => !isSoftHidden(s));
 }

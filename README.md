@@ -170,7 +170,6 @@ npm run typecheck
 npm run lint
 npm run audit
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
-npm run migrate-v4        # Sharded legacy v3 -> Clean-Slate v4 full-corpus migration & merge
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
 npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH)
 ```
@@ -194,9 +193,8 @@ skillplexity/
 ├── src/
 │   ├── server/           # Hono HTTP server, Skill Lab REST API, remote MCP (/mcp), rate limits & telemetry
 │   ├── core/             # SQLite DB layer, Clean-Slate v4 schema/projection, Single-Pass 1 MB extractor, hybrid search, Gemini client, version resolver
-│   ├── pipeline/         # Daily refresh (v4 Single-Pass), sharded v3->v4 migration, parallel crawl, DB downloader, source repair, 4-layer QA gates, takedown CLI
+│   ├── pipeline/         # Daily refresh (v4 Single-Pass), parallel crawl, DB downloader, source repair, 4-layer QA gates, takedown CLI
 │   ├── crawlers/         # 6 active upstream source crawlers and >20MB subdir fallback
-│   ├── access/           # External-API & dependency scanner (skill-access@1)
 │   ├── identity/         # Canonical types, fingerprinting, and semver utilities
 │   └── parser/           # Skill document parser helpers
 ├── packages/cli/         # Zero-dependency `npx skillplexity` CLI (`search` & `info`)

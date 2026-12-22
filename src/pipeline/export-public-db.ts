@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as zlib from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { resolveV3DbPath, upsertFtsRow } from "../core/db.js";
+import { resolveV3DbPath } from "../core/db.js";
 import { isV4CleanDb, parseStringArray, parseV4Credentials, upsertV4FtsRow } from "../core/schema-v4.js";
 import { filterUserFacingConfigEnvVars } from "../core/skill-card.js";
 import { auditV3Db } from "./audit-db.js";
@@ -67,23 +67,26 @@ export function exportPublicIndexDb(
     srcDb.close();
   }
 
-  const db = new DatabaseSync(tmpDbPath);
-  if (!opts.skipAudit) {
-    const audit = auditV3Db(db);
-    if (!audit.ok) {
-      db.close();
-      cleanupTemp();
-      const failed = audit.checks
-        .filter((c) => c.severity === "error" && c.count > 0)
-        .map((c) => `${c.id}=${c.count}`)
-        .join(", ");
-      throw new Error(`Source DB failed pre-export integrity audit: ${failed}. Run repair-sources or pass --skip-audit.`);
-    }
-  }
-  db.exec("PRAGMA journal_mode = DELETE");
-  db.exec("BEGIN");
+  let db: DatabaseSync | null = null;
+  let transactionOpen = false;
   try {
-    const isV4 = isV4CleanDb(db);
+    db = new DatabaseSync(tmpDbPath);
+    if (!isV4CleanDb(db)) {
+      throw new Error("Source DB is not in current v4-clean schema. Open/migrate it with openV4Db before exporting.");
+    }
+    if (!opts.skipAudit) {
+      const audit = auditV3Db(db);
+      if (!audit.ok) {
+        const failed = audit.checks
+          .filter((c) => c.severity === "error" && c.count > 0)
+          .map((c) => `${c.id}=${c.count}`)
+          .join(", ");
+        throw new Error(`Source DB failed pre-export integrity audit: ${failed}. Run repair-sources or pass --skip-audit.`);
+      }
+    }
+    db.exec("PRAGMA journal_mode = DELETE");
+    db.exec("BEGIN");
+    transactionOpen = true;
     const verCols = new Set(
       (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
     );
@@ -92,28 +95,6 @@ export function exportPublicIndexDb(
     if (verCols.has("llm_semantics_json")) stripAssignments.push("llm_semantics_json = NULL");
     if (verCols.has("pipeline_meta")) stripAssignments.push("pipeline_meta = '{}'");
     db.exec(`UPDATE object_versions SET ${stripAssignments.join(", ")}`);
-
-    if (!isV4 && verCols.has("access_profile_json")) {
-      const accessRows = db
-        .prepare("SELECT version_id, access_profile_json FROM object_versions WHERE access_profile_json IS NOT NULL")
-        .all() as { version_id: string; access_profile_json: string }[];
-      const updAccess = db.prepare("UPDATE object_versions SET access_profile_json = ? WHERE version_id = ?");
-      for (const row of accessRows) {
-        try {
-          const parsed = JSON.parse(row.access_profile_json) as Record<string, unknown>;
-          if (
-            parsed.external_api &&
-            typeof parsed.external_api === "object" &&
-            !Array.isArray(parsed.external_api)
-          ) {
-            const ext = parsed.external_api as Record<string, unknown>;
-            parsed.external_api = { required: Boolean(ext.required), evidence: [] };
-            updAccess.run(JSON.stringify(parsed), row.version_id);
-          }
-        } catch {
-        }
-      }
-    }
     db.exec("DELETE FROM excluded_fingerprints");
     db.exec("DELETE FROM objects_fts");
 
@@ -121,54 +102,35 @@ export function exportPublicIndexDb(
       .prepare("SELECT object_id, name, summary, primary_version_id FROM objects")
       .all() as { object_id: string; name: string; summary: string; primary_version_id: string }[];
 
-    if (isV4) {
-      const capCol = verCols.has("capabilities") ? "capabilities" : "'[]' AS capabilities";
-      const inCol = verCols.has("expected_input") ? "expected_input" : "'' AS expected_input";
-      const verStmt = db.prepare(
-        `SELECT ${capCol}, ${inCol}, credentials, config_env_vars FROM object_versions WHERE version_id = ?`,
-      );
-      for (const obj of objs) {
-        const ver = verStmt.get(obj.primary_version_id) as
-          | {
-              capabilities: string | null;
-              expected_input: string | null;
-              credentials: string | null;
-              config_env_vars: string | null;
-            }
-          | undefined;
-        const envVars = [
-          ...new Set([
-            ...parseV4Credentials(ver?.credentials).map((c) => c.envVar).filter((x): x is string => Boolean(x)),
-            ...filterUserFacingConfigEnvVars(parseStringArray(ver?.config_env_vars)),
-          ]),
-        ];
-        upsertV4FtsRow(db, {
-          objectId: obj.object_id,
-          name: obj.name,
-          summary: obj.summary,
-          capabilities: parseStringArray(ver?.capabilities),
-          expectedInput: ver?.expected_input ?? "",
-          envVars,
-          skillMd: "",
-        });
-      }
-    } else {
-      const facetStmt = db.prepare(
-        "SELECT facet_type, value FROM object_facets WHERE object_id = ? AND facet_type IN ('tag', 'env_var')",
-      );
-      for (const obj of objs) {
-        const facets = facetStmt.all(obj.object_id) as { facet_type: string; value: string }[];
-        const tags = facets.filter((f) => f.facet_type === "tag").map((f) => f.value);
-        const envVars = facets.filter((f) => f.facet_type === "env_var").map((f) => f.value);
-        upsertFtsRow(db, {
-          objectId: obj.object_id,
-          name: obj.name,
-          summary: obj.summary,
-          tags,
-          envVars,
-          skillMd: "",
-        });
-      }
+    const capCol = verCols.has("capabilities") ? "capabilities" : "'[]' AS capabilities";
+    const inCol = verCols.has("expected_input") ? "expected_input" : "'' AS expected_input";
+    const verStmt = db.prepare(
+      `SELECT ${capCol}, ${inCol}, credentials, config_env_vars FROM object_versions WHERE version_id = ?`,
+    );
+    for (const obj of objs) {
+      const ver = verStmt.get(obj.primary_version_id) as
+        | {
+            capabilities: string | null;
+            expected_input: string | null;
+            credentials: string | null;
+            config_env_vars: string | null;
+          }
+        | undefined;
+      const envVars = [
+        ...new Set([
+          ...parseV4Credentials(ver?.credentials).map((c) => c.envVar).filter((x): x is string => Boolean(x)),
+          ...filterUserFacingConfigEnvVars(parseStringArray(ver?.config_env_vars)),
+        ]),
+      ];
+      upsertV4FtsRow(db, {
+        objectId: obj.object_id,
+        name: obj.name,
+        summary: obj.summary,
+        capabilities: parseStringArray(ver?.capabilities),
+        expectedInput: ver?.expected_input ?? "",
+        envVars,
+        skillMd: "",
+      });
     }
 
     db.exec("INSERT INTO objects_fts(objects_fts) VALUES('rebuild')");
@@ -176,6 +138,7 @@ export function exportPublicIndexDb(
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('distribution_mode', 'public-metadata-index')").run();
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('exported_at', ?)").run(new Date().toISOString());
     db.exec("COMMIT");
+    transactionOpen = false;
     db.exec("VACUUM");
     db.close();
 
@@ -200,13 +163,17 @@ export function exportPublicIndexDb(
 
     return { outPath: resolvedOut, gzPath, objects: objs.length, dbBytes, gzBytes };
   } catch (err) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
+    if (db && transactionOpen) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
     }
-    try {
-      db.close();
-    } catch {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+      }
     }
     cleanupTemp();
     throw err;

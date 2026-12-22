@@ -104,7 +104,7 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | | `data_providers` | `TEXT NOT NULL` | Full in DB; `<= 4` on search card | Static scanner | Canonicalized upstream financial data providers (`Yahoo Finance`, `SEC EDGAR`, `AkShare`, `EastMoney`, etc.; split and deduplicated via `normalizeDataProviders`). | `["Yahoo Finance"]` |
 | | `outbound_hosts` | `TEXT NOT NULL` | Full in DB; `<= 20` card / `<= 8` MD §1 | Static scanner | Statically detected outbound hostnames excluding test/fixture files, loopback IPs, RFC 2606 TLDs, and placeholder domains; rendered in Markdown §1 only as fallback when `data_providers` is empty (`+ (+N more)`). | `["query1.finance.yahoo.com"]` |
 | **Usage & Provenance** | `quick_start_hints` | `TEXT NOT NULL` | `0–2` items × `<= 200` chars/item | Single-Pass LLM + sanitizer | Allowlist-sanitized CLI invocation examples (`MAX_QUICK_START_HINT_CHARS = 200`; forced `[]` when `scripts_count === 0`). | `["uv run yf.py price AAPL --output json"]` |
-| | `pipeline_meta` | `TEXT NOT NULL` | Compact JSON object (10 keys) | System | `{ scannerVersion, provider, llmModel, packMode, rawTextBytes, packedBytes, omittedScriptsCount, omittedDocsCount, semanticsVersion, processedAt }`. | `{"scannerVersion":"access-scanner@5.8","provider":"glm","llmModel":"glm-5.3-flash","packMode":"full_verbatim","rawTextBytes":18420,"packedBytes":18690,"omittedScriptsCount":0,"omittedDocsCount":0,"semanticsVersion":"v4-singlepass@2.3","processedAt":"2026-12-20T12:00:00Z"}` |
+| | `pipeline_meta` | `TEXT NOT NULL` | Compact JSON object (10 keys) | System | `{ scannerVersion, provider, llmModel, packMode, rawTextBytes, packedBytes, omittedScriptsCount, omittedDocsCount, semanticsVersion, processedAt }`. | `{"scannerVersion":"access-scanner@5.8","provider":"glm","llmModel":"glm-5.3-flash","packMode":"full_verbatim","rawTextBytes":18420,"packedBytes":18690,"omittedScriptsCount":0,"omittedDocsCount":0,"semanticsVersion":"v4-singlepass@2.4","processedAt":"2026-12-20T12:00:00Z"}` |
 
 ### 2.3 `object_sources` (Upstream Platform Listings — 11 Columns)
 
@@ -137,17 +137,15 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 
 | Reason Code | Emitted By | Meaning & Criteria | Re-ingestion Behavior |
 | :--- | :--- | :--- | :--- |
-| `non_markdown_source_code_file` | `src/pipeline/process-v4.ts`, `src/pipeline/daily-refresh.ts` | Pre-LLM entry gate: primary entry path is an explicit raw source-code file (`.py`, `.js`, `.ts`, `.sh`, etc.), or the object has no Markdown entry file and all sources point strictly to raw source-code files. | Skipped in `daily-refresh.ts` and `process-v4.ts`. |
+| `non_markdown_source_code_file` | `src/pipeline/daily-refresh.ts` | Pre-LLM entry gate: primary entry path is an explicit raw source-code file (`.py`, `.js`, `.ts`, `.sh`, etc.), or the object has no Markdown entry file and all sources point strictly to raw source-code files. | Skipped in `daily-refresh.ts`. |
 | `empty-or-tiny-skill-md` | `src/pipeline/daily-refresh.ts` | Pre-LLM gate: primary `SKILL.md` is empty or shorter than 80 characters. | Skipped in `daily-refresh.ts`. |
 | `pure-mcp-server-wrapper` | `src/pipeline/daily-refresh.ts` | Pre-LLM gate: package is purely an MCP server wrapper rather than a standalone agent skill. | Skipped in `daily-refresh.ts`. |
 | `gemini-prohibited-content` | `src/pipeline/daily-refresh.ts` | Gemini safety/prohibited-content refusal during extraction or embedding. | Skipped in `daily-refresh.ts`. |
-| `not_investment_singlepass` | `src/pipeline/process-v4.ts` (`--filter-admission`) | Single-Pass LLM returned `isInvestment = false` (unrelated to investing, trading, financial markets, portfolio/wealth, macro/crypto/DeFi, corporate finance/FP&A, unit economics, credit/debt, or M&A/IPO diligence). | Skipped in `daily-refresh.ts`; in `process-v4.ts`, skipped when `--filter-admission` is set. |
-| `not_substantive_singlepass` | `src/pipeline/process-v4.ts` (`--filter-admission`) | Single-Pass LLM returned `isSubstantive = false` (empty content, placeholder/TODO-only files, hardcoded mock/fake data, or paywall fluff with no actionable code, API/CLI/MCP calls, or structured financial methodology). | Skipped in `daily-refresh.ts`; in `process-v4.ts`, skipped when `--filter-admission` is set. |
-| `non-investment` | `src/pipeline/daily-refresh.ts` | Daily incremental refresh admission rejection when `isInvestment = false` (filtered from real-deleted counts in update report normalization). | Skipped in `daily-refresh.ts`. |
-| `non-substantive` | `src/pipeline/daily-refresh.ts` | Daily incremental refresh admission rejection when `isSubstantive = false` (same substantive criteria as `not_substantive_singlepass`; filtered from real-deleted counts in update report normalization). | Skipped in `daily-refresh.ts`. |
+| `non-investment` | `src/pipeline/daily-refresh.ts` | Daily incremental refresh admission rejection when `isInvestment = false` (excludes unrelated utilities, repo-internal dev/ops/QA runbooks, SMB bookkeeping, trade compliance, anti-fraud, Solidity templates, and crypto payment gateways; filtered from real-deleted counts in update report normalization). | Skipped in `daily-refresh.ts`. |
+| `non-substantive` | `src/pipeline/daily-refresh.ts` | Daily incremental refresh admission rejection when `isSubstantive = false` (empty/placeholder/mock/paywall fluff or closed private-account/KB wrappers; filtered from real-deleted counts in update report normalization). | Skipped in `daily-refresh.ts`. |
 | `takedown:<reason>` | `src/pipeline/takedown.ts` | Explicit author takedown or opt-out request. Never overwritten by automated admission or ingestion upserts. | Permanent (always skipped; never overwritten). |
 
-> Batch migration logs also report candidates skipped because they already matched an existing `excluded_fingerprints` entry; only `takedown:<reason>` rows are permanently immutable against non-takedown upserts.
+> Only `takedown:<reason>` rows are permanently immutable against non-takedown upserts.
 
 ---
 

@@ -1,7 +1,38 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { clauseForIndex, FALLBACK_ENV_EXPR_RE, isFallbackEnvOccurrence } from "../access/scanner.js";
 import { decodeEscapedUnicode } from "../parser/formats/generic.js";
+
+export function isFallbackEnvOccurrence(text: string, absIdx: number, name: string): boolean {
+  const before = text.slice(Math.max(0, absIdx - 48), absIdx);
+  const after = text.slice(absIdx + name.length);
+  if (before.endsWith("process.env.")) {
+    return /^(?:\s*\))*\s*(?:\?\?|\|\|)/u.test(after);
+  }
+  if (/process\.env\[\s*["']$/u.test(before)) {
+    return /^["']\s*\](?:\s*\))*\s*(?:\?\?|\|\|)/u.test(after);
+  }
+  return false;
+}
+
+export const FALLBACK_ENV_EXPR_RE = /process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])(?:\s*\))*\s*(?:\?\?|\|\|)\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`\n]*`|[A-Za-z0-9_.$()[\]]*)/gu;
+
+export function clauseForIndex(line: string, idx: number): string {
+  let start = 0;
+  let end = line.length;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (line[i] === ";") {
+      start = i + 1;
+      break;
+    }
+  }
+  for (let i = idx; i < line.length; i += 1) {
+    if (line[i] === ";") {
+      end = i;
+      break;
+    }
+  }
+  return line.slice(start, end);
+}
 import { packagesDirPath } from "../crawlers/package-store.js";
 import {
   cleanArchiveRelPath,
@@ -323,7 +354,6 @@ export interface CompileSkillCardContext {
   accessTier: string;
   markets: string[];
   assetClasses: string[];
-  family: string;
   investmentPhilosophy?: string[];
   installReadiness: SkillCardInstallReadiness;
   installMethods: SkillCardInstallMethod[];
@@ -1664,7 +1694,6 @@ export function extractStaticFacts(params: {
   skillMd: string;
   entryPath?: string | null;
   fileTreeJson?: string | null;
-  accessProfileJson?: string | null;
   zipEntries?: PackageTextEntry[] | null;
 }): { staticFacts: SkillCardStaticFacts; promptContext: SkillCardPromptContext } {
   const zipEntries = params.zipEntries && params.zipEntries.length > 0 ? params.zipEntries : null;
@@ -1700,11 +1729,6 @@ export function extractStaticFacts(params: {
         })
         .filter((f): f is { path: string; size: number } => f !== null)
     : [];
-  const rawAccess = parseJsonSafe<unknown>(params.accessProfileJson, null);
-  const accessProfile =
-    rawAccess && typeof rawAccess === "object" && !Array.isArray(rawAccess)
-      ? (rawAccess as { pip?: unknown[]; npm?: unknown[]; domains?: unknown[] })
-      : null;
 
   const allCodeFiles = files.filter((f) => {
     if (!SCRIPT_EXT_RE.test(f.rel) || /(^|\/)(test_|tests\/)/.test(f.rel)) return false;
@@ -1814,30 +1838,8 @@ export function extractStaticFacts(params: {
     return false;
   };
 
-  const isLocalPyForMetadataOnly = (pkgName: string): boolean => {
-    if (pkgName.includes("-")) return false;
-    const low = pkgName.toLowerCase();
-    if (
-      NON_PYPI_LOCAL_ROOTS.has(low) ||
-      localPyBasenames.has(low) ||
-      pyInitDirNames.has(low) ||
-      (pyParentSegments.has(low) && !KNOWN_PYPI_THIRD_PARTY_DEPS.has(low))
-    ) {
-      return true;
-    }
-    return false;
-  };
-
   const pip = new Set<string>();
   const npm = new Set<string>();
-  if (packageSource === "db_metadata_only") {
-    for (const x of Array.isArray(accessProfile?.pip) ? accessProfile.pip : []) {
-      if (typeof x === "string" && !isLocalPyForMetadataOnly(x)) addCleanPip(pip, x);
-    }
-    for (const x of Array.isArray(accessProfile?.npm) ? accessProfile.npm : []) {
-      if (typeof x === "string") addCleanNpm(npm, x);
-    }
-  }
 
   let hasHashPinnedReqs = false;
   let hasPkgJsonManifest = false;
@@ -1998,14 +2000,7 @@ export function extractStaticFacts(params: {
   }
 
   const codeDomains = new Set<string>();
-  const docDomains = new Set<string>(
-    packageSource === "db_metadata_only"
-      ? (Array.isArray(accessProfile?.domains) ? accessProfile.domains : [])
-          .filter((d): d is string => typeof d === "string")
-          .map((d) => d.toLowerCase())
-          .filter((d) => !PLATFORM_HOSTS.has(d))
-      : [],
-  );
+  const docDomains = new Set<string>();
   const envMap = new Map<string, { envVar: string; inCode: boolean; hardFail: boolean; snippets: string[] }>();
   const staticWarnings = new Set<string>();
   const localWriteEvidence: string[] = [];
@@ -2965,9 +2960,9 @@ export function compileSkillCardV1(
         markets: ctx.markets,
         assetClasses: ctx.assetClasses,
         investmentPhilosophy:
-          ctx.investmentPhilosophy && ctx.investmentPhilosophy.length > 0
+          Array.isArray(ctx.investmentPhilosophy) && ctx.investmentPhilosophy.length > 0
             ? ctx.investmentPhilosophy
-            : [ctx.family || "Neutral"],
+            : ["Neutral"],
         dataProviders: normalizeDataProviders(staticFacts.dataProviders),
         liveTrading,
       },

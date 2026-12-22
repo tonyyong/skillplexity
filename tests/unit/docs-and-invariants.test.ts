@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_V3_THRESHOLDS } from "../../src/core/decision-questions.js";
 import { DEFAULT_DECISION_MODEL } from "../../src/core/gemini-client.js";
 import { initV4Schema } from "../../src/core/schema-v4.js";
 import { DEFAULT_SEARCH_CONFIG } from "../../src/core/search-engine.js";
@@ -51,16 +50,48 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(dailyRefresh).toContain("canonicalizeGitHubUrlPath(");
     expect(dailyRefresh).toContain("repairV3Sources(");
     expect(dailyRefresh).toContain("auditV3Db(");
+    expect(dailyRefresh).toContain("package archive missing or unreadable; will retry next run");
+    expect(dailyRefresh).not.toContain("accessProfileFor(");
+    expect(dailyRefresh).not.toContain("scan-access");
 
     for (const rel of [
       "src/crawlers/jobs/refresh-metadata.ts",
       "src/crawlers/jobs/backfill-packages.ts",
-      "src/crawlers/jobs/scan-access.ts",
     ]) {
       const content = fs.readFileSync(path.join(PROJECT_ROOT, rel), "utf8");
       expect(content, `${rel} must skip excluded_fingerprints via loadExcludedCatalogLookup`).toContain(
         "loadExcludedCatalogLookup(",
       );
+    }
+
+    const forbiddenLegacyPatterns = [
+      "deriveLegacyContentType",
+      "deriveLegacyAuthTier",
+      "legacy_id_map",
+      "scan-access",
+      "skill-access.json",
+      "decision-questions",
+      "migrate-v4",
+      "process-v4",
+      "authTier",
+      "accessPricing",
+    ];
+    for (const file of srcFiles) {
+      const rel = path.relative(PROJECT_ROOT, file);
+      const txt = fs.readFileSync(file, "utf8");
+      for (const pat of forbiddenLegacyPatterns) {
+        expect(txt, `${rel} must not re-introduce legacy pattern "${pat}"`).not.toContain(pat);
+      }
+    }
+    const webAppTxt = fs.readFileSync(path.join(PROJECT_ROOT, "web/app.js"), "utf8");
+    const cliJsTxt = fs.readFileSync(path.join(PROJECT_ROOT, "packages/cli/lib/cli.js"), "utf8");
+    for (const [label, txt] of [
+      ["web/app.js", webAppTxt],
+      ["packages/cli/lib/cli.js", cliJsTxt],
+    ] as const) {
+      for (const pat of ["contentType", "authTier", "accessPricing"]) {
+        expect(txt, `${label} must not re-introduce legacy alias "${pat}"`).not.toContain(pat);
+      }
     }
   });
 
@@ -87,7 +118,6 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "test:corpus",
       "test:e2e",
       "export-public-db",
-      "migrate-v4",
       "takedown",
     ];
     for (const scriptName of requiredDocumentedScripts) {
@@ -174,10 +204,6 @@ describe("repo-wide call-site invariants and docs parity", () => {
 
     const fmt2 = (n: number): string => n.toFixed(2);
     expect(archMd).toContain(`threshold >= ${fmt2(DEFAULT_SEARCH_CONFIG.relevanceThreshold)}`);
-    expect(archMd).toContain(
-      `is_investment >= ${fmt2(DEFAULT_V3_THRESHOLDS.isInvestment)} AND is_substantive >= ${fmt2(DEFAULT_V3_THRESHOLDS.isSubstantive)}`,
-    );
-    expect(archMd).toContain(`no specific philosophy \`>= ${fmt2(DEFAULT_V3_THRESHOLDS.family)}\``);
     expect(archMd).toContain(`same_skill_lineage >= ${fmt2(LINEAGE_THRESHOLD)}`);
     expect(pipelineMd).toContain(`same_skill_lineage >= ${fmt2(LINEAGE_THRESHOLD)}`);
 
@@ -274,14 +300,14 @@ describe("repo-wide call-site invariants and docs parity", () => {
     }
     const zhJson = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "web/i18n/zh.json"), "utf8")) as {
       types: Record<string, string>;
-      families: Record<string, string>;
+      investmentPhilosophies: Record<string, string>;
       accessTiers: Record<string, string>;
     };
     for (const k of ["runnable_script", "api_or_cli_guide", "methodology_guide"]) {
       const label = zhJson.types[k];
       expect(readmeZh, `ZH type label "${label}" missing from README.zh-CN.md`).toContain(label);
     }
-    for (const [k, label] of Object.entries(zhJson.families)) {
+    for (const [k, label] of Object.entries(zhJson.investmentPhilosophies)) {
       if (!k) continue;
       expect(readmeZh, `ZH philosophy label "${label}" missing from README.zh-CN.md`).toContain(label);
     }

@@ -10,7 +10,7 @@ Base URL (production): `https://skillplexity.com`
 ## 1. Health & Corpus Metadata
 
 ### `GET /health`
-Returns server readiness, object count, hybrid search state, public file-inspection status, optional object-storage bucket name, and cold-start time.
+Returns server readiness, object count, hybrid search state, public file-inspection status, whether optional remote package storage is configured, and cold-start time.
 
 ```json
 {
@@ -19,7 +19,7 @@ Returns server readiness, object count, hybrid search state, public file-inspect
   "objects": 9314,
   "hybridSearchReady": true,
   "fileInspectionEnabled": false,
-  "gcsBucket": "",
+  "packageStorageConfigured": false,
   "startupMs": 42
 }
 ```
@@ -32,7 +32,7 @@ Returns corpus totals, facet counts across all dimensions, and `meta` key-value 
 ## 2. Skill Lab API & Search Endpoints
 
 ### `GET /api/objects/search` (alias: `GET /objects/search`)
-Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit bucket with `/mcp` (returning `429` with `Retry-After` when exceeded).
+Unified browse and 2-stage hybrid search endpoint. Search mode (non-empty `q`) shares a `120/min` per-client ingress rate-limit bucket with `/mcp` and `/[api/]objects/:objectId/install` (browse mode uses the `240/min` catalog-read quota; returns `429` with `Retry-After` when exceeded).
 
 | Query Parameter | Type | Description |
 | :--- | :--- | :--- |
@@ -50,7 +50,7 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 | `language` | enum | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other`. |
 | `updatedWithin` | enum | Rolling freshness window: `1d`, `7d`, `30d`, `90d`. |
 
-**Response (`200 OK`)** *(additive `v4-clean` fields `stars`, `executionMode`, `dataInput`, `investmentPhilosophy`, `implementationQuality`, `liveTrading`, `rankScore`, `demotedReason`, and abstention `nearMatches` appear alongside legacy `taxonomy.*` fields)*:
+**Response (`200 OK`)** *(additive `v4-clean` fields `stars`, `installs`, `qualityScore`, `executionMode`, `dataInput`, `investmentPhilosophy` [including `["Neutral"]` on REST], `implementationQuality`, `liveTrading`, `rankScore`, `demotedReason`, top-level abstention `reason`, and `nearMatches` appear alongside legacy `taxonomy.*` including `costStatus`. Browse mode omits `query`, `poolSize`, `stage1Ms`, and `stage2Ms`)*:
 ```json
 {
   "mode": "search",
@@ -100,7 +100,7 @@ Unified browse and 2-stage hybrid search endpoint. Shares an ingress rate-limit 
 ```
 
 ### `GET /api/objects/:objectId` (alias: `GET /objects/:objectId`)
-Returns canonical object metadata, canonical non-double-counted `stars`, `language`, `firstSeen`, `primarySkillId`, `hasSkillMd`, package `files[]` inventory, embedded real-time projected `skillCard` (`SkillCardV1` — accepts optional `?agent=` for tailored install commands and `?versionId=` to inspect a specific tracked version), top-level `installMethods`, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `isPrimary`, `platforms`, `entryPath`, `hasOwnFiles`), and active upstream `sources[]` (opted-out and takedown sources filtered out). Direct lookups remain readable for `suspicious` / `stub_or_mock` objects so the Web UI can display prominent security/quality warning banners (and disable install copying for `suspicious`).
+Returns canonical object metadata, `groupKind`, `primaryVersionId`, `downloads`, `installs`, canonical non-double-counted `stars`, `language`, `firstSeen`, `primarySkillId`, `hasSkillMd`, `links`, `decisionMeta`, package `files[]` inventory, embedded real-time projected `skillCard` (`SkillCardV1` — accepts optional `?agent=` [unsupported values are ignored] and `?versionId=` to inspect a specific tracked version), top-level `installMethods`, all tracked versions (`versions[]` with `versionId`, `skillId`, `versionLabel`, `publishedAt`, `labelSource`, `selectionReason`, `downloads`, `isPrimary`, `platforms`, `entryPath`, `hasOwnFiles`), and active upstream `sources[]` (opted-out and takedown sources filtered out). Also resolves legacy `skill_id` lookups and returns plain `404 { "error": "Object not found" }` when missing. Direct lookups remain readable for `suspicious` / `stub_or_mock` objects so the Web UI can display prominent security/quality warning banners (and disable install copying for `suspicious`).
 
 ### `GET /api/objects/:objectId/install` (alias: `GET /objects/:objectId/install`)
 Read-only installation source resolver. Returns `Cache-Control: no-store`.
@@ -146,19 +146,19 @@ Structured JSON `{"error":{"code":"...","message":"..."}}`:
 * `503` `service_unavailable` — local service outage.
 
 ### `GET /objects/:objectId/wiki?versionId=...`
-Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`contentType`, `accessTier`, `authTier`, `markets`, `assetClasses`, `families`, `envVars`), and version list for a specific object/version.
+Returns `entryPath`, `frontmatterName`, structured taxonomy projection (`contentType`, `accessTier`, `authTier`, `authModes`, `costStatus`, `verificationLevel`, `toolCoverageMarkets`, `methodMarkets`, `assetClasses`, `families`, `envVars`), and version list for a specific object/version.
 
 ### `GET /objects/resolve?skillId=...`
 Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.
 
 ### `POST /api/events`
 Lightweight structured SPA telemetry beacon (returns `204 No Content`, `Cache-Control: no-store`). Accepts bounded JSON or `text/plain` `sendBeacon` payloads (`<= 4 KB`, same-origin or allowed `Origin`, rate-limited at `120/min` per client and `600/min` global) for strict enumerated client events:
-* `page_view` — `{ event, page: "library" | "object" | "connect" | "updates", objectId?, versionId?, uiLang? }`
-* `copy_install` — `{ event, target, objectId?, provider?, uiLang? }`
+* `page_view` — `{ event, page: "library" | "object" | "connect" | "updates", objectId?, versionId?, uiLang?: "en" | "zh" }`
+* `copy_install` — `{ event, target: "skill_cli" | "quick_skill" | "quick_mcp" | "connect_skill" | "connect_mcp" | "connect_rest" | "starter_prompt", objectId?, provider?, uiLang? }`
 * `outbound_click` — `{ event, kind: "upstream" | "cli_docs" | "report_issue", objectId?, provider? }`
-* `issue_report_open` — `{ event, objectId, versionId?, category, provider?, uiLang? }`
+* `issue_report_open` — `{ event, objectId, versionId?, category: "broken_link" | "install_error" | "wrong_metadata" | "access_tier" | "takedown" | "other", provider?, uiLang? }`
 
-Catalog read routes enforce a `240/min` per-client quota; online hybrid search enforces a global `60/min` Gemini budget guard with automatic offline FTS5 fallback. `GET /` serves the SPA (or `{ name, status, startupMs }` JSON fallback when static assets are absent), static files under `web/` are served directly, and unmatched non-API paths return `404 { "error": "Not found" }` (the SPA uses hash routing `#/...`). All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-line structured JSON (`logType: "skillplexity_event"`). Search queries (`q`) are sanitized and truncated to 200 characters for search/demand diagnostics; raw IP addresses (including IP-literal referers), cookies, and authorization tokens are never logged.
+Error codes on `POST /api/events`: `400`, `403`, `413`, `415`, `429`. Rate limits are split into three per-client sliding-window buckets: `120/min` ingress (search-mode `/[api/]objects/search`, `POST /mcp`, `/[api/]objects/:objectId/install`), `30/min` upstream provider probe (inside `/install`), and `240/min` catalog read (`/stats`, browse-mode `/[api/]objects/search`, `/[api/]objects/:objectId`, `/objects/:objectId/wiki`, `/browse`, `/browse/facets`, `/skills/:id`, `/skills/:id/file`; `/objects/resolve`, `/skills/:id/access`, and `/update-reports*` are exempt). Online hybrid search also enforces a global `60/min` Gemini budget guard with automatic offline FTS5 fallback. `GET /` serves the SPA (or `{ name, status, startupMs }` JSON fallback when static assets are absent), static files under `web/` are served directly, and unmatched non-API paths return `404 { "error": "Not found" }` (the SPA uses hash routing `#/...`). All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-line structured JSON (`logType: "skillplexity_event"`). Search queries (`q`) are sanitized and truncated to 200 characters for search/demand diagnostics; raw IP addresses (including IP-literal referers), cookies, and authorization tokens are never logged.
 
 ---
 
@@ -168,13 +168,13 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
 
 ### 3.1 Security & Transport
 
-* Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise).
-* Requires `Content-Type: application/json` (`415` otherwise), caps request body at 256 KB (`413`), shares ingress rate limits with `/api/objects/search` (`429` + `Retry-After`), and returns `405` for unsupported HTTP methods.
+* Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise) and sets `Cache-Control: no-store`.
+* Requires `Content-Type: application/json` (`415` otherwise), caps request body at 256 KB (`413`), rejects JSON-RPC batch arrays (`400 batch_not_supported`), shares `120/min` ingress rate limits with search-mode `/api/objects/search` and `/install` (`429` + `Retry-After`), handles `DELETE`/`OPTIONS` (`204`), and returns `405` (`Allow: POST, DELETE, OPTIONS`) for unsupported HTTP methods such as `GET`.
 * Never exposes file manifests, storage keys (`zip_key`), raw scanner evidence, or raw `SKILL.md` contents.
 
 ### 3.2 Server Definition (`initialize` & `tools/list`)
 
-#### `initialize` Response Metadata (`instructions`: 385 chars)
+#### `initialize` Response Metadata (`instructions`: 396 chars)
 
 ```json
 {
@@ -263,7 +263,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
               "codex", "claude-code", "gemini-cli", "openclaw", "antigravity",
               "cursor", "windsurf", "opencode", "github-copilot", "hermes-agent", "pi"
             ],
-            "description": "Your host agent id for tailored install commands and skills directory."
+            "description": "Your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi) for tailored install commands and skills directory."
           }
         }
       }
@@ -404,7 +404,7 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 | | `Script runtimes` & `package dependencies` | `script_runtimes`, `package_dependencies.{pip, npm}` | Displays up to `20` packages + `(+N more)`; omitted when `scripts_count === 0` and empty |
 | | `System requirements (non-pip)` | `package_dependencies.systemRequirements` | Omitted when empty |
 | **§4 Install & Source** | Native install methods | Live `object_sources` tailored by `agent` | Primary-only pruning when any primary command exists + GitHub slug disambiguation; up to `3` active non-benchmark sources |
-| | `Quick start` | `quick_start_hints` | Up to `2` sanitized CLI commands (`<= 240` chars); forced `[]` when `scripts_count === 0` |
+| | `Quick start` | `quick_start_hints` | Up to `2` sanitized CLI commands (`<= 200` chars); forced `[]` when `scripts_count === 0` |
 | | `Source info` | `version_label`, `license`, `author`, `downloads`, `stars`, `upstreamUpdatedAt`, `indexedAt` | Shows `downloads` and `stars` only (`installs`, `source_count`, `version_count` hidden); `upstream updated` XOR `indexed` |
 
 #### Concrete Examples (`inspect_skills`, `agent: "openclaw"`)
@@ -496,7 +496,7 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 
 ## 4. Downstream Service Endpoints
 
-These endpoints preserve wire-format compatibility for downstream catalogs and evaluation integrations (`skill-eval`):
+These endpoints preserve wire-format compatibility for downstream catalogs and evaluation integrations:
 
 | Endpoint | Purpose |
 | :--- | :--- |
@@ -510,7 +510,7 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 ## 5. Primary Document & Optional Companion File Inspection
 
 ### `GET /skills/:id/file?path=SKILL.md`
-* **Primary entry document (`SKILL.md` or version-specific `entryPath`)**: served directly from SQLite (`object_versions.skill_md`) without reading or unzipping package storage. Returns `404` when not bundled in a metadata-only snapshot.
+* **Primary entry document (`SKILL.md` or version-specific `entryPath`; `?path=` is optional and defaults to the resolved primary entry doc)**: served directly from SQLite (`object_versions.skill_md`) without reading or unzipping package storage. Returns `404` when not bundled in a metadata-only snapshot.
 * **Companion files (any non-primary path in the package)**: **disabled by default (`403`)** on public deployments before any storage read or ZIP extraction. Enabled when `ENABLE_FILE_INSPECTION=true`.
 * Path traversal segments (`..`) are rejected with `400`.
 
@@ -518,7 +518,7 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 
 ## 6. Daily Refresh Reports
 
-* `GET /update-reports` — Lists the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `newCount`, `updatedCount`, `addedCount`, `deletedCount`, `removedRealCount`, `churnedCount`, `deploy`, `summaryOnly`).
+* `GET /update-reports` — Returns `{ total, data: [...] }` listing the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `newCount`, `updatedCount`, `addedCount`, `deletedCount`, `removedRealCount`, `churnedCount`, `deploy`, `summaryOnly`).
 * `GET /update-report` — Returns the full JSON of the latest daily refresh report (with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
 * `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key (with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
 
@@ -528,4 +528,4 @@ These endpoints preserve wire-format compatibility for downstream catalogs and e
 
 The zero-dependency `skillplexity` CLI (`packages/cli`) calls `GET /api/objects/search`, `GET /objects/:objectId`, and `GET /objects/:objectId/wiki`.
 
-* **`SKILLPLEXITY_API_BASE`** (optional env var, default `https://skillplexity.com`): overrides the target API origin for `skillplexity search` and `skillplexity info` (also configurable per call via `--base-url`; requires `https://`, or `http://localhost` / `http://127.0.0.1` for local testing).
+* **`SKILLPLEXITY_API_BASE`** (optional env var, default `https://skillplexity.com`): overrides the target API origin for `skillplexity search` and `skillplexity info` (also configurable per call via `--base-url`; requires `https://`, or `http://localhost` / `http://127.0.0.1` / `http://[::1]` for local testing).

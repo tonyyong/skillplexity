@@ -28,7 +28,7 @@ Runs the nine active crawler and enrichment stages against the local staging dat
 5. `crawl-skillssh` — `robots.txt`-compliant `skills.sh` sitemap enumeration (`sitemap-skills-*.xml`), slug filtering, and direct GitHub `SKILL.md` resolution (attributed to `skillssh`)
 6. `crawl-agentskill` — `agentskill.sh` (`category=finance-accounting` + keyword search) with direct GitHub `SKILL.md` resolution (attributed to `agentskill`)
 7. `refresh-metadata` — Refreshes stars, forks, downloads, and upstream timestamps while opening `skills-v3.db` read-only (`SKILLS_DB_PATH` / `SKILLS_V3_DB_PATH`) to skip previously excluded records from `excluded_fingerprints` and `data/opt-out-sources.json` (bypassed with `--force`)
-8. `backfill-packages` — Fetches upstream package metadata and file manifests concurrently (`BACKFILL_CONCURRENCY=4`), opening `skills-v3.db` read-only to skip already-excluded records (`excluded_fingerprints` and `data/opt-out-sources.json`, bypassed with `--force`), with streaming 20 MB early-abort (no 45s waits on chunked oversized repos), a per-run LRU archive cache deduplicating shared GitHub monorepo ZIP downloads, SHA-aware staleness checks (skipping unchanged 40-char GitHub `blob`/`tree` commit SHAs and ignoring GitHub star/fork `updated_at` bumps while preserving `pushed_at`/release and non-GitHub freshness updates), and a GitHub single-directory Contents API fallback (`fetchMethod: "github-subdir"`) when a monorepo ZIP exceeds 20 MB compressed, 5,000 entries, or 100 MB decompressed; records explicit `completeness` (`complete` / `partial` / `content-only`), `incompleteReason`, and `omittedFileCount` in staging metadata and feeds them into the Single-Pass 1 MB extraction pipeline so incomplete listings are never misjudged as missing files
+8. `backfill-packages` — Fetches upstream package metadata and file manifests concurrently (`BACKFILL_CONCURRENCY=4`), opening `skills-v3.db` read-only to skip already-excluded records (`excluded_fingerprints` and `data/opt-out-sources.json`, bypassed with `--force`), with streaming 20 MB early-abort (no 45s waits on chunked oversized repos), a per-run LRU archive cache deduplicating shared GitHub monorepo ZIP downloads, SHA-aware staleness checks (skipping unchanged 40-char GitHub `blob`/`tree` commit SHAs and ignoring GitHub star/fork `updated_at` bumps while preserving `pushed_at`/release and non-GitHub freshness updates), and a GitHub single-directory Contents API fallback (`fetchMethod: "github-subdir"`) when a monorepo ZIP exceeds 20 MB compressed, 5,000 entries, or 100 MB decompressed; records explicit `completeness` (`complete` / `partial` / `content-only`), `incompleteReason`, and `omittedFileCount` in staging metadata (`completeness === "complete"` is checked by the pre-LLM pure-MCP wrapper guard in `daily-refresh.ts`; Single-Pass 1 MB extraction uses `packageSource` and full-ZIP static inspection)
 9. `scan-access` — Static dependency & external-domain scanner (`pip`, `npm`, `domains`, `data_sources`) producing `skill-access@1` profiles (reads `skills-v3.db` read-only to skip already-excluded records unless `--force` is passed)
 
 > Note: `crawl-skillsmp` is retired from the default DAG because the upstream `/api/skills` listing endpoint returns `403`. Historical SkillsMP records remain supported in the schema and backfill adapter.
@@ -56,18 +56,24 @@ For every new or modified skill version processed by the Clean-Slate v4 Single-P
 
 ### Step 5 — Safe Storage Commit & Structured Reporting
 
-1. **Optional Self-Hosted Object Storage Sync**: If a self-hosting operator explicitly sets `SKILL_PACKAGES_BUCKET` with valid GCS credentials, staging artifacts are batch-uploaded per checkpoint chunk (up to 100 files and bounded by command-line length per `gcloud storage cp` invocation) before committing SQLite rows. If a chunk upload fails, the SQLite batch transaction is not committed so the next run cleanly retries; any earlier uploaded chunks remain idempotently overwritten on retry. By default (`SKILL_PACKAGES_BUCKET` unset), the pipeline operates purely against local SQLite.
+1. **Optional Self-Hosted Object Storage Sync**: If a self-hosting operator explicitly sets `SKILL_PACKAGES_BUCKET` with valid remote object-storage credentials, staging artifacts are batch-uploaded per checkpoint chunk (up to 100 files and bounded by command-line length per invocation) before committing SQLite rows. If a chunk upload fails, the SQLite batch transaction is not committed so the next run cleanly retries; any earlier uploaded chunks remain idempotently overwritten on retry. By default (`SKILL_PACKAGES_BUCKET` unset), the pipeline operates purely against local SQLite.
 2. **True SQLite UPSERT (Incremental Batched Checkpoints)**: Processes candidates in incremental batches (`REFRESH_BATCH_SIZE=100`, `REFRESH_DECIDE_CONCURRENCY=4`, capped at `6`), defaulting to `glm-5.3-flash` Low with automatic `code 1301` fallback to `gemini-3.5-flash-lite`, isolating individual safety blocks into `excluded_fingerprints` without aborting the run, and committing `objects`, `object_versions`, `object_sources`, `objects_fts`, and `excluded_fingerprints` per batch via `BEGIN IMMEDIATE` + `ON CONFLICT DO UPDATE` so interrupted runs resume cleanly with zero wasted calls.
 3. **Structured Update Report**: Writes a timestamped JSON report (`YYYY-MM-DDTHH-mm-ss-SSSZ`, `pipeline: "daily-refresh-v4"`) to `update_reports` (surfaced at `#/updates` and `GET /update-reports`), reporting `newCount`, `updatedCount`, `netDelta`, and `summary.purged` for gate-rejected candidates while keeping `deleted` / `deletedCount` at `0` unless existing catalog objects are explicitly removed.
 
-> Deployment to production hosting (such as Cloud Run) is intentionally decoupled from `daily-refresh.ts` so the open-source pipeline contains zero hardcoded cloud project IDs or deployment targets. See [`deployment.md`](./deployment.md) for deployment commands.
+> Hosting deployment is intentionally decoupled from `daily-refresh.ts` so the open-source pipeline contains zero hardcoded cloud project IDs or deployment targets. See [`deployment.md`](./deployment.md) for self-hosting instructions.
 
 ---
 
 ## 2. CLI Usage
 
 ```bash
-# Full incremental refresh (crawl -> resolve -> classify -> index -> report)
+# Download the latest published public metadata-only SQLite snapshot (--url, --out, SKILLS_DB_RELEASE_URL)
+npm run download-db
+
+# Run the standalone crawl + metadata + package + access staging pipeline (--limit, --resume, --from=<stage>, --serial)
+npm run crawl
+
+# Full incremental refresh (crawl -> resolve -> classify -> index -> report; --skip-crawl, --provider <glm|gemini>)
 npm run refresh
 
 # Re-process local staging DB without hitting upstream crawl APIs
@@ -76,47 +82,49 @@ npm run refresh -- --skip-crawl
 # Run a single crawler stage subset
 npx tsx src/pipeline/daily-crawl.ts --only=crawl-skillhub,refresh-metadata
 
-# Build or resume a Clean-Slate v4 Single-Pass 1 MB database (default GLM-5.3-Flash Low; resumable only when run_signature matches)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/skills-v3-dev2000.db --concurrency 6
+# Build or resume a Clean-Slate v4 Single-Pass 1 MB database (supports --limit, --model, --concurrency 1..12; default GLM-5.3-Flash Low)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/skills-sample.db --concurrency 6
 
-# Shard a Clean-Slate v4 build across independent output DBs (0 <= index < total; merge offline to avoid SQLite write contention)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/tmp-dev2000-shard0.db --shard 0/3 --concurrency 3
+# Shard a Clean-Slate v4 build across independent output DBs (0 <= index < total, max 64 shards; merge offline)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/tmp-shard0.db --shard 0/3 --concurrency 3
 
-# Targeted re-extraction of specific object IDs into a non-protected dev v4 DB (preserves existing run_signature metadata)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/skills-v3-dev2000-spot.db --object-ids-file=/path/to/object-ids.txt --concurrency 4
+# Targeted re-extraction of specific object IDs into a non-protected v4 DB (preserves existing run_signature metadata)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/skills-sample-spot.db --object-ids-file=/path/to/object-ids.txt --concurrency 4
 
-# Rebuild an existing dev Clean-Slate v4 DB from scratch (required when switching --provider, --model, or --filter-admission)
-npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-v3-dev2000-base.db --out data/corpus/skills-v3-dev2000.db --provider gemini --reset --filter-admission
+# Rebuild an existing v4 DB from scratch (required when switching --provider, --model, or --filter-admission)
+npx tsx src/pipeline/process-v4.ts --base data/corpus/skills-sample-base.db --out data/corpus/skills-sample.db --provider gemini --reset --filter-admission
 
-# Permanently remove a skill (author takedown / opt-out) and block re-ingestion
+# Permanently remove a skill (author takedown / opt-out; alias: --url, default --reason "author-opt-out") and block re-ingestion
 npm run takedown -- --id obj:0123456789abcdef --reason "author-opt-out"
 
-# Repair legacy upstream URLs, cross-platform author attribution, and verify GitHub commit pins
+# Repair legacy upstream URLs, cross-platform author attribution, and verify GitHub commit pins (supports v4-clean and legacy v3)
 npx tsx src/pipeline/repair-sources.ts --dry-run
 npx tsx src/pipeline/repair-sources.ts --resolve-skillhub --resolve-clawhub --pin-github
 
-# Migrate an entire legacy v3 database into a Clean-Slate v4 database across 3 parallel shards (max 6 total concurrency)
+# Migrate an entire legacy v3 database into a Clean-Slate v4 database (--work-dir, --model, --reset, --allow-high-concurrency)
 npm run migrate-v4 -- --src data/corpus/skills-v3.db --out data/corpus/skills-v4-staged.db --shards 3 --concurrency 2 --provider glm --filter-admission
 
 # Re-run merge step only after resuming any shard
 npm run migrate-v4 -- --src data/corpus/skills-v3.db --out data/corpus/skills-v4-staged.db --shards 3 --provider glm --filter-admission --merge-only
 
-# Atomically export a metadata-only public snapshot (supports both v4-clean and legacy v3 DBs; strips raw SKILL.md and rebuilds FTS5)
+# Atomically export a metadata-only public snapshot (--src, --no-gzip, --skip-audit; strips raw SKILL.md, zip_key, pipeline_meta, excluded_fingerprints; writes .db.gz by default)
 npm run export-public-db -- --out data/corpus/skills-public-index.db
 
-# Layer 1: Full-corpus SQLite invariant gate (zero API keys, ~1s on 10,000+ objects)
+# Layer 1: Full-corpus SQLite invariant gate (zero API keys; supports --json, --strict)
 npm run audit-db -- --db=data/corpus/skills-v3.db
 
-# Layer 2: Live upstream reachability & soft-404 canary (Top 25 + stratified 7-platform sample)
+# Layer 2: Live upstream reachability & soft-404 canary (--top, --per-platform, --min-pass-rate, --json)
 npm run canary-links -- --db=data/corpus/skills-v3.db
 
-# Layer 3: Real-corpus REST + MCP + CLI matrix verification (zero API keys)
+# Layer 3: Real-corpus REST + MCP + CLI matrix verification (zero API keys; supports --json)
 npm run test:corpus -- --db=data/corpus/skills-v3.db
 
-# Layer 4: Real headless Chrome browser E2E (requires Chrome/Chromium or CHROME_PATH; per-platform & per-language Top-20 seeded random sampling)
+# Layer 4: Real headless Chrome browser E2E (--max-details, --per-platform, --per-lang, --seed, --json; CHROME_NO_SANDBOX=1)
 npm run test:e2e -- --db=data/corpus/skills-v3.db --per-platform=2 --per-lang=2
-npm run test:e2e -- --url=https://skillplexity.com --per-lang=2 --seed=42
+npm run test:e2e -- --url=http://localhost:3000 --per-lang=2 --seed=42
 ```
+
+> Key pipeline environment variables: `CRAWL_STAGING_DB_PATH`, `SKILL_PACKAGES_DIR`, `SKILLPLEXITY_ENV_FILE`, `SKILLPLEXITY_CURATION_DIR`, `SKILLPLEXITY_RUNTIME_DIR`, `OFFLINE_LLM_PROVIDER` / `OFFLINE_LLM_API_KEY` / `OFFLINE_LLM_BASE_URL` / `OFFLINE_LLM_MODEL`, and crawler tuning knobs (`CLAWHUB_MAX_CURSOR_PAGES`, `MAX_PAGES`, `SKILLHUB_SECONDARY_PAGES`, `SKILLHUB_KEYWORD_PAGES`, `SKILLHUB_CATEGORIES`, `MODELSCOPE_MAX_PAGES`, `SKILLSSH_MAX_CANDIDATES`, `GITHUB_TOPIC_REPOS`, `GITHUB_CODE_DELAY_MS`, `AGENTSKILL_CATEGORY_PAGES`, `AGENTSKILL_QUERY_PAGES`). See [`deployment.md`](./deployment.md) for the server environment table.
 
 ---
 
@@ -124,7 +132,7 @@ npm run test:e2e -- --url=https://skillplexity.com --per-lang=2 --seed=42
 
 `daily-refresh.ts` automatically runs local integrity repair (`repairV3Sources`) and invariant auditing (`auditV3Db`) at the end of every refresh, and `export-public-db.ts` blocks snapshot export if any hard invariant fails:
 
-1. **Full-Corpus Invariant Gate (`src/pipeline/audit-db.ts`, `npm run audit-db`)**: verifies zero orphan primary versions, zero `is_primary` mismatches, zero duplicate same-repo GitHub rows per version, zero `source_count`/`version_count` drift, zero malformed/unencoded URLs, zero residual 2-segment SkillHub URLs, zero duplicate install tab labels, and valid taxonomy enums across every object in the database.
-2. **Live Upstream Link Canary (`src/pipeline/canary-links.ts`, `npm run canary-links`)**: probes Top-N downloaded skills plus a deterministic stratified sample across all upstream platforms, detecting platform-specific soft-404s (such as SkillHub `<15 KB` empty HTML shells and ClawHub `409` / `404` API responses).
+1. **Full-Corpus Invariant Gate (`src/pipeline/audit-db.ts`, `npm run audit-db`)**: verifies zero orphan primary versions, zero zero-source objects, zero `is_primary` mismatches, zero multiple primary versions, zero duplicate exact or same-repo GitHub rows per version, zero `source_count`/`version_count` drift, zero malformed/unencoded URLs, zero residual 2-segment SkillHub URLs, zero `legacy_sample_input_column`, zero missing object embeddings, zero orphan `skill_aliases`, zero missing object names or primary `SKILL.md`, zero duplicate install tab labels, and valid taxonomy enums (plus warnings for `empty_summary`, `legacy_clawhub_slug_urls`, `primary_zero_install_commands`, and `cjk_name_tagged_en`).
+2. **Live Upstream Link Canary (`src/pipeline/canary-links.ts`, `npm run canary-links`)**: probes Top-N downloaded skills plus a deterministic stratified sample across all upstream platforms, enforcing a Top-10 zero-failure gate and detecting platform-specific soft-404s (such as SkillHub `<15 KB` empty HTML shells, ModelScope `<5 KB` shells, and ClawHub `409` / `404` API responses).
 3. **Real-Corpus API & CLI Matrix (`src/pipeline/verify-corpus.ts`, `npm run test:corpus`)**: boots the real in-process Hono server against the target database and verifies `GET /objects/:id`, `/wiki`, `/skills/:id`, `/file`, `/access`, `POST /mcp`, and `packages/cli` (`info` + explicit `--version`) across top, multi-source, multi-version, and all-platform samples.
-4. **Headless Browser E2E Audit (`src/pipeline/e2e-browser.ts`, `npm run test:e2e`)**: drives real headless Chrome/Chromium over native CDP (zero extra npm dependencies; requires local Chrome/Chromium or `CHROME_PATH`) across desktop (`1280×900`) and mobile (`390×844`) viewports in EN and ZH locales. Samples detail pages with a reproducible random seed (`--seed`) from per-platform Top-20 and per-language Top-20 pools (plus multi-source and multi-version objects), verifies real same-origin API requests for filters, `Try:` sample queries, version switching, and update reports, exercises all 4 Connect MCP tabs, and asserts zero uncaught JS exceptions, zero console errors, zero same-origin HTTP `>= 400` / network load failures, zero duplicate install tabs, and zero horizontal overflow.
+4. **Headless Browser E2E Audit (`src/pipeline/e2e-browser.ts`, `npm run test:e2e`)**: drives real headless Chrome/Chromium over native CDP (zero extra npm dependencies; requires local Chrome/Chromium or `CHROME_PATH`) across desktop (`1280×900`) and mobile (`390×844`) viewports in EN and ZH locales. Samples detail pages with a reproducible random seed (`--seed`) from per-platform Top-20 and per-language Top-20 pools (plus multi-source and multi-version objects), verifies real same-origin API requests for filters, `Try:` sample queries, version switching, and update reports, exercises all 5 Connect MCP tabs, and asserts zero uncaught JS exceptions, zero console errors, zero same-origin HTTP `>= 400` / network load failures, zero duplicate install tabs, and zero horizontal overflow.

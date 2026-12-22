@@ -1,6 +1,6 @@
 # skillplexity
 
-Zero-dependency CLI for searching and inspecting investment AI agent skills on [Skillplexity](https://skillplexity.com).
+Zero-dependency CLI (requires Node.js `>= 20`) for searching and inspecting investment AI agent skills on [Skillplexity](https://skillplexity.com).
 
 ## Quick Start
 
@@ -31,18 +31,18 @@ skillplexity search "DCF valuation" --json
 Options:
 
 - `--market <CN_A|HK|US|JP|EU|UK|CA|GLOBAL>`
-- `--asset <stock|fund_etf|reit|bond|option|futures|commodity|crypto|fx|macro>`
+- `--asset` / `--asset-class <stock|fund_etf|reit|bond|option|futures|commodity|crypto|fx|macro>`
 - `--execution-mode <runnable_script|api_or_cli_guide|methodology_guide>`
-- `--type <tool|knowledge|hybrid>` (legacy alias)
+- `--type` / `--content-type <tool|knowledge|hybrid>` (legacy alias)
 - `--family <value|growth|indexing|quantitative|arbitrage|market-timing|charting|information|alternatives|Neutral>`
 - `--access-tier <free|free_with_key|freemium|paid>`
-- `--lang <en|zh|es|fr|ja|ko|other>`
-- `--updated <1d|7d|30d|90d>`
+- `--lang` / `--language <en|zh|es|fr|ja|ko|other>`
+- `--updated` / `--updated-within <1d|7d|30d|90d>`
 - `--sort <downloads|recent>`
 - `--limit <1..50>` (default `10`)
 - `--page <n>` (default `1`; `1..10` in search mode, `1..500` in browse mode)
 - `--json` (output raw JSON)
-- `--base-url <url>` (override API base URL; defaults to `SKILLPLEXITY_API_BASE` or `https://skillplexity.com`)
+- `--base-url <url>` (override API base URL; defaults to `SKILLPLEXITY_API_BASE` or `https://skillplexity.com`; allows `https://` or loopback `http://localhost` / `http://127.0.0.1` / `http://[::1]`)
 
 ### `skillplexity info <objectId> [options]`
 
@@ -55,9 +55,15 @@ skillplexity info obj:02647b4accaf8859 --json
 
 Options:
 
-- `--version <versionId>` (inspect a specific tracked version)
+- `--version` / `--version-id <versionId>` (inspect a specific tracked version)
 - `--json` (output `{ object, wiki, installOptions }`)
 - `--base-url <url>`
+
+### Help, Version & Exit Codes
+
+- `skillplexity help [search|info]`, `-h`, `--help` — show usage help
+- `-v`, `--version` — print CLI version
+- Exit codes: `0` success, `1` runtime/HTTP error, `2` usage/validation error
 
 ## Remote MCP & Discovery Skill
 

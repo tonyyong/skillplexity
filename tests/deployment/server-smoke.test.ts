@@ -72,8 +72,13 @@ describe("deployment smoke tests", () => {
       objects: number;
       hybridSearchReady: boolean;
       fileInspectionEnabled: boolean;
+      packageStorageConfigured: boolean;
+      gcsBucket?: unknown;
     };
     expect(health.ok).toBe(true);
+    expect(typeof health.packageStorageConfigured).toBe("boolean");
+    expect("gcsBucket" in health).toBe(false);
+    expect(JSON.stringify(health)).not.toContain("/");
     expect(health.objects).toBe(15);
     expect(health.hybridSearchReady).toBe(false);
     expect(health.fileInspectionEnabled).toBe(false);
@@ -224,7 +229,6 @@ describe("deployment smoke tests", () => {
       "docs/deployment.md",
       "docs/skill-lab-api.md",
       "skills/find-investment-skills/SKILL.md",
-      "deploy/com.skillplexity.daily-refresh.plist.example",
       ".github/ISSUE_TEMPLATE/content-removal.yml",
     ];
     for (const rel of requiredFiles) {
@@ -236,7 +240,7 @@ describe("deployment smoke tests", () => {
 
     const dockerfile = fs.readFileSync(path.join(PROJECT_ROOT, "Dockerfile"), "utf8");
     expect(dockerfile).toContain("FROM node:24-bookworm-slim");
-    expect(dockerfile).toContain("ENABLE_PACKAGE_DOWNLOAD=false");
+    expect(dockerfile).not.toContain("ENABLE_PACKAGE_DOWNLOAD");
     expect(dockerfile).toContain("ENABLE_FILE_INSPECTION=false");
     expect(dockerfile).not.toContain("atlas-builder");
   });

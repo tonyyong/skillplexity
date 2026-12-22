@@ -363,8 +363,10 @@ describe("skillplexity CLI unit tests", () => {
 
   it("handles info --version end-to-end with multi-version and unversioned sources", async () => {
     const shaV1 = "1".repeat(40);
+    const seenUrls: string[] = [];
     const mockFetch = (async (url: string | URL | Request) => {
       const s = String(url);
+      seenUrls.push(s);
       if (s.includes("/wiki")) {
         return new Response(
           JSON.stringify({
@@ -400,6 +402,8 @@ describe("skillplexity CLI unit tests", () => {
 
     const res = await captureRun(["info", "obj:multi", "--version", "ver:v1", "--json"], { fetch: mockFetch });
     expect(res.code).toBe(0);
+    expect(seenUrls.some((u) => u.includes("/objects/obj%3Amulti?versionId=ver%3Av1"))).toBe(true);
+    expect(seenUrls.some((u) => u.includes("/objects/obj%3Amulti/wiki?versionId=ver%3Av1"))).toBe(true);
     const parsed = JSON.parse(res.out) as { installOptions: { command: string; pinned: boolean }[] };
     expect(parsed.installOptions).toHaveLength(1);
     expect(parsed.installOptions[0].pinned).toBe(true);

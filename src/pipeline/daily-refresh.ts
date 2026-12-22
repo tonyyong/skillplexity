@@ -77,9 +77,10 @@ const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const OPT_OUT_PATH = path.join(MODULE_ROOT, "data/opt-out-sources.json");
 const RAW_CODE_EXT_RE = /\.(?:py|pyi|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|rs|java|c|cpp|h|r)$/i;
 
-interface LiveExclusions {
+export interface LiveExclusions {
   fingerprints: Set<string>;
   objectIds: Set<string>;
+  skillIds: Set<string>;
   urls: Set<string>;
   urlList: string[];
 }
@@ -131,17 +132,33 @@ function resolveRefreshTargetDbPath(): string {
   return target;
 }
 
-function loadLiveExclusions(db: DatabaseSync, optOutPath = OPT_OUT_PATH): LiveExclusions {
+export function loadLiveExclusions(db: DatabaseSync, optOutPath = OPT_OUT_PATH): LiveExclusions {
   const rows = db
-    .prepare("SELECT fingerprint, object_id, source_url FROM excluded_fingerprints")
-    .all() as { fingerprint: string; object_id: string | null; source_url: string }[];
+    .prepare("SELECT fingerprint, object_id, skill_id, source_url, reason FROM excluded_fingerprints")
+    .all() as {
+    fingerprint: string;
+    object_id: string | null;
+    skill_id: string | null;
+    source_url: string;
+    reason: string | null;
+  }[];
   const optOuts = loadOptOutRules(optOutPath);
   const fingerprints = new Set<string>(optOuts.fingerprints);
   const objectIds = new Set<string>(optOuts.objectIds);
+  const skillIds = new Set<string>(optOuts.skillIds);
   const urls = new Set<string>(optOuts.urls);
   for (const r of rows) {
-    if (r.fingerprint) fingerprints.add(r.fingerprint);
+    if (r.fingerprint) {
+      fingerprints.add(r.fingerprint);
+      if (r.fingerprint.startsWith("skill:")) {
+        const sid = r.fingerprint.slice(6).trim();
+        if (sid) skillIds.add(sid);
+      }
+    }
     if (r.object_id) objectIds.add(r.object_id);
+    if (r.skill_id && (/takedown|opt-out/i.test(r.reason ?? "") || r.fingerprint.startsWith("skill:"))) {
+      skillIds.add(r.skill_id);
+    }
     if (r.source_url) {
       const nu = normalizeExclusionUrl(r.source_url);
       if (nu) {
@@ -150,7 +167,7 @@ function loadLiveExclusions(db: DatabaseSync, optOutPath = OPT_OUT_PATH): LiveEx
       }
     }
   }
-  return { fingerprints, objectIds, urls, urlList: [...urls] };
+  return { fingerprints, objectIds, skillIds, urls, urlList: [...urls] };
 }
 
 function isUrlBlockedByExclusions(rawUrl: string, ex: LiveExclusions): boolean {
@@ -163,15 +180,26 @@ function isUrlBlockedByExclusions(rawUrl: string, ex: LiveExclusions): boolean {
   return ex.urlList.some((u) => n.startsWith(`${u}/`));
 }
 
-function isVersionSetExcluded(
+export function isVersionSetExcluded(
   objectId: string,
   targetObjectId: string | null,
-  versions: readonly VersionPayload[],
+  versions: readonly Pick<
+    VersionPayload,
+    "versionId" | "skill" | "legacySkillIds" | "cleanPackageSha256" | "packageSha256" | "skillMdSha256" | "ext" | "allSources"
+  >[],
   ex: LiveExclusions,
+  objectSkillIds: readonly string[] = [],
 ): boolean {
   if (ex.objectIds.has(objectId)) return true;
   if (targetObjectId && ex.objectIds.has(targetObjectId)) return true;
+  for (const sid of objectSkillIds) {
+    if (sid && (ex.skillIds.has(sid) || ex.fingerprints.has(`skill:${sid}`))) return true;
+  }
   for (const v of versions) {
+    if (v.skill.id && (ex.skillIds.has(v.skill.id) || ex.fingerprints.has(`skill:${v.skill.id}`))) return true;
+    for (const sid of v.legacySkillIds) {
+      if (sid && (ex.skillIds.has(sid) || ex.fingerprints.has(`skill:${sid}`))) return true;
+    }
     if (v.cleanPackageSha256 && ex.fingerprints.has(v.cleanPackageSha256)) return true;
     if (v.packageSha256 && ex.fingerprints.has(v.packageSha256)) return true;
     if (v.skillMdSha256 && ex.fingerprints.has(v.skillMdSha256)) return true;
@@ -200,22 +228,33 @@ function resolveStagingDbPath(): string {
 
 interface OptOutEntry {
   objectId?: string;
+  skillId?: string;
   fingerprint?: string;
   sourceUrl?: string;
   reason?: string;
   addedAt?: string;
 }
 
-function loadOptOutRules(optOutPath = OPT_OUT_PATH): { fingerprints: Set<string>; urls: Set<string>; objectIds: Set<string> } {
+function loadOptOutRules(
+  optOutPath = OPT_OUT_PATH,
+): { fingerprints: Set<string>; urls: Set<string>; objectIds: Set<string>; skillIds: Set<string> } {
   const fingerprints = new Set<string>();
   const urls = new Set<string>();
   const objectIds = new Set<string>();
-  if (!fs.existsSync(optOutPath)) return { fingerprints, urls, objectIds };
+  const skillIds = new Set<string>();
+  if (!fs.existsSync(optOutPath)) return { fingerprints, urls, objectIds, skillIds };
   try {
     const entries = JSON.parse(fs.readFileSync(optOutPath, "utf8")) as OptOutEntry[];
     if (Array.isArray(entries)) {
       for (const e of entries) {
-        if (e.fingerprint) fingerprints.add(e.fingerprint);
+        if (e.fingerprint) {
+          fingerprints.add(e.fingerprint);
+          if (e.fingerprint.startsWith("skill:")) {
+            const sid = e.fingerprint.slice(6).trim();
+            if (sid) skillIds.add(sid);
+          }
+        }
+        if (e.skillId) skillIds.add(e.skillId);
         if (e.sourceUrl) {
           const nu = normalizeExclusionUrl(e.sourceUrl);
           if (nu) {
@@ -228,7 +267,7 @@ function loadOptOutRules(optOutPath = OPT_OUT_PATH): { fingerprints: Set<string>
     }
   } catch {
   }
-  return { fingerprints, urls, objectIds };
+  return { fingerprints, urls, objectIds, skillIds };
 }
 
 function runStep(label: string, cmd: string, args: string[], cwd = MODULE_ROOT): void {
@@ -797,6 +836,7 @@ export async function syncIncrementalObjects(opts: {
     objectId: string;
     primaryMatchedVersionId: string;
     incomingObjectId: string;
+    skillIds: string[];
     fingerprints: string[];
     downloads: number;
     installs: number;
@@ -870,7 +910,7 @@ export async function syncIncrementalObjects(opts: {
     const sourceUrl = primaryVer.skill.provenance.sources.at(0)?.url ?? "";
     const fingerprint =
       primaryVer.cleanPackageSha256 ?? primaryVer.skillMdSha256 ?? primaryVer.skill.id;
-    if (isVersionSetExcluded(obj.objectId, null, versions, initialExclusions)) {
+    if (isVersionSetExcluded(obj.objectId, null, versions, initialExclusions, obj.legacySkillIds)) {
       skippedExcluded += 1;
       continue;
     }
@@ -971,6 +1011,7 @@ export async function syncIncrementalObjects(opts: {
             objectId: targetId,
             primaryMatchedVersionId: primaryMatch,
             incomingObjectId: obj.objectId,
+            skillIds: allAliases,
             fingerprints: refreshFingerprints,
             downloads: freshDownloads,
             installs: freshInstalls,
@@ -1068,13 +1109,24 @@ export async function syncIncrementalObjects(opts: {
         const blockedRefresh =
           liveRefreshExclusions.objectIds.has(m.objectId) ||
           liveRefreshExclusions.objectIds.has(m.incomingObjectId) ||
+          m.skillIds.some(
+            (sid) =>
+              liveRefreshExclusions.skillIds.has(sid) ||
+              liveRefreshExclusions.fingerprints.has(`skill:${sid}`),
+          ) ||
           m.fingerprints.some((fp) => liveRefreshExclusions.fingerprints.has(fp)) ||
-          m.versionBindings.some((b) =>
-            b.sources.some(
-              (s) =>
-                isUrlBlockedByExclusions(s.url, liveRefreshExclusions) ||
-                (s.upstreamUrl !== null && isUrlBlockedByExclusions(s.upstreamUrl, liveRefreshExclusions)),
-            ),
+          m.versionBindings.some(
+            (b) =>
+              b.legacySkillIds.some(
+                (sid) =>
+                  liveRefreshExclusions.skillIds.has(sid) ||
+                  liveRefreshExclusions.fingerprints.has(`skill:${sid}`),
+              ) ||
+              b.sources.some(
+                (s) =>
+                  isUrlBlockedByExclusions(s.url, liveRefreshExclusions) ||
+                  (s.upstreamUrl !== null && isUrlBlockedByExclusions(s.upstreamUrl, liveRefreshExclusions)),
+              ),
           );
         if (blockedRefresh) {
           skippedExcluded += 1;
@@ -1797,7 +1849,7 @@ export async function syncIncrementalObjects(opts: {
 
     const preUploadExclusions = loadLiveExclusions(db);
     const readyForUpload = committedAdmitted.filter(({ entry }) => {
-      if (isVersionSetExcluded(entry.c.obj.objectId, entry.targetObjectId, entry.c.versions, preUploadExclusions)) {
+      if (isVersionSetExcluded(entry.c.obj.objectId, entry.targetObjectId, entry.c.versions, preUploadExclusions, entry.c.obj.legacySkillIds)) {
         skippedExcluded += 1;
         return false;
       }
@@ -1871,7 +1923,7 @@ export async function syncIncrementalObjects(opts: {
           hasInspectedScripts,
         } = entry;
 
-        const excludedNow = isVersionSetExcluded(c.obj.objectId, targetObjectId, c.versions, liveExclusions);
+        const excludedNow = isVersionSetExcluded(c.obj.objectId, targetObjectId, c.versions, liveExclusions, c.obj.legacySkillIds);
         if (excludedNow) {
           skippedExcluded += 1;
           for (const v of c.versions) {

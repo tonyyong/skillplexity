@@ -789,8 +789,7 @@ export function deriveCompletenessStatus(params: {
   warnings: readonly string[];
 }): SkillCardCompletenessStatus {
   if (params.scriptsCount === 0) return "doc_only";
-  if (params.warnings.includes("mirror_mismatch")) return "mirror_mismatch";
-  if (params.implementationQuality === "stub_or_mock" || params.warnings.includes("stub_or_mock_script")) {
+  if (params.implementationQuality === "stub_or_mock") {
     return "possible_stub";
   }
   if (!params.hasManifest && params.warnings.includes("no_manifest_with_third_party_imports")) {
@@ -1147,7 +1146,7 @@ const DISCLAIMER_LINE_RE = /^>?\s*\*{0,2}(?:disclaimer|legal\s+notice|not\s+fina
 
 export const MAX_EMBEDDING_SKILL_MD_CHARS = 5000;
 export const MAX_STAGE2_SKILL_MD_CHARS = 300;
-const MAX_DISTILL_RAW_INPUT_CHARS = 80_000;
+export const MAX_DISTILL_RAW_INPUT_CHARS = 300_000;
 const MAX_DISTILL_SECTIONS = 80;
 
 interface DistilledSection {

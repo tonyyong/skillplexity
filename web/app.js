@@ -671,7 +671,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=111`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=113`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -757,6 +757,11 @@ const CONNECT_MCP_TABS = [
       null,
       2,
     ),
+  ],
+  [
+    "gemini-cli",
+    "Gemini CLI",
+    "gemini mcp add --transport http skillplexity https://skillplexity.com/mcp",
   ],
   [
     "opencode",

@@ -1047,8 +1047,8 @@ export async function runCli(argv, io = {}) {
     if (parsed.command === "info") {
       const { opts } = parsed;
       const encodedId = encodeURIComponent(opts.objectId);
-      const objUrl = `${opts.baseUrl}/objects/${encodedId}`;
       const wikiParams = opts.versionId ? `?versionId=${encodeURIComponent(opts.versionId)}` : "";
+      const objUrl = `${opts.baseUrl}/objects/${encodedId}${wikiParams}`;
       const wikiUrl = `${opts.baseUrl}/objects/${encodedId}/wiki${wikiParams}`;
 
       const [obj, wiki] = await Promise.all([

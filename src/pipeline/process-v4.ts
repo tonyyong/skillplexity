@@ -104,6 +104,10 @@ interface LegacySourceRow {
   fetched_at: string;
 }
 
+const DEFAULT_OPT_OUT_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../data/opt-out-sources.json",
+);
 const RAW_CODE_EXT_RE = /\.(?:py|pyi|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|rs|java|c|cpp|h|r)$/i;
 
 function parseFileTreePaths(fileTreeJson: string | null | undefined): string[] {
@@ -626,24 +630,69 @@ export async function runProcessV4(): Promise<void> {
   );
   const existingExclusionRows = dst
     .prepare(
-      `SELECT fingerprint, object_id, source_url, reason FROM excluded_fingerprints
+      `SELECT fingerprint, object_id, skill_id, source_url, reason FROM excluded_fingerprints
        WHERE reason LIKE '%_singlepass'
           OR reason = 'non_markdown_source_code_file'
           OR lower(reason) LIKE '%takedown%'
           OR lower(reason) LIKE '%opt-out%'`,
     )
-    .all() as { fingerprint: string; object_id: string | null; source_url: string; reason: string }[];
+    .all() as {
+    fingerprint: string;
+    object_id: string | null;
+    skill_id: string | null;
+    source_url: string;
+    reason: string;
+  }[];
   const takedownRows = existingExclusionRows.filter((r) => /takedown|opt-out/i.test(r.reason));
   const takedownFingerprints = new Set<string>(takedownRows.map((r) => r.fingerprint));
   const takedownObjectIds = new Set<string>(
     takedownRows.map((r) => r.object_id).filter((x): x is string => Boolean(x)),
   );
+  const takedownSkillIds = new Set<string>();
+  for (const r of takedownRows) {
+    if (r.skill_id) takedownSkillIds.add(r.skill_id);
+    if (r.fingerprint && r.fingerprint.startsWith("skill:")) {
+      const sid = r.fingerprint.slice(6).trim();
+      if (sid) takedownSkillIds.add(sid);
+    }
+  }
   const takedownSourceUrls = new Set<string>();
   for (const r of takedownRows) {
     const norm = r.source_url.trim().replace(/\/+$/, "").toLowerCase();
     if (!norm) continue;
     takedownSourceUrls.add(norm);
     for (const alias of expandSkillHubExclusionAliases(r.source_url)) takedownSourceUrls.add(alias);
+  }
+  if (fs.existsSync(DEFAULT_OPT_OUT_PATH)) {
+    try {
+      const optEntries = JSON.parse(fs.readFileSync(DEFAULT_OPT_OUT_PATH, "utf8")) as {
+        fingerprint?: string;
+        objectId?: string;
+        skillId?: string;
+        sourceUrl?: string;
+      }[];
+      if (Array.isArray(optEntries)) {
+        for (const e of optEntries) {
+          if (e.fingerprint) {
+            takedownFingerprints.add(e.fingerprint);
+            if (e.fingerprint.startsWith("skill:")) {
+              const sid = e.fingerprint.slice(6).trim();
+              if (sid) takedownSkillIds.add(sid);
+            }
+          }
+          if (e.skillId) takedownSkillIds.add(e.skillId);
+          if (e.objectId) takedownObjectIds.add(e.objectId);
+          if (e.sourceUrl) {
+            const norm = e.sourceUrl.trim().replace(/\/+$/, "").toLowerCase();
+            if (norm) {
+              takedownSourceUrls.add(norm);
+              for (const alias of expandSkillHubExclusionAliases(e.sourceUrl)) takedownSourceUrls.add(alias);
+            }
+          }
+        }
+      }
+    } catch {
+    }
   }
   const takedownUrlList = [...takedownSourceUrls];
   const existingSinglepassExclusionRows = existingExclusionRows.filter((r) => r.reason.endsWith("_singlepass"));
@@ -702,13 +751,24 @@ export async function runProcessV4(): Promise<void> {
   );
   const selSrcs = src.prepare("SELECT * FROM object_sources WHERE object_id = ? ORDER BY id ASC");
 
-  const isTakedownObject = (objId: string, vers: readonly LegacyVerRow[], srcs: readonly LegacySourceRow[]): boolean => {
+  const isTakedownObject = (
+    objId: string,
+    vers: readonly LegacyVerRow[],
+    srcs: readonly LegacySourceRow[],
+    aliasSkillIds: readonly string[],
+  ): boolean => {
     if (takedownObjectIds.has(objId)) return true;
     for (const v of vers) {
+      if (v.skill_id && (takedownSkillIds.has(v.skill_id) || takedownFingerprints.has(`skill:${v.skill_id}`))) {
+        return true;
+      }
       if (v.clean_package_sha256 && takedownFingerprints.has(v.clean_package_sha256)) return true;
       if (v.package_sha256 && takedownFingerprints.has(v.package_sha256)) return true;
       if (v.skill_md_sha256 && takedownFingerprints.has(v.skill_md_sha256)) return true;
       if (takedownFingerprints.has(v.version_id)) return true;
+    }
+    for (const sid of aliasSkillIds) {
+      if (sid && (takedownSkillIds.has(sid) || takedownFingerprints.has(`skill:${sid}`))) return true;
     }
     for (const s of srcs) {
       const norm = (s.url || "").trim().replace(/\/+$/, "").toLowerCase();
@@ -752,11 +812,16 @@ export async function runProcessV4(): Promise<void> {
     : args.shardTotal > 1
       ? allObjs.filter((_, idx) => idx % args.shardTotal === args.shardIndex)
       : allObjs;
+  const readAliasIds = (objId: string): string[] => {
+    if (!selLegacyAliases) return [];
+    const rows = selLegacyAliases.all(objId) as { skill_id: string | null }[];
+    return rows.map((r) => r.skill_id ?? "").filter(Boolean);
+  };
   const pendingObjs = targetedIds
     ? shardedObjs.filter((o) => {
         const vers = selVers.all(o.object_id) as unknown as LegacyVerRow[];
         const srcs = selSrcs.all(o.object_id) as unknown as LegacySourceRow[];
-        if (isTakedownObject(o.object_id, vers, srcs)) {
+        if (isTakedownObject(o.object_id, vers, srcs, readAliasIds(o.object_id))) {
           if (alreadyDone.has(o.object_id)) {
             delFtsEarly.run(o.object_id);
             delAliasesByObj.run(o.object_id);
@@ -772,7 +837,7 @@ export async function runProcessV4(): Promise<void> {
     : shardedObjs.filter((o) => {
         const vers = selVers.all(o.object_id) as unknown as LegacyVerRow[];
         const srcs = selSrcs.all(o.object_id) as unknown as LegacySourceRow[];
-        if (isTakedownObject(o.object_id, vers, srcs)) {
+        if (isTakedownObject(o.object_id, vers, srcs, readAliasIds(o.object_id))) {
           if (alreadyDone.has(o.object_id)) {
             delFtsEarly.run(o.object_id);
             delAliasesByObj.run(o.object_id);

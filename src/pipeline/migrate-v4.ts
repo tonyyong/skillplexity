@@ -739,10 +739,17 @@ export function mergeV4ShardDbs(params: {
 
     const optOutPath = params.optOutPath ?? DEFAULT_OPT_OUT_PATH;
     const allExRows = dst
-      .prepare("SELECT fingerprint, object_id, source_url, reason FROM excluded_fingerprints")
-      .all() as { fingerprint: string; object_id: string | null; source_url: string; reason: string }[];
+      .prepare("SELECT fingerprint, object_id, skill_id, source_url, reason FROM excluded_fingerprints")
+      .all() as {
+      fingerprint: string;
+      object_id: string | null;
+      skill_id: string | null;
+      source_url: string;
+      reason: string;
+    }[];
     const takedownFps = new Set<string>();
     const takedownObjIds = new Set<string>();
+    const takedownSkillIds = new Set<string>();
     const takedownUrls = new Set<string>();
     const allExcludedFps = new Set<string>();
     const allExcludedObjIds = new Set<string>();
@@ -756,8 +763,15 @@ export function mergeV4ShardDbs(params: {
         for (const alias of expandSkillHubExclusionAliases(r.source_url)) allExcludedUrls.add(alias);
       }
       if (/takedown|opt-out/i.test(r.reason)) {
-        if (r.fingerprint) takedownFps.add(r.fingerprint);
+        if (r.fingerprint) {
+          takedownFps.add(r.fingerprint);
+          if (r.fingerprint.startsWith("skill:")) {
+            const sid = r.fingerprint.slice(6).trim();
+            if (sid) takedownSkillIds.add(sid);
+          }
+        }
         if (r.object_id) takedownObjIds.add(r.object_id);
+        if (r.skill_id) takedownSkillIds.add(r.skill_id);
         if (nu) {
           takedownUrls.add(nu);
           for (const alias of expandSkillHubExclusionAliases(r.source_url)) takedownUrls.add(alias);
@@ -769,6 +783,7 @@ export function mergeV4ShardDbs(params: {
         const entries = JSON.parse(fs.readFileSync(optOutPath, "utf8")) as {
           fingerprint?: string;
           objectId?: string;
+          skillId?: string;
           sourceUrl?: string;
         }[];
         if (Array.isArray(entries)) {
@@ -776,7 +791,12 @@ export function mergeV4ShardDbs(params: {
             if (e.fingerprint) {
               takedownFps.add(e.fingerprint);
               allExcludedFps.add(e.fingerprint);
+              if (e.fingerprint.startsWith("skill:")) {
+                const sid = e.fingerprint.slice(6).trim();
+                if (sid) takedownSkillIds.add(sid);
+              }
             }
+            if (e.skillId) takedownSkillIds.add(e.skillId);
             if (e.objectId) {
               takedownObjIds.add(e.objectId);
               allExcludedObjIds.add(e.objectId);
@@ -809,8 +829,9 @@ export function mergeV4ShardDbs(params: {
 
     const mergedObjs = dst.prepare("SELECT object_id FROM objects").all() as { object_id: string }[];
     const selMergedVers = dst.prepare(
-      "SELECT version_id, clean_package_sha256, package_sha256, skill_md FROM object_versions WHERE object_id = ?",
+      "SELECT version_id, skill_id, clean_package_sha256, package_sha256, skill_md FROM object_versions WHERE object_id = ?",
     );
+    const selMergedAliases = dst.prepare("SELECT skill_id FROM skill_aliases WHERE object_id = ?");
     const selMergedSrcs = dst.prepare("SELECT url FROM object_sources WHERE object_id = ?");
     const delObj = dst.prepare("DELETE FROM objects WHERE object_id = ?");
     const delAliases = dst.prepare("DELETE FROM skill_aliases WHERE object_id = ?");
@@ -820,11 +841,16 @@ export function mergeV4ShardDbs(params: {
       if (!blocked) {
         const vers = selMergedVers.all(row.object_id) as {
           version_id: string;
+          skill_id: string | null;
           clean_package_sha256: string | null;
           package_sha256: string | null;
           skill_md: string | null;
         }[];
         for (const v of vers) {
+          if (v.skill_id && (takedownSkillIds.has(v.skill_id) || takedownFps.has(`skill:${v.skill_id}`))) {
+            blocked = true;
+            break;
+          }
           if (v.clean_package_sha256 && takedownFps.has(v.clean_package_sha256)) {
             blocked = true;
             break;
@@ -844,6 +870,16 @@ export function mergeV4ShardDbs(params: {
               break;
             }
           }
+        }
+      }
+      if (!blocked) {
+        const aliasRows = selMergedAliases.all(row.object_id) as { skill_id: string | null }[];
+        if (
+          aliasRows.some(
+            (a) => a.skill_id && (takedownSkillIds.has(a.skill_id) || takedownFps.has(`skill:${a.skill_id}`)),
+          )
+        ) {
+          blocked = true;
         }
       }
       if (!blocked) {
@@ -871,9 +907,16 @@ export function mergeV4ShardDbs(params: {
       const hasMdShaCol = snapVerCols.has("skill_md_sha256");
       const selSnapVers = srcSnap.prepare(
         hasMdShaCol
-          ? "SELECT version_id, clean_package_sha256, package_sha256, skill_md_sha256 FROM object_versions WHERE object_id = ?"
-          : "SELECT version_id, clean_package_sha256, package_sha256, NULL AS skill_md_sha256 FROM object_versions WHERE object_id = ?",
+          ? "SELECT version_id, skill_id, clean_package_sha256, package_sha256, skill_md_sha256 FROM object_versions WHERE object_id = ?"
+          : "SELECT version_id, skill_id, clean_package_sha256, package_sha256, NULL AS skill_md_sha256 FROM object_versions WHERE object_id = ?",
       );
+      const snapHasLegacyIdMap = hasTable(srcSnap, "legacy_id_map");
+      const snapHasSkillAliases = hasTable(srcSnap, "skill_aliases");
+      const selSnapAliases = snapHasLegacyIdMap
+        ? srcSnap.prepare("SELECT skill_id FROM legacy_id_map WHERE object_id = ?")
+        : snapHasSkillAliases
+          ? srcSnap.prepare("SELECT skill_id FROM skill_aliases WHERE object_id = ?")
+          : null;
       const selSnapSrcs = srcSnap.prepare("SELECT url FROM object_sources WHERE object_id = ?");
       const missingIds: string[] = [];
       for (const so of snapObjs) {
@@ -881,18 +924,24 @@ export function mergeV4ShardDbs(params: {
         if (allExcludedObjIds.has(so.object_id)) continue;
         const vers = selSnapVers.all(so.object_id) as {
           version_id: string;
+          skill_id: string | null;
           clean_package_sha256: string | null;
           package_sha256: string | null;
           skill_md_sha256: string | null;
         }[];
         const fpCovered = vers.some(
           (v) =>
+            (v.skill_id && takedownSkillIds.has(v.skill_id)) ||
             (v.clean_package_sha256 && allExcludedFps.has(v.clean_package_sha256)) ||
             (v.package_sha256 && allExcludedFps.has(v.package_sha256)) ||
             (v.skill_md_sha256 && allExcludedFps.has(v.skill_md_sha256)) ||
             allExcludedFps.has(v.version_id),
         );
         if (fpCovered) continue;
+        if (selSnapAliases) {
+          const aliasRows = selSnapAliases.all(so.object_id) as { skill_id: string | null }[];
+          if (aliasRows.some((a) => a.skill_id && takedownSkillIds.has(a.skill_id))) continue;
+        }
         const srcs = selSnapSrcs.all(so.object_id) as { url: string }[];
         if (srcs.some((s) => matchesUrlList(s.url, allExcludedUrls, allExcludedUrlList))) continue;
         missingIds.push(so.object_id);

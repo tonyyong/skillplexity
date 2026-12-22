@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { openV3Db, resolveV3DbPath } from "../core/db.js";
 import { packagesDirPath } from "../crawlers/package-store.js";
 import { hasTable, isV4CleanDb, openV4Db } from "../core/schema-v4.js";
+import { expandSkillHubExclusionAliases } from "../core/skill-card.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -98,12 +99,18 @@ export function executeTakedown(opts: {
   }
 
   if (isUrlNeedle) {
+    const needleVariants = new Set<string>([normNeedle, ...expandSkillHubExclusionAliases(needle)]);
     const srcRows = db
       .prepare("SELECT object_id, url FROM object_sources")
       .all() as { object_id: string; url: string }[];
     for (const r of srcRows) {
       const normSrc = normalizeUrl(r.url);
-      if (normSrc === normNeedle || normSrc.startsWith(`${normNeedle}/`)) {
+      const srcAliases = expandSkillHubExclusionAliases(r.url);
+      const matched =
+        needleVariants.has(normSrc) ||
+        srcAliases.some((a) => needleVariants.has(a)) ||
+        normSrc.startsWith(`${normNeedle}/`);
+      if (matched) {
         targetIds.add(r.object_id);
       }
     }

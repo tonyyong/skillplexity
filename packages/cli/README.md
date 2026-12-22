@@ -46,7 +46,7 @@ Options:
 
 ### `skillplexity info <objectId> [options]`
 
-Inspect canonical metadata, access tier, required environment variables (`envVars`), upstream source links, and transparent native upstream CLI install commands (`npx skills add`, `openclaw skills install`, `skillhub install`, `modelscope skills add`). When `--version` is passed, only version-pinned install commands are shown.
+Inspect canonical metadata, access tier, required environment variables (`envVars`), upstream source links, and transparent native upstream CLI install commands (`npx skills add`, `openclaw skills install`, `skillhub install`, `modelscope skills add`). SkillHub `clawhub_<handle>` / `<handle>` aliases collapse to one canonical listing, and ambiguous multi-publisher SkillHub slugs degrade to `[link-only]` upstream URLs instead of emitting an ambiguous slug-only `skillhub install` command. When `--version` is passed, only version-pinned install commands are shown.
 
 ```bash
 skillplexity info obj:3cbeeba64e7c1800

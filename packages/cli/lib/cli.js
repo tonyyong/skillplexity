@@ -45,6 +45,9 @@ const SAFE_OBJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,159}$/;
 const SAFE_VERSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,159}$/;
 const SAFE_VERSION_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const SAFE_SKILL_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_SKILLHUB_NS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const RAW_SKILLHUB_PAGE_RE = /^https:\/\/(?:www\.)?skillhub\.cn(\/[^?#]*)$/i;
+const RAW_SKILLHUB_API_RE = /^https:\/\/api\.skillhub\.cn(\/[^?#]*)$/i;
 const SAFE_GH_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const SAFE_HANDLE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SAFE_MS_OWNER_RE = /^@?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -154,6 +157,62 @@ export function selectSourcesForVersion(sources, activeVersionId, explicitVersio
   return all.filter((s) => !s?.versionId);
 }
 
+function readSafeRawUrl(value) {
+  if (typeof value !== "string" || value.length === 0 || HOSTILE_URL_RE.test(value)) {
+    return null;
+  }
+  const schemeEnd = value.indexOf("://");
+  if (schemeEnd > 0) {
+    const pathStart = value.indexOf("/", schemeEnd + 3);
+    if (
+      pathStart >= 0 &&
+      value
+        .slice(pathStart)
+        .split(/[?#]/)[0]
+        .split("/")
+        .some((seg) => seg === "." || seg === "..")
+    ) {
+      return null;
+    }
+  }
+  return value;
+}
+
+function extractSkillHubPair(value) {
+  const rawUrl = readSafeRawUrl(value);
+  if (!rawUrl) return null;
+  let ns = null;
+  let slug = null;
+  const pageMatch = RAW_SKILLHUB_PAGE_RE.exec(rawUrl);
+  if (pageMatch) {
+    const rawParts = pageMatch[1].split("/").filter(Boolean);
+    if (rawParts.length !== 3 || rawParts[0].toLowerCase() !== "skills") return null;
+    ns = rawParts[1];
+    slug = rawParts[2];
+  } else {
+    const apiMatch = RAW_SKILLHUB_API_RE.exec(rawUrl);
+    if (!apiMatch) return null;
+    const rawParts = apiMatch[1].split("/").filter(Boolean);
+    if (rawParts.length !== 2) return null;
+    const nsLower = rawParts[0].toLowerCase();
+    if (nsLower === "api" || nsLower === "skills") return null;
+    ns = rawParts[0];
+    slug = rawParts[1];
+  }
+  if (!SAFE_SKILLHUB_NS_RE.test(ns) || !SAFE_SKILL_TOKEN_RE.test(slug) || slug.includes("..")) {
+    return null;
+  }
+  const isClawhubPrefixed = /^clawhub_/i.test(ns) && ns.length > "clawhub_".length;
+  const baseNs = isClawhubPrefixed ? ns.slice("clawhub_".length) : ns;
+  return {
+    ns,
+    baseNs,
+    isClawhubPrefixed,
+    slug,
+    canonicalUrl: `https://skillhub.cn/skills/${ns}/${slug}`,
+  };
+}
+
 export function buildSourceInstallOptions(sources, frontmatterName, versionOpts = {}) {
   const explicitVersion = Boolean(versionOpts?.explicitVersion);
   const rawVersionLabel = String(versionOpts?.versionLabel || "").trim();
@@ -163,12 +222,28 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
     frontmatterName && SAFE_SKILL_TOKEN_RE.test(String(frontmatterName).trim())
       ? String(frontmatterName).trim()
       : null;
+  const ambiguitySources = Array.isArray(versionOpts?.allSources) ? versionOpts.allSources : (sources || []);
+  const skillhubPublishersBySlug = new Map();
+  for (const item of ambiguitySources) {
+    const pair = extractSkillHubPair(item?.url);
+    if (!pair) continue;
+    const slugKey = pair.slug.toLowerCase();
+    const set = skillhubPublishersBySlug.get(slugKey) || new Set();
+    set.add(pair.baseNs.toLowerCase());
+    skillhubPublishersBySlug.set(slugKey, set);
+  }
+  const activeNamespacedSlugs = new Set();
+  for (const item of sources || []) {
+    const pair = extractSkillHubPair(item?.url);
+    if (pair) activeNamespacedSlugs.add(pair.slug.toLowerCase());
+  }
   const options = [];
   const seenCmd = new Set();
+  const skillhubByKey = new Map();
 
   for (const item of sources || []) {
-    const rawUrl = String(item?.url || "").trim();
-    if (!rawUrl || HOSTILE_URL_RE.test(rawUrl)) continue;
+    const rawUrl = readSafeRawUrl(item?.url);
+    if (!rawUrl) continue;
     let u;
     try {
       u = new URL(rawUrl);
@@ -260,31 +335,44 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
 
     if (explicitVersion) continue;
 
-    if (host === "skillhub.cn" || host === "www.skillhub.cn") {
-      if (parts[0]?.toLowerCase() !== "skills") continue;
-      let ns = null;
-      let slug = null;
-      if (parts.length === 3) {
-        ns = safeDecodeSeg(parts[1]);
-        slug = safeDecodeSeg(parts[2]);
-        if (!SAFE_HANDLE_TOKEN_RE.test(ns)) continue;
-      } else if (parts.length === 2) {
-        slug = safeDecodeSeg(parts[1]);
-      } else {
+    if (host === "skillhub.cn" || host === "www.skillhub.cn" || host === "api.skillhub.cn") {
+      const pair = extractSkillHubPair(rawUrl);
+      let ns = pair ? pair.ns : null;
+      let slug = pair ? pair.slug : null;
+      if (!pair) {
+        const pageMatch = RAW_SKILLHUB_PAGE_RE.exec(rawUrl);
+        if (!pageMatch) continue;
+        const rawParts = pageMatch[1].split("/").filter(Boolean);
+        if (rawParts.some((seg) => seg === "." || seg === "..")) continue;
+        if (rawParts.length !== 2 || rawParts[0].toLowerCase() !== "skills") continue;
+        slug = rawParts[1];
+        if (!slug || !SAFE_SKILL_TOKEN_RE.test(slug) || slug.includes("..")) continue;
+      }
+      const slugKey = slug.toLowerCase();
+      const isAmbiguous = (skillhubPublishersBySlug.get(slugKey)?.size || 0) > 1;
+      if (!pair && !isAmbiguous && activeNamespacedSlugs.has(slugKey)) continue;
+      const shKey = pair ? `pair:${pair.baseNs.toLowerCase()}/${slugKey}` : `legacy:${slugKey}`;
+      const existingIdx = skillhubByKey.get(shKey);
+      if (existingIdx !== undefined) {
+        if (pair && pair.isClawhubPrefixed) {
+          const prevPair = extractSkillHubPair(options[existingIdx].sourceUrl || "");
+          if (prevPair && !prevPair.isClawhubPrefixed) {
+            options[existingIdx].label = `SkillHub @${pair.ns}/${pair.slug}`;
+            options[existingIdx].publisher = pair.ns;
+            options[existingIdx].sourceUrl = pair.canonicalUrl;
+          }
+        }
         continue;
       }
-      if (!slug || !SAFE_SKILL_TOKEN_RE.test(slug)) continue;
-      const command = formatArgv(["skillhub", "install", slug, "--dir", "YOUR_SKILLS_DIR"]);
-      if (seenCmd.has(command)) continue;
-      seenCmd.add(command);
+      skillhubByKey.set(shKey, options.length);
       options.push({
-        rank: 2,
+        rank: isAmbiguous ? 5 : 2,
         platform: "skillhub",
         label: ns ? `SkillHub @${ns}/${slug}` : `SkillHub ${slug}`,
         publisher: ns || item.publisher || null,
         pinned: false,
-        command,
-        sourceUrl: ns ? `https://skillhub.cn/skills/${ns}/${slug}` : `https://skillhub.cn/skills/${slug}`,
+        command: isAmbiguous ? null : formatArgv(["skillhub", "install", slug, "--dir", "YOUR_SKILLS_DIR"]),
+        sourceUrl: pair ? pair.canonicalUrl : `https://skillhub.cn/skills/${slug}`,
       });
       continue;
     }
@@ -878,9 +966,13 @@ export function formatInfoOutput(obj, wiki, installOptions, opts, versionSources
   if (installOptions.length > 0) {
     lines.push("Native install options (choose your preferred upstream source):");
     for (const opt of installOptions) {
-      const pinTag = opt.pinned ? " [pinned]" : "";
-      lines.push(`  - ${sanitizeTerminalText(opt.label, 80)}${pinTag}`);
-      lines.push(`    ${opt.command}`);
+      const tags = [
+        opt.pinned ? "[pinned]" : "",
+        !opt.command ? "[link-only]" : "",
+      ].filter(Boolean).join(" ");
+      const tagSuffix = tags ? ` ${tags}` : "";
+      lines.push(`  - ${sanitizeTerminalText(opt.label, 80)}${tagSuffix}`);
+      lines.push(`    ${opt.command ? opt.command : sanitizeTerminalText(opt.sourceUrl || "", 240)}`);
     }
   } else if (opts.versionId) {
     lines.push("Native install options: None pinned to this specific version; inspect upstream URLs below.");
@@ -971,6 +1063,7 @@ export async function runCli(argv, io = {}) {
       const installOptions = buildSourceInstallOptions(activeSources, wiki?.frontmatterName || null, {
         explicitVersion,
         versionLabel: activeVersion?.versionLabel || null,
+        allSources: obj?.sources,
       });
 
       if (opts.json) {

@@ -13,10 +13,19 @@ import {
 import {
   canonicalizeSkillHubUrl,
   deriveCanonicalSourceAuthor,
+  extractSkillHubPair,
   repairV3Sources,
 } from "../../src/pipeline/repair-sources.js";
+import { executeTakedown } from "../../src/pipeline/takedown.js";
+import { auditV3Db } from "../../src/pipeline/audit-db.js";
+import { deriveInstallSummaryFromSources, expandSkillHubExclusionAliases } from "../../src/core/skill-card.js";
+import { canonicalSourceKey } from "../../src/core/version-resolver.js";
+import { isUrlExcluded } from "../../src/crawlers/exclusions.js";
+import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
+import { deduplicate } from "../../src/identity/resolver/dedup.js";
+import type { FingerprintedSkill } from "../../src/identity/types.js";
 import { shouldReplaceSkillhubUrl } from "../../src/crawlers/jobs/crawl-skillhub.js";
-import { applySkillHubEnrichment, type SkillHubEnrichResult } from "../../src/crawlers/enrich.js";
+import { applySkillHubEnrichment, mergeGithubMeta, type SkillHubEnrichResult } from "../../src/crawlers/enrich.js";
 import type { CanonicalSkill } from "../../src/identity/types.js";
 import {
   extractClientKey,
@@ -1037,5 +1046,1100 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     if (!hermesBench.ok) return;
     expect(hermesBench.response.installation.status).toBe("verified");
     expect(hermesBench.response.installation.argv?.[5]).toBe("hermes-agent");
+  });
+
+  it("collapses duplicate SkillHub clawhub_<handle> vs <handle> rows while keeping distinct publishers", () => {
+    const { db, tmpDir } = createFixtureDb();
+    try {
+      seedObject(db, { objectId: "obj:sh-dedup", primaryVersionId: "ver:shd1" });
+      seedVersion(db, { versionId: "ver:shd1", objectId: "obj:sh-dedup" });
+      seedSource(db, {
+        objectId: "obj:sh-dedup",
+        versionId: "ver:shd1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/kys42/stock-market-pro",
+        author: "kys42",
+        downloads: 420,
+      });
+      seedSource(db, {
+        objectId: "obj:sh-dedup",
+        versionId: "ver:shd1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/clawhub_kys42/stock-market-pro",
+        author: "kys42",
+        downloads: 180,
+      });
+      seedSource(db, {
+        objectId: "obj:sh-dedup",
+        versionId: "ver:shd1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/otheruser/stock-market-pro",
+        author: "otheruser",
+        downloads: 10,
+      });
+      db.prepare("UPDATE object_sources SET stars = 12, fetched_at = '2026-12-20T00:00:00Z' WHERE url = 'https://skillhub.cn/skills/kys42/stock-market-pro'").run();
+      db.prepare("UPDATE object_sources SET stars = 5, fetched_at = '2026-12-10T00:00:00Z' WHERE url = 'https://skillhub.cn/skills/clawhub_kys42/stock-market-pro'").run();
+      db.prepare("UPDATE object_sources SET stars = 1 WHERE url = 'https://skillhub.cn/skills/otheruser/stock-market-pro'").run();
+
+      const summary = repairV3Sources(db);
+      expect(summary.duplicatesRemoved).toBe(1);
+
+      const remaining = db
+        .prepare("SELECT url, downloads, stars, fetched_at FROM object_sources WHERE object_id = 'obj:sh-dedup' ORDER BY url ASC")
+        .all() as { url: string; downloads: number; stars: number; fetched_at: string }[];
+      expect(remaining).toEqual([
+        {
+          url: "https://skillhub.cn/skills/clawhub_kys42/stock-market-pro",
+          downloads: 420,
+          stars: 12,
+          fetched_at: "2026-12-20T00:00:00Z",
+        },
+        {
+          url: "https://skillhub.cn/skills/otheruser/stock-market-pro",
+          downloads: 10,
+          stars: 1,
+          fetched_at: expect.any(String),
+        },
+      ]);
+
+      const objRow = db
+        .prepare("SELECT source_count FROM objects WHERE object_id = 'obj:sh-dedup'")
+        .get() as { source_count: number };
+      expect(objRow.source_count).toBe(2);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves stats on canonicalization/case convergence, keeps known zero stars, rejects unsafe SkillHub URLs, and enforces alias-symmetric takedowns", async () => {
+    expect(extractSkillHubPair("https://user:pass@skillhub.cn/skills/clawhub_alice/demo")).toBeNull();
+    expect(extractSkillHubPair("https://skillhub.cn:8443/skills/clawhub_alice/demo")).toBeNull();
+    expect(extractSkillHubPair("https://skillhub.cn/skills/clawhub_alice/demo?x=1")).toBeNull();
+    expect(extractSkillHubPair("https://www.skillhub.cn/skills/clawhub_alice/demo/")).toEqual({
+      ns: "clawhub_alice",
+      baseNs: "alice",
+      isClawhubPrefixed: true,
+      slug: "demo",
+      canonicalUrl: "https://skillhub.cn/skills/clawhub_alice/demo",
+    });
+
+    expect(canonicalSourceKey("skillhub", "https://skillhub.cn/skills/alice/demo")).toBe(
+      canonicalSourceKey("skillhub", "https://skillhub.cn/skills/clawhub_alice/demo"),
+    );
+    expect(canonicalSourceKey("skillhub", "https://skillhub.cn/skills/alice/demo")).not.toBe(
+      canonicalSourceKey("skillhub", "https://skillhub.cn/skills/bob/demo"),
+    );
+
+    const existingSkill = {
+      id: "s1",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-01T00:00:00Z"),
+            githubMeta: { downloads: 10, stars: 0 },
+          },
+        ],
+      },
+      aliases: [],
+    } as unknown as CanonicalSkill;
+    const incomingSkill = {
+      id: "s2",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+            githubMeta: { downloads: 100 },
+          },
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/bob/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+            githubMeta: { downloads: 5 },
+          },
+        ],
+      },
+      aliases: [],
+    } as unknown as CanonicalSkill;
+    const mergedSkill = mergeCanonicalSkill(existingSkill, incomingSkill);
+    expect(mergedSkill.provenance.sources).toHaveLength(2);
+    expect(mergedSkill.provenance.sources[0].url).toBe("https://skillhub.cn/skills/clawhub_alice/demo");
+    expect(mergedSkill.provenance.sources[0].githubMeta?.downloads).toBe(100);
+    expect(mergedSkill.provenance.sources[0].githubMeta?.stars).toBe(0);
+    expect(mergedSkill.provenance.sources[1].url).toBe("https://skillhub.cn/skills/bob/demo");
+
+    const { db, tmpDir, optOutPath } = createFixtureDb();
+    try {
+      seedObject(db, { objectId: "obj:sh-conv", primaryVersionId: "ver:sc1" });
+      seedVersion(db, { versionId: "ver:sc1", objectId: "obj:sh-conv" });
+      seedSource(db, {
+        objectId: "obj:sh-conv",
+        versionId: "ver:sc1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/alice/demo",
+        author: "alice",
+        downloads: 100,
+      });
+      seedSource(db, {
+        objectId: "obj:sh-conv",
+        versionId: "ver:sc1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/clawhub_alice/demo",
+        author: "alice",
+        downloads: 10,
+      });
+      db.prepare("UPDATE object_sources SET stars = 0, fetched_at = '2026-12-15T00:00:00Z' WHERE url = 'https://skillhub.cn/skills/alice/demo'").run();
+      db.prepare("UPDATE object_sources SET stars = NULL, fetched_at = '2026-12-01T00:00:00Z' WHERE url = 'https://skillhub.cn/skills/clawhub_alice/demo'").run();
+
+      const convSummary = repairV3Sources(db, {
+        skillhubNamespaces: new Map([["demo", { handle: "clawhub_alice", slug: "demo", ownerHandle: "alice" }]]),
+      });
+      expect(convSummary.duplicatesRemoved).toBe(1);
+      const convRow = db
+        .prepare("SELECT url, downloads, stars, fetched_at FROM object_sources WHERE object_id = 'obj:sh-conv'")
+        .get() as { url: string; downloads: number; stars: number | null; fetched_at: string };
+      expect(convRow).toEqual({
+        url: "https://skillhub.cn/skills/clawhub_alice/demo",
+        downloads: 100,
+        stars: 0,
+        fetched_at: "2026-12-15T00:00:00Z",
+      });
+
+      const exclSet = new Set(expandSkillHubExclusionAliases("https://skillhub.cn/skills/alice/demo"));
+      expect(isUrlExcluded("https://skillhub.cn/skills/clawhub_alice/demo", exclSet)).toBe(true);
+      expect(isUrlExcluded("https://skillhub.cn/skills/alice/demo", exclSet)).toBe(true);
+      expect(isUrlExcluded("https://skillhub.cn/skills/bob/demo", exclSet)).toBe(false);
+
+      seedObject(db, { objectId: "obj:sh-td", primaryVersionId: "ver:std1" });
+      seedVersion(db, { versionId: "ver:std1", objectId: "obj:sh-td" });
+      seedSource(db, {
+        objectId: "obj:sh-td",
+        versionId: "ver:std1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/clawhub_carol/secret-skill",
+        author: "carol",
+      });
+      const resolver = new InstallResolver({ optOutPath });
+      db.prepare(
+        `INSERT INTO excluded_fingerprints (
+          fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+        ) VALUES ('fp-td-sh', 'obj:other', 's:other', 'Removed', 'https://skillhub.cn/skills/carol/secret-skill', 'takedown: opt-out', NULL, NULL, '2026-12-01T00:00:00Z')`,
+      ).run();
+      const filtered = resolver.filterActiveSources(db, "obj:sh-td", [
+        { url: "https://skillhub.cn/skills/clawhub_carol/secret-skill" },
+      ]);
+      expect(filtered).toEqual([]);
+
+      const tdRes = executeTakedown({
+        idOrUrl: "https://skillhub.cn/skills/carol/secret-skill",
+        reason: "author-opt-out",
+        dbPath: path.join(tmpDir, "fixture.db"),
+        optOutPath,
+        packagesDir: path.join(tmpDir, "pkgs"),
+        deleteGcs: false,
+      });
+      expect(tdRes.removedObjectIds).toContain("obj:sh-td");
+    } finally {
+      try {
+        db.close();
+      } catch {
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks raw dot-traversal, expands api/www SkillHub exclusions, collapses pre-existing staging duplicates chronologically, and guards canonicalSourceKey", () => {
+    expect(extractSkillHubPair("https://skillhub.cn/skills/foo/../clawhub_alice/demo")).toBeNull();
+    expect(canonicalSourceKey("skillhub", "https://skillhub.cn/skills/foo/../clawhub_alice/demo")).not.toBe(
+      canonicalSourceKey("skillhub", "https://skillhub.cn/skills/alice/demo"),
+    );
+    expect(canonicalSourceKey("skillhub", "https://user:pass@skillhub.cn/skills/alice/demo")).not.toBe(
+      canonicalSourceKey("skillhub", "https://skillhub.cn/skills/alice/demo"),
+    );
+    expect(canonicalSourceKey("skillhub", "https://skillhub.cn:8443/skills/alice/demo")).not.toBe(
+      canonicalSourceKey("skillhub", "https://skillhub.cn/skills/alice/demo"),
+    );
+
+    const apiAliases = new Set(expandSkillHubExclusionAliases("https://api.skillhub.cn/alice/demo"));
+    expect(isUrlExcluded("https://skillhub.cn/skills/clawhub_alice/demo", apiAliases)).toBe(true);
+    expect(isUrlExcluded("https://www.skillhub.cn/skills/alice/demo/", apiAliases)).toBe(true);
+    expect(isUrlExcluded("https://skillhub.cn/skills/bob/demo", apiAliases)).toBe(false);
+
+    const wwwAliases = new Set(expandSkillHubExclusionAliases("https://www.skillhub.cn/skills/alice/demo/"));
+    expect(isUrlExcluded("https://skillhub.cn/skills/clawhub_alice/demo", wwwAliases)).toBe(true);
+    expect(isUrlExcluded("https://api.skillhub.cn/clawhub_alice/demo", wwwAliases)).toBe(true);
+
+    const existingWithDupes = {
+      id: "s-dupe",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+            githubMeta: { downloads: 10, stars: 0 },
+          },
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-14T00:00:00Z"),
+            githubMeta: { downloads: 50, stars: 3 },
+          },
+        ],
+      },
+      aliases: [],
+    } as unknown as CanonicalSkill;
+    const collapsed = mergeCanonicalSkill(existingWithDupes, {
+      id: "s-empty",
+      provenance: { sources: [] },
+      aliases: [],
+    } as unknown as CanonicalSkill);
+    expect(collapsed.provenance.sources).toHaveLength(1);
+    expect(collapsed.provenance.sources[0].url).toBe("https://skillhub.cn/skills/clawhub_alice/demo");
+    expect(collapsed.provenance.sources[0].githubMeta?.downloads).toBe(50);
+    expect(collapsed.provenance.sources[0].githubMeta?.stars).toBe(3);
+    expect(new Date(collapsed.provenance.sources[0].crawledAt).toISOString()).toBe("2026-12-14T00:00:00.000Z");
+
+    const { db, tmpDir } = createFixtureDb();
+    try {
+      seedObject(db, { objectId: "obj:sh-trav", primaryVersionId: "ver:st1" });
+      seedVersion(db, { versionId: "ver:st1", objectId: "obj:sh-trav" });
+      seedSource(db, {
+        objectId: "obj:sh-trav",
+        versionId: "ver:st1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/foo/../clawhub_alice/demo",
+        author: "alice",
+        downloads: 5,
+      });
+      seedSource(db, {
+        objectId: "obj:sh-trav",
+        versionId: "ver:st1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/alice/demo",
+        author: "alice",
+        downloads: 50,
+      });
+      const summary = repairV3Sources(db);
+      expect(summary.duplicatesRemoved).toBe(0);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles 68-char clawhub_-prefixed handles, collapses legacy api.skillhub.cn aliases, and blocks mismatched enrichment mutations", () => {
+    const longBase = "a".repeat(60);
+    const longPrefixed = `https://skillhub.cn/skills/clawhub_${longBase}/demo`;
+    const longUnprefixed = `https://skillhub.cn/skills/${longBase}/demo`;
+    expect(extractSkillHubPair(longPrefixed)).toEqual({
+      ns: `clawhub_${longBase}`,
+      baseNs: longBase,
+      isClawhubPrefixed: true,
+      slug: "demo",
+      canonicalUrl: longPrefixed,
+    });
+    const longAliases = new Set(expandSkillHubExclusionAliases(`https://www.skillhub.cn/skills/${longBase}/demo/`));
+    expect(isUrlExcluded(longPrefixed, longAliases)).toBe(true);
+    expect(isUrlExcluded(`https://api.skillhub.cn/clawhub_${longBase}/demo`, longAliases)).toBe(true);
+
+    const { db, tmpDir, optOutPath } = createFixtureDb();
+    try {
+      seedObject(db, { objectId: "obj:sh-long", primaryVersionId: "ver:sl1" });
+      seedVersion(db, { versionId: "ver:sl1", objectId: "obj:sh-long" });
+      seedSource(db, {
+        objectId: "obj:sh-long",
+        versionId: "ver:sl1",
+        platform: "skillhub",
+        url: longPrefixed,
+        author: longBase,
+        downloads: 20,
+      });
+      seedSource(db, {
+        objectId: "obj:sh-long",
+        versionId: "ver:sl1",
+        platform: "skillhub",
+        url: longUnprefixed,
+        author: longBase,
+        downloads: 35,
+      });
+      const longSummary = repairV3Sources(db);
+      expect(longSummary.duplicatesRemoved).toBe(1);
+      const longSurv = db
+        .prepare("SELECT url, downloads FROM object_sources WHERE object_id = 'obj:sh-long'")
+        .all() as { url: string; downloads: number }[];
+      expect(longSurv).toEqual([{ url: longPrefixed, downloads: 35 }]);
+
+      db.prepare(
+        `INSERT INTO excluded_fingerprints (
+          fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+        ) VALUES ('fp-long-td', 'obj:other-long', 's:other-long', 'Removed Long', ?, 'takedown: opt-out', NULL, NULL, '2026-12-01T00:00:00Z')`,
+      ).run(`https://www.skillhub.cn/skills/clawhub_${longBase}/demo/`);
+      const resolver = new InstallResolver({ optOutPath });
+      expect(resolver.filterActiveSources(db, "obj:sh-long", [{ url: longUnprefixed }])).toEqual([]);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    const legacyApiSkill = {
+      id: "s-api-merge",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://api.skillhub.cn/alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-01T00:00:00Z"),
+            githubMeta: { downloads: 12, stars: 0 },
+          },
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-12T00:00:00Z"),
+            githubMeta: { downloads: 25, stars: 2 },
+          },
+        ],
+      },
+      aliases: [],
+    } as unknown as CanonicalSkill;
+    const collapsedApi = mergeCanonicalSkill(legacyApiSkill, {
+      id: "s-api-empty",
+      provenance: { sources: [] },
+      aliases: [],
+    } as unknown as CanonicalSkill);
+    expect(collapsedApi.provenance.sources).toHaveLength(1);
+    expect(collapsedApi.provenance.sources[0].url).toBe("https://skillhub.cn/skills/clawhub_alice/demo");
+    expect(collapsedApi.provenance.sources[0].githubMeta?.downloads).toBe(25);
+
+    const bobSkill = {
+      author: null,
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/bob/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-01T00:00:00Z"),
+            githubMeta: { downloads: 3, stars: 0 },
+          },
+        ],
+      },
+      versions: [],
+      package: { source: { url: "https://skillhub.cn/skills/bob/demo" } },
+    } as unknown as CanonicalSkill;
+    applySkillHubEnrichment(bobSkill, {
+      author: "alice",
+      tags: ["tampered"],
+      githubMeta: { downloads: 9999, stars: 500 },
+      safety: { rating: "benign", reports: [], capturedAt: "2026-12-15T00:00:00Z" },
+      sourceEvaluation: null,
+      versionChanges: null,
+      canonicalPageUrl: "https://skillhub.cn/skills/alice/demo",
+      canonicalNamespace: "alice",
+      canonicalSlug: "demo",
+      ownerHandle: "alice",
+      upstreamUrl: null,
+      upstreamOwner: null,
+      githubProvenance: {
+        platform: "github",
+        repo: "alice/demo",
+        path: "SKILL.md",
+        url: "https://github.com/alice/demo",
+        crawledAt: new Date("2026-12-15T00:00:00Z"),
+        githubMeta: null,
+      },
+    });
+    expect(bobSkill.author).toBeNull();
+    expect(bobSkill.provenance.sources).toHaveLength(1);
+    expect(bobSkill.provenance.sources[0].url).toBe("https://skillhub.cn/skills/bob/demo");
+    expect(bobSkill.provenance.sources[0].githubMeta?.downloads).toBe(3);
+    expect(bobSkill.provenance.sources[0].githubMeta?.stars).toBe(0);
+    expect(bobSkill.provenance.sources[0].tags).toBeUndefined();
+  });
+
+  it("supports 122-char SkillHub slugs, rejects api dot-traversal, blocks ownerHandle-only mismatch while allowing same-base enrichment, fixes double-counted downloads, and compares offset timestamps chronologically", () => {
+    const slug122 = "s".repeat(122);
+    expect(extractSkillHubPair(`https://skillhub.cn/skills/clawhub_alice/${slug122}`)?.slug).toBe(slug122);
+    expect(canonicalizeSkillHubUrl(`https://api.skillhub.cn/foo/../clawhub_alice/demo`)).toBeNull();
+
+    const slugAliases = new Set(expandSkillHubExclusionAliases(`https://skillhub.cn/skills/alice/${slug122}`));
+    expect(isUrlExcluded(`https://skillhub.cn/skills/clawhub_alice/${slug122}`, slugAliases)).toBe(true);
+
+    const bobNoCanonNs = {
+      author: null,
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/bob/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-01T00:00:00Z"),
+            githubMeta: { downloads: 4, stars: 1 },
+          },
+        ],
+      },
+      versions: [],
+      package: { source: { url: "https://skillhub.cn/skills/bob/demo" } },
+    } as unknown as CanonicalSkill;
+    applySkillHubEnrichment(bobNoCanonNs, {
+      author: "alice",
+      tags: ["bad"],
+      githubMeta: { downloads: 500, stars: 99 },
+      safety: { rating: "benign", reports: [], capturedAt: "2026-12-15T00:00:00Z" },
+      sourceEvaluation: null,
+      versionChanges: null,
+      canonicalPageUrl: null,
+      canonicalNamespace: null,
+      canonicalSlug: "demo",
+      ownerHandle: "alice",
+      upstreamUrl: null,
+      upstreamOwner: null,
+      githubProvenance: null,
+    });
+    expect(bobNoCanonNs.author).toBeNull();
+    expect(bobNoCanonNs.provenance.sources[0].githubMeta?.downloads).toBe(4);
+
+    const prefixedAlice = {
+      author: null,
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-01T00:00:00Z"),
+            githubMeta: { downloads: 10, stars: 1 },
+          },
+        ],
+      },
+      versions: [],
+      package: { source: { url: "https://skillhub.cn/skills/clawhub_alice/demo" } },
+    } as unknown as CanonicalSkill;
+    applySkillHubEnrichment(prefixedAlice, {
+      author: "alice",
+      tags: ["equity"],
+      githubMeta: { downloads: 42, stars: 7 },
+      safety: { rating: "benign", reports: [], capturedAt: "2026-12-15T00:00:00Z" },
+      sourceEvaluation: null,
+      versionChanges: null,
+      canonicalPageUrl: "https://skillhub.cn/skills/alice/demo",
+      canonicalNamespace: "alice",
+      canonicalSlug: "demo",
+      ownerHandle: "alice",
+      upstreamUrl: null,
+      upstreamOwner: null,
+      githubProvenance: null,
+    });
+    expect(prefixedAlice.author).toBe("alice");
+    expect(prefixedAlice.provenance.sources[0].url).toBe("https://skillhub.cn/skills/clawhub_alice/demo");
+    expect(prefixedAlice.provenance.sources[0].githubMeta?.downloads).toBe(42);
+    expect(prefixedAlice.provenance.sources[0].githubMeta?.stars).toBe(7);
+
+    const makeFp = (url: string, downloads: number): FingerprintedSkill => ({
+      raw: {
+        url,
+        content: "# Identical Skill\n\nDetailed investment analysis methodology for equities.",
+        metadata: { slug: "demo", downloads },
+        crawledAt: new Date("2026-12-10T00:00:00Z"),
+        platform: "skillhub",
+      },
+      fingerprint: {
+        structural: {
+          contentHash: "a".repeat(64),
+          frontmatterHash: "b".repeat(64),
+          headingStructure: ["Identical Skill"],
+          tokenCount: 12,
+          codeBlockCount: 0,
+          lineCount: 3,
+          normHash: "c".repeat(64),
+          shingles: [],
+        },
+        semantic: null,
+        provenance: {
+          source: { platform: "skillhub", repo: null, path: "skillhub:demo", url, crawledAt: new Date("2026-12-10T00:00:00Z") },
+          version: { declared: "1.0.0", inferred: null, lastModified: null },
+          lineage: { forkedFrom: null, derivedFrom: null, inspiredBy: null },
+          publisher: { id: "alice", verified: false, reputation: 0 },
+        },
+      },
+    } as unknown as FingerprintedSkill);
+    const dedupRes = deduplicate([
+      makeFp("https://skillhub.cn/skills/alice/demo", 100),
+      makeFp("https://skillhub.cn/skills/clawhub_alice/demo", 5),
+    ]);
+    expect(dedupRes.canonicalSkills[0].provenance.sources).toHaveLength(1);
+    expect(dedupRes.canonicalSkills[0].stats.totalDownloads).toBe(100);
+
+    const doubleCountedExisting = {
+      id: "s-dbl",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+            githubMeta: { downloads: 100, stars: 0 },
+          },
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-12T00:00:00Z"),
+            githubMeta: { downloads: 5, stars: 0 },
+          },
+        ],
+      },
+      aliases: [],
+      stats: { sourceCount: 2, totalDownloads: 105, totalInstalls: 0 },
+    } as unknown as CanonicalSkill;
+    const collapsedDbl = mergeCanonicalSkill(doubleCountedExisting, {
+      id: "s-dbl-empty",
+      provenance: { sources: [] },
+      aliases: [],
+      stats: { sourceCount: 0, totalDownloads: 0, totalInstalls: 0 },
+    } as unknown as CanonicalSkill);
+    expect(collapsedDbl.stats.sourceCount).toBe(1);
+    expect(collapsedDbl.stats.totalDownloads).toBe(100);
+
+    const { db, tmpDir } = createFixtureDb();
+    try {
+      seedObject(db, { objectId: "obj:sh-tz", primaryVersionId: "ver:stz1" });
+      seedVersion(db, { versionId: "ver:stz1", objectId: "obj:sh-tz" });
+      seedSource(db, {
+        objectId: "obj:sh-tz",
+        versionId: "ver:stz1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/alice/demo",
+        author: "alice",
+        downloads: 10,
+      });
+      seedSource(db, {
+        objectId: "obj:sh-tz",
+        versionId: "ver:stz1",
+        platform: "skillhub",
+        url: "https://skillhub.cn/skills/clawhub_alice/demo",
+        author: "alice",
+        downloads: 10,
+      });
+      db.prepare("UPDATE object_sources SET fetched_at = '2026-12-10T06:00:00Z' WHERE url = 'https://skillhub.cn/skills/alice/demo'").run();
+      db.prepare("UPDATE object_sources SET fetched_at = '2026-12-10T07:00:00+02:00' WHERE url = 'https://skillhub.cn/skills/clawhub_alice/demo'").run();
+      const tzSum = repairV3Sources(db);
+      expect(tzSum.duplicatesRemoved).toBe(1);
+      const tzRow = db
+        .prepare("SELECT url, fetched_at FROM object_sources WHERE object_id = 'obj:sh-tz'")
+        .get() as { url: string; fetched_at: string };
+      expect(tzRow).toEqual({
+        url: "https://skillhub.cn/skills/clawhub_alice/demo",
+        fetched_at: "2026-12-10T06:00:00Z",
+      });
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks hostile page canonicalization, null-namespace enrichment mismatch, non-monotonic meta overwrite, and partial-metadata aggregate wipe", () => {
+    expect(
+      canonicalizeSkillHubUrl(
+        "https://skillhub.cn/skills/foo/../alice/demo",
+        null,
+        new Map([["demo", { handle: "clawhub_alice", slug: "demo", ownerHandle: "alice" }]]),
+      ),
+    ).toBeNull();
+
+    const bobNoMeta = {
+      author: null,
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/bob/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-01T00:00:00Z"),
+            githubMeta: { downloads: 4, stars: 1 },
+          },
+        ],
+      },
+      versions: [],
+      package: { source: { url: "https://skillhub.cn/skills/bob/demo" } },
+    } as unknown as CanonicalSkill;
+    applySkillHubEnrichment(bobNoMeta, {
+      author: "alice",
+      tags: ["bad"],
+      githubMeta: { downloads: 500, stars: 99 },
+      safety: { rating: "benign", reports: [], capturedAt: "2026-12-15T00:00:00Z" },
+      sourceEvaluation: null,
+      versionChanges: null,
+      canonicalPageUrl: null,
+      canonicalNamespace: null,
+      canonicalSlug: "demo",
+      ownerHandle: null,
+      upstreamUrl: null,
+      upstreamOwner: null,
+      githubProvenance: null,
+    });
+    expect(bobNoMeta.author).toBeNull();
+    expect(bobNoMeta.provenance.sources[0].githubMeta?.downloads).toBe(4);
+
+    const monoSrc = {
+      platform: "skillhub" as const,
+      url: "https://skillhub.cn/skills/clawhub_alice/demo",
+      path: "skillhub:demo",
+      repo: null,
+      crawledAt: new Date("2026-12-01T00:00:00Z"),
+      githubMeta: {
+        stars: 15,
+        forks: 2,
+        watchers: 3,
+        openIssues: 0,
+        downloads: 100,
+        createdAt: null,
+        pushedAt: null,
+        updatedAt: null,
+        license: null,
+        language: null,
+        sizeKb: 0,
+        defaultBranch: null,
+        releaseCount: 0,
+        latestReleaseTag: null,
+        latestReleaseAt: null,
+        fetchedAt: "2026-12-01T00:00:00Z",
+      },
+    };
+    mergeGithubMeta(monoSrc, { downloads: 5, stars: 2 });
+    expect(monoSrc.githubMeta?.downloads).toBe(100);
+    expect(monoSrc.githubMeta?.stars).toBe(15);
+
+    const partialExisting = {
+      id: "s-partial",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+            githubMeta: { downloads: 10, stars: 0 },
+          },
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/bob/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+          },
+        ],
+      },
+      aliases: [],
+      stats: { sourceCount: 2, totalDownloads: 105, totalInstalls: 0 },
+    } as unknown as CanonicalSkill;
+    const partialIncoming = {
+      id: "s-partial",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-12T00:00:00Z"),
+            githubMeta: { downloads: 10, stars: 0 },
+          },
+        ],
+      },
+      aliases: [],
+      stats: { sourceCount: 1, totalDownloads: 10, totalInstalls: 0 },
+    } as unknown as CanonicalSkill;
+    const partialMerged = mergeCanonicalSkill(partialExisting, partialIncoming);
+    expect(partialMerged.stats.sourceCount).toBe(2);
+    expect(partialMerged.stats.totalDownloads).toBe(105);
+
+    const nullDlExisting = {
+      id: "s-null-dl",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+            githubMeta: { downloads: null, stars: 0 },
+          },
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-12T00:00:00Z"),
+            githubMeta: { downloads: null, stars: 0 },
+          },
+        ],
+      },
+      aliases: [],
+      stats: { sourceCount: 2, totalDownloads: 100, totalInstalls: 0 },
+    } as unknown as CanonicalSkill;
+    const nullDlMerged = mergeCanonicalSkill(nullDlExisting, {
+      id: "s-null-dl",
+      provenance: { sources: [] },
+      aliases: [],
+      stats: { sourceCount: 0, totalDownloads: 0, totalInstalls: 0 },
+    } as unknown as CanonicalSkill);
+    expect(nullDlMerged.provenance.sources[0].githubMeta?.downloads).toBeNull();
+    expect(nullDlMerged.stats.totalDownloads).toBe(100);
+
+    const ambiguousShInstall = deriveInstallSummaryFromSources(
+      [
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/bob/demo" },
+      ],
+      "v1",
+      "codex",
+      "Demo",
+    );
+    expect(ambiguousShInstall.methods).toHaveLength(2);
+    expect(ambiguousShInstall.methods.every((m) => m.command === null)).toBe(true);
+    expect(new Set(ambiguousShInstall.methods.map((m) => m.sourceUrl))).toEqual(
+      new Set(["https://skillhub.cn/skills/alice/demo", "https://skillhub.cn/skills/bob/demo"]),
+    );
+
+    const singleShInstall = deriveInstallSummaryFromSources(
+      [
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/clawhub_alice/demo" },
+      ],
+      "v1",
+      "codex",
+      "Demo",
+    );
+    expect(singleShInstall.methods).toHaveLength(1);
+    expect(singleShInstall.methods[0].sourceUrl).toBe("https://skillhub.cn/skills/clawhub_alice/demo");
+    expect(singleShInstall.methods[0].command).toBe("skillhub install demo --dir .agents/skills");
+
+    const tsSrc = {
+      platform: "skillhub" as const,
+      url: "https://skillhub.cn/skills/clawhub_alice/demo",
+      path: "skillhub:demo",
+      repo: null,
+      crawledAt: new Date("2026-12-20T00:00:00Z"),
+      githubMeta: {
+        stars: 15,
+        forks: 0,
+        watchers: 0,
+        openIssues: 0,
+        downloads: 100,
+        installs: 200,
+        createdAt: null,
+        pushedAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        license: null,
+        language: null,
+        sizeKb: 0,
+        defaultBranch: null,
+        releaseCount: 0,
+        latestReleaseTag: null,
+        latestReleaseAt: "2026-12-20T00:00:00Z",
+        fetchedAt: "2026-12-20T00:00:00Z",
+      },
+    };
+    mergeGithubMeta(tsSrc, {
+      installs: 5,
+      updatedAt: "2026-12-01T00:00:00Z",
+      pushedAt: "2026-12-01T00:00:00Z",
+      latestReleaseAt: "2026-12-01T00:00:00Z",
+    });
+    expect(tsSrc.githubMeta?.installs).toBe(200);
+    expect(tsSrc.githubMeta?.updatedAt).toBe("2026-12-20T00:00:00Z");
+    expect(tsSrc.githubMeta?.pushedAt).toBe("2026-12-20T00:00:00Z");
+    expect(tsSrc.githubMeta?.latestReleaseAt).toBe("2026-12-20T00:00:00Z");
+  });
+
+  it("handles SkillHub ambiguity before pruning/sorting, legacy unnamespaced slugs, monotonic installs, and release tag coherence", () => {
+    const secondaryAmbiguous = deriveInstallSummaryFromSources(
+      [
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo", downloads: 500 },
+        { versionId: "v2", platform: "skillhub", url: "https://skillhub.cn/skills/bob/demo", downloads: 10 },
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/demo", downloads: 20 },
+      ],
+      "v1",
+      "codex",
+      "Demo",
+    );
+    expect(secondaryAmbiguous.readiness).toBe("unavailable");
+    expect(secondaryAmbiguous.methods.every((m) => m.command === null && m.cliBootstrap === undefined)).toBe(true);
+    expect(secondaryAmbiguous.methods.some((m) => m.sourceUrl === "https://skillhub.cn/skills/demo")).toBe(true);
+
+    const noDisplacement = deriveInstallSummaryFromSources(
+      [
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo", stars: 900, downloads: 9000 },
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/bob/demo", stars: 800, downloads: 8000 },
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/carol/demo", stars: 700, downloads: 7000 },
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/dave/demo", stars: 600, downloads: 6000 },
+        {
+          versionId: "v1",
+          platform: "github",
+          url: `https://github.com/org/repo/blob/${COMMIT_A}/demo/SKILL.md`,
+          stars: 0,
+          downloads: 0,
+        },
+      ],
+      "v1",
+      "codex",
+      "Demo",
+    );
+    expect(noDisplacement.readiness).toBe("direct_git");
+    expect(noDisplacement.methods).toHaveLength(4);
+    expect(noDisplacement.methods[0].source).toBe("github");
+    expect(noDisplacement.methods[0].command).not.toBeNull();
+    expect(noDisplacement.methods.slice(1).every((m) => m.command === null && m.cliBootstrap === undefined)).toBe(true);
+
+    const dupPrimaryOrder = deriveInstallSummaryFromSources(
+      [
+        { versionId: "v2", platform: "skillhub", url: "https://skillhub.cn/skills/alice/solo", downloads: 10 },
+        { versionId: "v1", platform: "skillhub", url: "https://skillhub.cn/skills/clawhub_alice/solo", downloads: 50 },
+      ],
+      "v1",
+      "codex",
+      "Solo",
+    );
+    expect(dupPrimaryOrder.methods).toHaveLength(1);
+    expect(dupPrimaryOrder.methods[0].matchesPrimaryVersion).toBe(true);
+    expect(dupPrimaryOrder.methods[0].sourceUrl).toBe("https://skillhub.cn/skills/clawhub_alice/solo");
+    expect(dupPrimaryOrder.methods[0].command).toBe("skillhub install solo --dir .agents/skills");
+
+    const installsExisting = {
+      id: "s-installs",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/clawhub_alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-20T00:00:00Z"),
+            githubMeta: {
+              stars: 10,
+              forks: 0,
+              watchers: 0,
+              openIssues: 0,
+              downloads: 200,
+              installs: 200,
+              favorites: 30,
+              comments: 12,
+              sizeKb: 50,
+              releaseCount: 4,
+              createdAt: "2026-01-01T00:00:00Z",
+              pushedAt: "2026-12-20T00:00:00Z",
+              updatedAt: "2026-12-20T00:00:00Z",
+              latestReleaseAt: "2026-12-20T00:00:00Z",
+              latestReleaseTag: "2.0.0",
+              license: "MIT",
+              language: "TypeScript",
+              defaultBranch: "main",
+              fetchedAt: "2026-12-20T00:00:00Z",
+            },
+          },
+        ],
+      },
+      aliases: [],
+      stats: { sourceCount: 1, totalDownloads: 200, totalInstalls: 200 },
+    } as unknown as CanonicalSkill;
+    const installsIncoming = {
+      id: "s-installs",
+      provenance: {
+        sources: [
+          {
+            platform: "skillhub",
+            url: "https://skillhub.cn/skills/alice/demo",
+            path: "skillhub:demo",
+            repo: null,
+            crawledAt: new Date("2026-12-10T00:00:00Z"),
+            githubMeta: {
+              stars: 2,
+              forks: 0,
+              watchers: 0,
+              openIssues: 0,
+              downloads: 5,
+              installs: 5,
+              favorites: 1,
+              comments: 0,
+              sizeKb: 10,
+              releaseCount: 1,
+              createdAt: null,
+              pushedAt: "2026-12-01T00:00:00Z",
+              updatedAt: "2026-12-01T00:00:00Z",
+              latestReleaseAt: "2026-12-01T00:00:00Z",
+              latestReleaseTag: "1.0.0",
+              license: null,
+              language: null,
+              defaultBranch: null,
+              fetchedAt: "2026-12-10T00:00:00Z",
+            },
+          },
+        ],
+      },
+      aliases: [],
+      stats: { sourceCount: 1, totalDownloads: 5, totalInstalls: 5 },
+    } as unknown as CanonicalSkill;
+    const installsMerged = mergeCanonicalSkill(installsExisting, installsIncoming);
+    expect(installsMerged.provenance.sources).toHaveLength(1);
+    expect(installsMerged.provenance.sources[0].githubMeta?.installs).toBe(200);
+    expect(installsMerged.provenance.sources[0].githubMeta?.downloads).toBe(200);
+    expect(installsMerged.provenance.sources[0].githubMeta?.favorites).toBe(30);
+    expect(installsMerged.provenance.sources[0].githubMeta?.comments).toBe(12);
+    expect(installsMerged.provenance.sources[0].githubMeta?.sizeKb).toBe(50);
+    expect(installsMerged.provenance.sources[0].githubMeta?.releaseCount).toBe(4);
+    expect(installsMerged.provenance.sources[0].githubMeta?.createdAt).toBe("2026-01-01T00:00:00Z");
+    expect(installsMerged.provenance.sources[0].githubMeta?.latestReleaseAt).toBe("2026-12-20T00:00:00Z");
+    expect(installsMerged.provenance.sources[0].githubMeta?.latestReleaseTag).toBe("2.0.0");
+    expect(installsMerged.provenance.sources[0].githubMeta?.license).toBe("MIT");
+    expect(installsMerged.provenance.sources[0].githubMeta?.language).toBe("TypeScript");
+    expect(installsMerged.provenance.sources[0].githubMeta?.defaultBranch).toBe("main");
+
+    const releaseSrc = {
+      platform: "skillhub" as const,
+      url: "https://skillhub.cn/skills/clawhub_alice/demo",
+      path: "skillhub:demo",
+      repo: null,
+      crawledAt: new Date("2026-12-20T00:00:00Z"),
+      githubMeta: {
+        stars: 15,
+        forks: 0,
+        watchers: 0,
+        openIssues: 0,
+        downloads: 100,
+        installs: 200,
+        favorites: 10,
+        comments: 4,
+        createdAt: null,
+        pushedAt: "2026-12-20T00:00:00Z",
+        updatedAt: "2026-12-20T00:00:00Z",
+        license: null,
+        language: null,
+        sizeKb: 0,
+        defaultBranch: null,
+        releaseCount: 2,
+        latestReleaseTag: "2.0.0",
+        latestReleaseAt: "2026-12-20T00:00:00Z",
+        fetchedAt: "2026-12-20T00:00:00Z",
+      },
+    };
+    mergeGithubMeta(releaseSrc, {
+      latestReleaseAt: "2026-12-01T00:00:00Z",
+      latestReleaseTag: "1.0.0",
+      favorites: 2,
+      comments: 1,
+    });
+    expect(releaseSrc.githubMeta?.latestReleaseAt).toBe("2026-12-20T00:00:00Z");
+    expect(releaseSrc.githubMeta?.latestReleaseTag).toBe("2.0.0");
+    expect(releaseSrc.githubMeta?.favorites).toBe(10);
+    expect(releaseSrc.githubMeta?.comments).toBe(4);
+
+    const { db, tmpDir, optOutPath } = createFixtureDb();
+    cleanups.push(() => {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    seedObject(db, { objectId: "obj:td-malformed", primaryVersionId: "ver:tm1" });
+    seedVersion(db, { versionId: "ver:tm1", objectId: "obj:td-malformed", versionLabel: "1.0.0" });
+    db.prepare(
+      `INSERT INTO excluded_fingerprints (
+        fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+      ) VALUES ('fp-td-sh', 'obj:other', 's:other', 'Demo', 'https://skillhub.cn/skills/alice/demo', 'takedown:owner', 0, 0, '2026-12-01T00:00:00Z')`,
+    ).run();
+    const resolver = new InstallResolver({ optOutPath });
+    const filtered = resolver.filterActiveSources(db, "obj:td-malformed", [
+      { versionId: "ver:tm1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+      { versionId: "ver:tm1", platform: "skillhub", url: "https://skillhub.cn:8443/skills/alice/demo" },
+      { versionId: "ver:tm1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/x/../demo" },
+    ]);
+    const blockedInstall = deriveInstallSummaryFromSources(filtered, "ver:tm1", "codex", "Demo");
+    expect(blockedInstall.methods).toEqual([]);
+    expect(blockedInstall.readiness).toBe("unavailable");
+
+    const noDupMalformed = deriveInstallSummaryFromSources(
+      [
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn:8443/skills/alice/demo" },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/x/../demo" },
+      ],
+      "ver:v1",
+      "codex",
+      "Demo",
+    );
+    expect(noDupMalformed.methods).toHaveLength(1);
+    expect(noDupMalformed.methods[0].sourceUrl).toBe("https://skillhub.cn/skills/alice/demo");
+
+    const auditFx = createFixtureDb();
+    cleanups.push(() => {
+      auditFx.db.close();
+      fs.rmSync(auditFx.tmpDir, { recursive: true, force: true });
+    });
+    seedObject(auditFx.db, { objectId: "obj:audit-same", primaryVersionId: "ver:as1", name: "SameAmbig" });
+    seedVersion(auditFx.db, { versionId: "ver:as1", objectId: "obj:audit-same", versionLabel: "1.0.0", isPrimary: 1 });
+    seedSource(auditFx.db, {
+      objectId: "obj:audit-same",
+      versionId: "ver:as1",
+      platform: "skillhub",
+      url: "https://skillhub.cn/skills/alice/demo",
+      author: "alice",
+    });
+    seedSource(auditFx.db, {
+      objectId: "obj:audit-same",
+      versionId: "ver:as1",
+      platform: "skillhub",
+      url: "https://skillhub.cn/skills/bob/demo",
+      author: "bob",
+    });
+    seedObject(auditFx.db, { objectId: "obj:audit-cross", primaryVersionId: "ver:ac1", name: "CrossAmbig" });
+    seedVersion(auditFx.db, { versionId: "ver:ac1", objectId: "obj:audit-cross", versionLabel: "1.0.0", isPrimary: 1 });
+    seedVersion(auditFx.db, { versionId: "ver:ac2", objectId: "obj:audit-cross", versionLabel: "2.0.0", isPrimary: 0 });
+    seedSource(auditFx.db, {
+      objectId: "obj:audit-cross",
+      versionId: "ver:ac1",
+      platform: "skillhub",
+      url: "https://skillhub.cn/skills/alice/cross",
+      author: "alice",
+    });
+    seedSource(auditFx.db, {
+      objectId: "obj:audit-cross",
+      versionId: "ver:ac2",
+      platform: "skillhub",
+      url: "https://skillhub.cn/skills/bob/cross",
+      author: "bob",
+    });
+    const auditReport = auditV3Db(auditFx.db);
+    const zeroCheck = auditReport.checks.find((c) => c.id === "primary_zero_install_commands");
+    expect(zeroCheck).toBeDefined();
+    expect(zeroCheck?.severity).toBe("warn");
+    const flaggedIds = new Set((zeroCheck?.samples ?? []).map((s) => String((s as { object_id?: string }).object_id)));
+    expect(flaggedIds.has("obj:audit-same")).toBe(true);
+    expect(flaggedIds.has("obj:audit-cross")).toBe(true);
   });
 });

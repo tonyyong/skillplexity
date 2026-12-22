@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "node:url";
 import type { CanonicalSkill } from "../identity/types.js";
+import { extractSkillHubPair, mergeNullableStars, parseIsoTimestampMs } from "../core/skill-card.js";
 import { isSoftHidden } from "./audit.js";
 
 const DB_PATH = process.env.CRAWL_STAGING_DB_PATH || path.resolve(
@@ -93,9 +94,108 @@ export function withTransaction<T>(body: () => T): T {
 }
 
 export function mergeCanonicalSkill(existing: CanonicalSkill, incoming: CanonicalSkill): CanonicalSkill {
-  const mergedSources = [...(existing.provenance?.sources ?? [])];
-  const seenSrc = new Set(mergedSources.map((s) => `${s.platform}|${s.url}`));
-  for (const s of incoming.provenance?.sources ?? []) {
+  const existingSources = existing.provenance?.sources ?? [];
+  const incomingSources = incoming.provenance?.sources ?? [];
+  const existingCount = existingSources.length;
+  const mergedSources: typeof existing.provenance.sources = [];
+  const seenSrc = new Set<string>();
+  const skillhubByPair = new Map<string, number>();
+  let collapsedSkillhubCount = 0;
+  let existingDoubleCountedDownloads = 0;
+  const parseTs = (v: unknown): number => {
+    if (v instanceof Date) {
+      const t = v.getTime();
+      return Number.isFinite(t) ? t : 0;
+    }
+    const parsed = Date.parse(String(v ?? ""));
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const combinedSources = [...existingSources, ...incomingSources];
+  for (let idx = 0; idx < combinedSources.length; idx += 1) {
+    const s = combinedSources[idx];
+    if (s.platform.toLowerCase() === "skillhub") {
+      const pair = extractSkillHubPair(s.url);
+      if (pair) {
+        const pairKey = `${pair.baseNs.toLowerCase()}/${pair.slug.toLowerCase()}`;
+        const existingIdx = skillhubByPair.get(pairKey);
+        if (existingIdx !== undefined) {
+          const prev = mergedSources[existingIdx];
+          const prevPair = extractSkillHubPair(prev.url);
+          const preferIncomingUrl = Boolean(pair.isClawhubPrefixed && prevPair && !prevPair.isClawhubPrefixed);
+          const prevMeta = prev.githubMeta ?? null;
+          const incMeta = s.githubMeta ?? null;
+          const baseMeta = prevMeta ?? incMeta;
+          const pickLaterTs = (a: string | null | undefined, b: string | null | undefined): string | null => {
+            if (!a) return b ?? null;
+            if (!b) return a;
+            return parseIsoTimestampMs(b) > parseIsoTimestampMs(a) ? b : a;
+          };
+          const incReleaseOlder = Boolean(
+            prevMeta?.latestReleaseAt &&
+              incMeta?.latestReleaseAt &&
+              parseIsoTimestampMs(incMeta.latestReleaseAt) < parseIsoTimestampMs(prevMeta.latestReleaseAt),
+          );
+          const prevReleaseOlder = Boolean(
+            prevMeta?.latestReleaseAt &&
+              incMeta?.latestReleaseAt &&
+              parseIsoTimestampMs(prevMeta.latestReleaseAt) < parseIsoTimestampMs(incMeta.latestReleaseAt),
+          );
+          const mergedMeta =
+            baseMeta
+              ? {
+                  ...baseMeta,
+                  ...(incMeta ?? {}),
+                  downloads: mergeNullableStars(prevMeta?.downloads, incMeta?.downloads),
+                  installs: mergeNullableStars(prevMeta?.installs, incMeta?.installs),
+                  favorites: mergeNullableStars(prevMeta?.favorites, incMeta?.favorites),
+                  comments: mergeNullableStars(prevMeta?.comments, incMeta?.comments),
+                  stars: mergeNullableStars(prevMeta?.stars, incMeta?.stars) ?? 0,
+                  forks: Math.max(prevMeta?.forks ?? 0, incMeta?.forks ?? 0),
+                  watchers: Math.max(prevMeta?.watchers ?? 0, incMeta?.watchers ?? 0),
+                  openIssues: Math.max(prevMeta?.openIssues ?? 0, incMeta?.openIssues ?? 0),
+                  sizeKb: Math.max(prevMeta?.sizeKb ?? 0, incMeta?.sizeKb ?? 0),
+                  releaseCount: Math.max(prevMeta?.releaseCount ?? 0, incMeta?.releaseCount ?? 0),
+                  createdAt: prevMeta?.createdAt ?? incMeta?.createdAt ?? null,
+                  updatedAt: pickLaterTs(prevMeta?.updatedAt, incMeta?.updatedAt),
+                  pushedAt: pickLaterTs(prevMeta?.pushedAt, incMeta?.pushedAt),
+                  latestReleaseAt: pickLaterTs(prevMeta?.latestReleaseAt, incMeta?.latestReleaseAt),
+                  latestReleaseTag: incReleaseOlder
+                    ? (prevMeta?.latestReleaseTag ?? incMeta?.latestReleaseTag ?? null)
+                    : prevReleaseOlder
+                      ? (incMeta?.latestReleaseTag ?? prevMeta?.latestReleaseTag ?? null)
+                      : (incMeta?.latestReleaseTag ?? prevMeta?.latestReleaseTag ?? null),
+                  license: incMeta?.license ?? prevMeta?.license ?? null,
+                  language: incMeta?.language ?? prevMeta?.language ?? null,
+                  defaultBranch: incMeta?.defaultBranch ?? prevMeta?.defaultBranch ?? null,
+                }
+              : null;
+          if (idx < existingCount) {
+            existingDoubleCountedDownloads += Math.min(
+              Math.max(prevMeta?.downloads ?? 0, 0),
+              Math.max(incMeta?.downloads ?? 0, 0),
+            );
+          }
+          const chosenUrl = preferIncomingUrl ? pair.canonicalUrl : (prevPair?.canonicalUrl ?? prev.url);
+          mergedSources[existingIdx] = {
+            ...prev,
+            url: chosenUrl,
+            githubMeta: mergedMeta,
+            crawledAt: parseTs(s.crawledAt) > parseTs(prev.crawledAt) ? s.crawledAt : prev.crawledAt,
+          };
+          seenSrc.add(`${prev.platform}|${chosenUrl}`);
+          seenSrc.add(`${s.platform}|${s.url}`);
+          collapsedSkillhubCount += 1;
+          continue;
+        }
+        const normalizedUrl = pair.canonicalUrl;
+        const normalized = normalizedUrl !== s.url ? { ...s, url: normalizedUrl } : s;
+        skillhubByPair.set(pairKey, mergedSources.length);
+        mergedSources.push(normalized);
+        seenSrc.add(`${s.platform}|${normalizedUrl}`);
+        seenSrc.add(`${s.platform}|${s.url}`);
+        continue;
+      }
+    }
     const key = `${s.platform}|${s.url}`;
     if (!seenSrc.has(key)) {
       seenSrc.add(key);
@@ -122,7 +222,23 @@ export function mergeCanonicalSkill(existing: CanonicalSkill, incoming: Canonica
     stats: {
       ...existing.stats,
       sourceCount: mergedSources.length,
-      totalDownloads: Math.max(existing.stats?.totalDownloads ?? 0, incoming.stats?.totalDownloads ?? 0),
+      totalDownloads: (() => {
+        const allHaveDownloads =
+          mergedSources.length > 0 && mergedSources.every((s) => typeof s.githubMeta?.downloads === "number");
+        const sumSourceDownloads = mergedSources.reduce(
+          (acc, s) => acc + (typeof s.githubMeta?.downloads === "number" && s.githubMeta.downloads > 0 ? s.githubMeta.downloads : 0),
+          0,
+        );
+        if (collapsedSkillhubCount > 0 && allHaveDownloads) return sumSourceDownloads;
+        if (existingDoubleCountedDownloads > 0) {
+          return Math.max(
+            sumSourceDownloads,
+            Math.max(0, (existing.stats?.totalDownloads ?? 0) - existingDoubleCountedDownloads),
+            incoming.stats?.totalDownloads ?? 0,
+          );
+        }
+        return Math.max(existing.stats?.totalDownloads ?? 0, incoming.stats?.totalDownloads ?? 0, sumSourceDownloads);
+      })(),
       totalInstalls: Math.max(existing.stats?.totalInstalls ?? 0, incoming.stats?.totalInstalls ?? 0),
     },
   };
@@ -143,8 +259,10 @@ export function mergeUpsertSkills(skills: CanonicalSkill[]): void {
         try {
           finalSkill = mergeCanonicalSkill(JSON.parse(row.data) as CanonicalSkill, incoming);
         } catch {
-          finalSkill = incoming;
+          finalSkill = mergeCanonicalSkill(incoming, { ...incoming, provenance: { ...incoming.provenance, sources: [] }, aliases: [] });
         }
+      } else {
+        finalSkill = mergeCanonicalSkill(incoming, { ...incoming, provenance: { ...incoming.provenance, sources: [] }, aliases: [] });
       }
       ins.run(
         finalSkill.id,

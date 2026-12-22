@@ -12,13 +12,22 @@ import {
   parseV4Credentials,
   upsertV4FtsRow,
 } from "../core/schema-v4.js";
-import { canonicalGithubTargetKey, filterUserFacingConfigEnvVars, isLowTrustMirrorUrl } from "../core/skill-card.js";
+import {
+  canonicalGithubTargetKey,
+  expandSkillHubExclusionAliases,
+  extractSkillHubPair,
+  filterUserFacingConfigEnvVars,
+  isLowTrustMirrorUrl,
+  mergeNullableStars,
+  parseIsoTimestampMs,
+} from "../core/skill-card.js";
+export { extractSkillHubPair };
 import { normalizeForChecksum, sha256Hex } from "../crawlers/package.js";
 import { comparePrimaryVersion, isPlatformWrapperFile } from "../core/version-resolver.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const SAFE_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,63})$/;
+const SAFE_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,127})$/;
 const GH_SHA_RE = /^[0-9a-f]{40}$/i;
 
 export interface SkillHubNamespaceInfo {
@@ -88,19 +97,10 @@ function extractGitHubRepoKey(rawUrl: string): { repoKey: string; targetKey: str
 }
 
 function parseSkillHubApiPair(raw: string): { ns: string; slug: string } | null {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== "https:" || u.hostname.toLowerCase() !== "api.skillhub.cn") return null;
-    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-    if (parts.length !== 2) return null;
-    const [ns, slug] = parts;
-    if (!SAFE_HANDLE_RE.test(ns) || !SAFE_SLUG_RE.test(slug)) return null;
-    const nsLower = ns.toLowerCase();
-    if (nsLower === "api" || nsLower === "skills") return null;
-    return { ns, slug };
-  } catch {
-    return null;
-  }
+  if (!/^https:\/\/api\.skillhub\.cn\//i.test(raw.trim())) return null;
+  const pair = extractSkillHubPair(raw);
+  if (!pair) return null;
+  return { ns: pair.ns, slug: pair.slug };
 }
 
 export function canonicalizeSkillHubUrl(
@@ -136,55 +136,53 @@ export function canonicalizeSkillHubUrl(
     }
     return `https://skillhub.cn/skills/${fromUrl.ns}/${fromUrl.slug}`;
   }
-  try {
-    const u = new URL(rawUrl);
-    const host = u.hostname.toLowerCase();
-    if (u.protocol !== "https:" || (host !== "skillhub.cn" && host !== "www.skillhub.cn")) return null;
-    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-    if (parts[0]?.toLowerCase() !== "skills") return null;
-    if (parts.length === 2) {
-      const slug = parts[1];
-      if (!SAFE_SLUG_RE.test(slug)) return null;
-      const resolved = resolveEntry(slug);
-      if (rawId) {
-        const fromRawId = parseSkillHubApiPair(rawId);
-        if (fromRawId && fromRawId.slug.toLowerCase() === slug.toLowerCase()) {
-          if (
-            resolved &&
-            resolved.slug.toLowerCase() === slug.toLowerCase() &&
-            (resolved.handle.toLowerCase() === `clawhub_${fromRawId.ns.toLowerCase()}` ||
-              (resolved.ownerHandle && resolved.ownerHandle.toLowerCase() === fromRawId.ns.toLowerCase()))
-          ) {
-            return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
-          }
-          return `https://skillhub.cn/skills/${fromRawId.ns}/${slug}`;
+  const trimmedRaw = rawUrl.trim();
+  if (/[\u0000-\u0020\u007f]|%(?:2e|2f|5c)/i.test(trimmedRaw)) return null;
+  const rawPageMatch = /^https:\/\/(?:www\.)?skillhub\.cn(\/[^?#]*)$/i.exec(trimmedRaw);
+  if (!rawPageMatch) return null;
+  const rawParts = rawPageMatch[1].split("/").filter(Boolean);
+  if (rawParts.some((seg) => seg === "." || seg === "..")) return null;
+  if (rawParts[0]?.toLowerCase() !== "skills") return null;
+  if (rawParts.length === 2) {
+    const slug = rawParts[1];
+    if (!SAFE_SLUG_RE.test(slug)) return null;
+    const resolved = resolveEntry(slug);
+    if (rawId) {
+      const fromRawId = parseSkillHubApiPair(rawId);
+      if (fromRawId && fromRawId.slug.toLowerCase() === slug.toLowerCase()) {
+        if (
+          resolved &&
+          resolved.slug.toLowerCase() === slug.toLowerCase() &&
+          (resolved.handle.toLowerCase() === `clawhub_${fromRawId.ns.toLowerCase()}` ||
+            (resolved.ownerHandle && resolved.ownerHandle.toLowerCase() === fromRawId.ns.toLowerCase()))
+        ) {
+          return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
         }
+        return `https://skillhub.cn/skills/${fromRawId.ns}/${slug}`;
       }
-      if (resolved && resolved.slug.toLowerCase() === slug.toLowerCase()) {
-        return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
-      }
-      return null;
     }
-    if (parts.length === 3) {
-      const curNs = parts[1];
-      const slug = parts[2];
-      if (!SAFE_HANDLE_RE.test(curNs) || !SAFE_SLUG_RE.test(slug)) return null;
-      const resolved = resolveEntry(slug);
-      if (!resolved || resolved.slug.toLowerCase() !== slug.toLowerCase()) return null;
-      const curNsLower = curNs.toLowerCase();
-      const targetLower = resolved.handle.toLowerCase();
-      if (targetLower === curNsLower) return null;
-      const isClawhubMigration = targetLower === `clawhub_${curNsLower}`;
-      const isOwnerMigration = Boolean(resolved.ownerHandle && resolved.ownerHandle.toLowerCase() === curNsLower);
-      if (isClawhubMigration || isOwnerMigration) {
-        return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
-      }
-      return null;
+    if (resolved && resolved.slug.toLowerCase() === slug.toLowerCase()) {
+      return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
     }
-    return null;
-  } catch {
     return null;
   }
+  if (rawParts.length === 3) {
+    const curNs = rawParts[1];
+    const slug = rawParts[2];
+    if (!SAFE_HANDLE_RE.test(curNs) || !SAFE_SLUG_RE.test(slug)) return null;
+    const resolved = resolveEntry(slug);
+    if (!resolved || resolved.slug.toLowerCase() !== slug.toLowerCase()) return null;
+    const curNsLower = curNs.toLowerCase();
+    const targetLower = resolved.handle.toLowerCase();
+    if (targetLower === curNsLower) return null;
+    const isClawhubMigration = targetLower === `clawhub_${curNsLower}`;
+    const isOwnerMigration = Boolean(resolved.ownerHandle && resolved.ownerHandle.toLowerCase() === curNsLower);
+    if (isClawhubMigration || isOwnerMigration) {
+      return `https://skillhub.cn/skills/${resolved.handle}/${slug}`;
+    }
+    return null;
+  }
+  return null;
 }
 
 export function extractLegacyClawHubSlug(rawUrl: string): string | null {
@@ -279,7 +277,10 @@ function loadTakedownUrls(db: DatabaseSync): Set<string> {
       .all() as { source_url: string }[];
     for (const r of rows) {
       const norm = r.source_url.trim().replace(/\/+$/, "").toLowerCase();
-      if (norm) out.add(norm);
+      if (norm) {
+        out.add(norm);
+        for (const alias of expandSkillHubExclusionAliases(r.source_url)) out.add(alias);
+      }
     }
   } catch {
   }
@@ -290,6 +291,9 @@ function matchesTakedownUrl(rawUrl: string, takedownUrls: ReadonlySet<string>): 
   const norm = rawUrl.trim().replace(/\/+$/, "").toLowerCase();
   if (!norm) return false;
   if (takedownUrls.has(norm)) return true;
+  for (const alias of expandSkillHubExclusionAliases(rawUrl)) {
+    if (takedownUrls.has(alias)) return true;
+  }
   for (const ex of takedownUrls) {
     if (norm.startsWith(`${ex}/`)) return true;
   }
@@ -346,7 +350,20 @@ export function repairV3Sources(
       objectsUpdated: 0,
     };
 
-    const seenCanonicalKeys = new Set<string>();
+    const statMerges = new Map<number, { downloads: number; stars: number | null; fetchedAt: string }>();
+    const seenCanonicalKeys = new Map<
+      string,
+      {
+        id: number;
+        objectId: string;
+        versionId: string | null;
+        platform: string;
+        url: string;
+        downloads: number;
+        stars: number | null;
+        fetchedAt: string;
+      }
+    >();
     const updates = new Map<number, { id: number; objectId: string; url: string; author: string; rawId?: string }>();
     const deleteIds = new Set<number>();
     const touchedObjects = new Set<string>();
@@ -357,7 +374,7 @@ export function repairV3Sources(
       platform: string;
       url: string;
       downloads: number;
-      stars: number;
+      stars: number | null;
       fetchedAt: string;
     }[] = [];
 
@@ -439,15 +456,40 @@ export function repairV3Sources(
       const nextAuthor = deriveCanonicalSourceAuthor(plat, nextUrl, row.author);
       const authorChanged = nextAuthor !== row.author;
 
+      const normStars =
+        typeof row.stars === "number" && Number.isFinite(row.stars) && row.stars >= 0 ? row.stars : null;
+      const rowDownloads = row.downloads || 0;
+      const rowFetchedAt = row.fetched_at || "";
+
       const normUrl = normalizeDedupUrl(plat, nextUrl);
       const dedupKey = `${row.object_id}|${row.version_id ?? ""}|${plat}|${normUrl}`;
-      if (seenCanonicalKeys.has(dedupKey)) {
+      const existingWinner = seenCanonicalKeys.get(dedupKey);
+      if (existingWinner) {
+        const mergedDownloads = Math.max(existingWinner.downloads, rowDownloads);
+        const mergedStars = mergeNullableStars(existingWinner.stars, normStars);
+        const mergedFetchedAt =
+          parseIsoTimestampMs(rowFetchedAt) > parseIsoTimestampMs(existingWinner.fetchedAt)
+            ? rowFetchedAt
+            : existingWinner.fetchedAt;
+        if (
+          mergedDownloads !== existingWinner.downloads ||
+          mergedStars !== existingWinner.stars ||
+          mergedFetchedAt !== existingWinner.fetchedAt
+        ) {
+          existingWinner.downloads = mergedDownloads;
+          existingWinner.stars = mergedStars;
+          existingWinner.fetchedAt = mergedFetchedAt;
+          statMerges.set(existingWinner.id, {
+            downloads: mergedDownloads,
+            stars: mergedStars,
+            fetchedAt: mergedFetchedAt,
+          });
+        }
         summary.duplicatesRemoved += 1;
         deleteIds.add(row.id);
         touchedObjects.add(row.object_id);
         continue;
       }
-      seenCanonicalKeys.add(dedupKey);
 
       if (fixedSh) summary.skillhubUrlsFixed += 1;
       if (resolvedCh) summary.clawhubUrlsResolved += 1;
@@ -460,16 +502,18 @@ export function repairV3Sources(
         touchedObjects.add(row.object_id);
       }
 
-      survivingRows.push({
+      const entry = {
         id: row.id,
         objectId: row.object_id,
         versionId: row.version_id,
         platform: plat,
         url: nextUrl,
-        downloads: row.downloads || 0,
-        stars: typeof row.stars === "number" && Number.isFinite(row.stars) && row.stars > 0 ? row.stars : 0,
-        fetchedAt: row.fetched_at || "",
-      });
+        downloads: rowDownloads,
+        stars: normStars,
+        fetchedAt: rowFetchedAt,
+      };
+      seenCanonicalKeys.set(dedupKey, entry);
+      survivingRows.push(entry);
     }
 
     const ghGroups = new Map<
@@ -498,7 +542,9 @@ export function repairV3Sources(
         list = [];
         ghGroups.set(key, list);
       }
-      const installable = buildSourceInstallOptions([{ platform: sr.platform, url: sr.url }], null).length > 0;
+      const installable = buildSourceInstallOptions([{ platform: sr.platform, url: sr.url }], null).some((o) =>
+        Boolean(o.command),
+      );
       list.push({ row: sr, meta, installable });
     }
 
@@ -508,7 +554,7 @@ export function repairV3Sources(
         if (a.installable !== b.installable) return a.installable ? -1 : 1;
         if (a.meta.pinned !== b.meta.pinned) return a.meta.pinned ? -1 : 1;
         if (a.meta.mirrorPenalty !== b.meta.mirrorPenalty) return a.meta.mirrorPenalty - b.meta.mirrorPenalty;
-        const fetchedCmp = b.row.fetchedAt.localeCompare(a.row.fetchedAt);
+        const fetchedCmp = parseIsoTimestampMs(b.row.fetchedAt) - parseIsoTimestampMs(a.row.fetchedAt);
         if (fetchedCmp !== 0) return fetchedCmp;
         if (a.meta.pathLen !== b.meta.pathLen) return a.meta.pathLen - b.meta.pathLen;
         if (a.row.downloads !== b.row.downloads) return b.row.downloads - a.row.downloads;
@@ -520,6 +566,71 @@ export function repairV3Sources(
         updates.delete(loser.id);
         summary.sameRepoDuplicatesRemoved += 1;
         touchedObjects.add(loser.objectId);
+      }
+    }
+
+    const skillhubGroups = new Map<
+      string,
+      {
+        row: (typeof survivingRows)[number];
+        pair: NonNullable<ReturnType<typeof extractSkillHubPair>>;
+      }[]
+    >();
+    for (const sr of survivingRows) {
+      if (deleteIds.has(sr.id) || sr.platform !== "skillhub") continue;
+      if (matchesTakedownUrl(sr.url, takedownUrls)) continue;
+      const pair = extractSkillHubPair(sr.url);
+      if (!pair) continue;
+      const key = `${sr.objectId}|${sr.versionId ?? ""}|${pair.baseNs.toLowerCase()}|${pair.slug.toLowerCase()}`;
+      let list = skillhubGroups.get(key);
+      if (!list) {
+        list = [];
+        skillhubGroups.set(key, list);
+      }
+      list.push({ row: sr, pair });
+    }
+
+    for (const list of skillhubGroups.values()) {
+      if (list.length <= 1) continue;
+      list.sort((a, b) => {
+        if (a.pair.isClawhubPrefixed !== b.pair.isClawhubPrefixed) {
+          return a.pair.isClawhubPrefixed ? -1 : 1;
+        }
+        if (a.row.downloads !== b.row.downloads) return b.row.downloads - a.row.downloads;
+        const fetchedCmp = parseIsoTimestampMs(b.row.fetchedAt) - parseIsoTimestampMs(a.row.fetchedAt);
+        if (fetchedCmp !== 0) return fetchedCmp;
+        return a.row.id - b.row.id;
+      });
+      const winner = list[0].row;
+      let mergedDownloads = winner.downloads;
+      let mergedStars: number | null = winner.stars;
+      let mergedFetchedAt = winner.fetchedAt;
+      for (let i = 1; i < list.length; i += 1) {
+        const loser = list[i].row;
+        if (loser.downloads > mergedDownloads) mergedDownloads = loser.downloads;
+        mergedStars = mergeNullableStars(mergedStars, loser.stars);
+        if (parseIsoTimestampMs(loser.fetchedAt) > parseIsoTimestampMs(mergedFetchedAt)) {
+          mergedFetchedAt = loser.fetchedAt;
+        }
+        deleteIds.add(loser.id);
+        updates.delete(loser.id);
+        statMerges.delete(loser.id);
+        summary.duplicatesRemoved += 1;
+        touchedObjects.add(loser.objectId);
+      }
+      if (
+        mergedDownloads !== winner.downloads ||
+        mergedStars !== winner.stars ||
+        mergedFetchedAt !== winner.fetchedAt
+      ) {
+        winner.downloads = mergedDownloads;
+        winner.stars = mergedStars;
+        winner.fetchedAt = mergedFetchedAt;
+        statMerges.set(winner.id, {
+          downloads: mergedDownloads,
+          stars: mergedStars,
+          fetchedAt: mergedFetchedAt,
+        });
       }
     }
 
@@ -541,7 +652,7 @@ export function repairV3Sources(
           sourcedVersionsByObj.set(sr.objectId, set);
         }
         set.add(sr.versionId);
-        if (sr.stars > 0 && !isLowTrustMirrorUrl(sr.url)) {
+        if (sr.stars !== null && sr.stars > 0 && !isLowTrustMirrorUrl(sr.url)) {
           const key = `${sr.objectId}|${sr.versionId}`;
           const prev = maxStarsByObjVer.get(key) ?? 0;
           if (sr.stars > prev) maxStarsByObjVer.set(key, sr.stars);
@@ -585,7 +696,7 @@ export function repairV3Sources(
         list = [];
         survivingByObj.set(sr.objectId, list);
       }
-      list.push({ url: sr.url, stars: sr.stars > 0 ? sr.stars : null, platform: sr.platform });
+      list.push({ url: sr.url, stars: sr.stars !== null && sr.stars > 0 ? sr.stars : null, platform: sr.platform });
     }
     const versionsByObj = new Map<string, VersionCandidateRow[]>();
     for (const v of allVersions) {
@@ -681,12 +792,20 @@ export function repairV3Sources(
     if (
       updates.size > 0 ||
       deleteIds.size > 0 ||
+      statMerges.size > 0 ||
       primaryReassigns.length > 0 ||
       primaryFlagFixes.length > 0 ||
       countSyncs.length > 0
     ) {
       const updStmt = db.prepare("UPDATE object_sources SET url = ?, author = ? WHERE id = ?");
       const updWithRawStmt = db.prepare("UPDATE object_sources SET url = ?, author = ?, raw_id = ? WHERE id = ?");
+      const updStatMergeStmt = db.prepare(
+        `UPDATE object_sources
+         SET downloads = MAX(downloads, ?),
+             stars = CASE WHEN ? IS NULL THEN stars WHEN stars IS NULL THEN ? ELSE MAX(stars, ?) END,
+             fetched_at = ?
+         WHERE id = ?`,
+      );
       const delStmt = db.prepare("DELETE FROM object_sources WHERE id = ?");
       const updObjPrimaryStmt = db.prepare("UPDATE objects SET primary_version_id = ? WHERE object_id = ?");
       const resetPrimaryFlagsStmt = db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?");
@@ -726,6 +845,12 @@ export function repairV3Sources(
         } else {
           updStmt.run(u.url, u.author, u.id);
         }
+      }
+      for (const [id, m] of statMerges.entries()) {
+        if (deleteIds.has(id)) continue;
+        const srcRow = getSrcObjStmt.get(id) as { object_id?: string } | undefined;
+        if (srcRow?.object_id) touchedObjectIds.add(srcRow.object_id);
+        updStatMergeStmt.run(m.downloads, m.stars, m.stars, m.stars, m.fetchedAt, id);
       }
       for (const r of primaryReassigns) {
         touchedObjectIds.add(r.objectId);

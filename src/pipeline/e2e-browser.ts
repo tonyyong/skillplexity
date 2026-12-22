@@ -782,8 +782,22 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     let detailsWithCliCmd = 0;
     let versionSwitchesChecked = 0;
     let reportPanelChecked = false;
+    let v4CardTabCount = 0;
+    let sawSkillCardApi = false;
+    let fileClickChecked = false;
 
     for (const objectId of detailIds) {
+      let apiHasCard = false;
+      try {
+        const objApiRes = await fetch(`${targetUrl}/api/objects/${encodeURIComponent(objectId)}`);
+        if (objApiRes.ok) {
+          const objApi = (await objApiRes.json()) as { skillCard?: unknown } | null;
+          apiHasCard = Boolean(objApi?.skillCard);
+        }
+      } catch {
+        apiHasCard = false;
+      }
+      if (apiHasCard) sawSkillCardApi = true;
       await cdp.navigate(`${targetUrl}/#/object/${encodeURIComponent(objectId)}`);
       const detailReady = await cdp.waitFor(
         'Boolean(document.querySelector(".detail-name")?.textContent?.trim()) && (document.querySelector("#install-cmd") !== null || document.querySelector(".install-link-btn") !== null || document.querySelector(".install-hint") !== null)',
@@ -792,33 +806,142 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
         name: string;
         installCmd: string;
         hasFallbackLink: boolean;
+        hasMultiHint: boolean;
         tabLabels: string[];
         versionCount: number;
-      }>(`(() => ({
-        name: (document.querySelector(".detail-name")?.textContent || "").trim(),
-        installCmd: (document.querySelector("#install-cmd")?.textContent || "").trim(),
-        hasFallbackLink: document.querySelector(".install-link-btn") !== null,
-        tabLabels: [...document.querySelectorAll(".agent-tab[data-install-idx]")].map(b => (b.textContent || "").trim()),
-        versionCount: document.querySelectorAll("#obj-version option").length
-      }))()`);
+        hasCardTab: boolean;
+        cardTabSelected: boolean;
+        cardPanelVisible: boolean;
+        cardMdLen: number;
+        sourcePanelHidden: boolean;
+        treeInsideSourcePanel: boolean;
+        metaRowCount: number;
+        metaTextSnapshot: string;
+      }>(`(() => {
+        const cardTab = document.querySelector('.doc-tab[data-doc-tab="card"]');
+        const cardPanel = document.querySelector("#doc-panel-card");
+        const srcPanel = document.querySelector("#doc-panel-source");
+        const treeEl = document.querySelector("#tree");
+        return {
+          name: (document.querySelector(".detail-name")?.textContent || "").trim(),
+          installCmd: (document.querySelector("#install-cmd")?.textContent || "").trim(),
+          hasFallbackLink: document.querySelector(".install-link-btn") !== null,
+          hasMultiHint: (document.querySelector("#install-panel")?.textContent || "").includes("Multiple upstream mirrors"),
+          tabLabels: [...document.querySelectorAll(".agent-tab[data-install-idx]")].map(b => (b.textContent || "").trim()),
+          versionCount: document.querySelectorAll("#obj-version option").length,
+          hasCardTab: cardTab !== null,
+          cardTabSelected: cardTab?.getAttribute("aria-selected") === "true",
+          cardPanelVisible: cardPanel !== null && !cardPanel.hidden,
+          cardMdLen: (document.querySelector("#card-md")?.textContent || "").trim().length,
+          sourcePanelHidden: srcPanel !== null && srcPanel.hidden,
+          treeInsideSourcePanel: Boolean(srcPanel && treeEl && srcPanel.contains(treeEl)),
+          metaRowCount: document.querySelectorAll(".detail-grid .meta tr").length,
+          metaTextSnapshot: (document.querySelector(".detail-grid .meta")?.textContent || "").trim()
+        };
+      })()`);
 
       if (detailState.installCmd) detailsWithCliCmd += 1;
+      if (detailState.hasCardTab) {
+        v4CardTabCount += 1;
+      }
       const uniqueLabels = new Set(detailState.tabLabels);
       const noDupTabs = uniqueLabels.size === detailState.tabLabels.length;
       const detailOverflow = await checkViewportAndOverflow(1280);
       let tabSwitchOk = true;
       if (detailState.tabLabels.length >= 2) {
-        const beforeCmd = detailState.installCmd;
+        const beforeState = await cdp.eval<{ cmd: string; href: string }>(`(() => ({
+          cmd: (document.querySelector("#install-cmd")?.textContent || "").trim(),
+          href: (document.querySelector(".install-link-btn")?.getAttribute("href") || "").trim()
+        }))()`);
         await cdp.eval(`document.querySelectorAll(".agent-tab[data-install-idx]")[1]?.click()`);
-        const afterCmd = await cdp.eval<string>(`(document.querySelector("#install-cmd")?.textContent || "").trim()`);
-        tabSwitchOk = Boolean(afterCmd) && afterCmd !== beforeCmd;
+        const afterState = await cdp.eval<{ cmd: string; href: string }>(`(() => ({
+          cmd: (document.querySelector("#install-cmd")?.textContent || "").trim(),
+          href: (document.querySelector(".install-link-btn")?.getAttribute("href") || "").trim()
+        }))()`);
+        tabSwitchOk =
+          (Boolean(afterState.cmd) && afterState.cmd !== beforeState.cmd) ||
+          (Boolean(afterState.href) && afterState.href !== beforeState.href);
+      }
+
+      let docTabSwitchOk = !apiHasCard || detailState.hasCardTab;
+      if (detailState.hasCardTab) {
+        docTabSwitchOk =
+          detailState.cardTabSelected &&
+          detailState.cardPanelVisible &&
+          detailState.cardMdLen > 0 &&
+          detailState.sourcePanelHidden &&
+          detailState.treeInsideSourcePanel;
+        if (docTabSwitchOk) {
+          await cdp.eval(`document.querySelector('.doc-tab[data-doc-tab="source"]')?.click()`);
+          const afterSwitch = await cdp.eval<{
+            sourceSelected: boolean;
+            sourceVisible: boolean;
+            cardHidden: boolean;
+            hasTree: boolean;
+            hasMd: boolean;
+            metaRowCount: number;
+            metaTextSnapshot: string;
+            clickableFilePath: string;
+          }>(`(() => {
+            const firstClickable = document.querySelector("#tree .tree-file[data-file-path]");
+            return {
+              sourceSelected: document.querySelector('.doc-tab[data-doc-tab="source"]')?.getAttribute("aria-selected") === "true",
+              sourceVisible: document.querySelector("#doc-panel-source") !== null && !document.querySelector("#doc-panel-source").hidden,
+              cardHidden: document.querySelector("#doc-panel-card") !== null && document.querySelector("#doc-panel-card").hidden,
+              hasTree: document.querySelector("#tree") !== null,
+              hasMd: document.querySelector("#md") !== null,
+              metaRowCount: document.querySelectorAll(".detail-grid .meta tr").length,
+              metaTextSnapshot: (document.querySelector(".detail-grid .meta")?.textContent || "").trim(),
+              clickableFilePath: firstClickable?.getAttribute("data-file-path") || ""
+            };
+          })()`);
+          let fileSwitchOk = true;
+          if (!fileClickChecked && afterSwitch.clickableFilePath) {
+            fileClickChecked = true;
+            await cdp.eval(`document.querySelector("#tree .tree-file[data-file-path]")?.click()`);
+            const fileLoaded = await cdp.waitFor(
+              `(() => {
+                const mdEl = document.querySelector("#md");
+                const txt = (mdEl?.textContent || "").trim();
+                return mdEl?.dataset.loading !== "1" && txt.length > 0;
+              })()`,
+            );
+            const activeAfterClick = await cdp.eval<{ activePath: string; metaText: string }>(`(() => ({
+              activePath: (document.querySelector("#active-file-path")?.textContent || "").trim(),
+              metaText: (document.querySelector(".detail-grid .meta")?.textContent || "").trim()
+            }))()`);
+            fileSwitchOk =
+              fileLoaded &&
+              activeAfterClick.activePath === afterSwitch.clickableFilePath &&
+              activeAfterClick.metaText === detailState.metaTextSnapshot;
+          }
+          const switchOverflow = await checkViewportAndOverflow(1280);
+          docTabSwitchOk =
+            afterSwitch.sourceSelected &&
+            afterSwitch.sourceVisible &&
+            afterSwitch.cardHidden &&
+            afterSwitch.hasTree &&
+            afterSwitch.hasMd &&
+            afterSwitch.metaRowCount === detailState.metaRowCount &&
+            afterSwitch.metaTextSnapshot === detailState.metaTextSnapshot &&
+            fileSwitchOk &&
+            switchOverflow.ok;
+          await cdp.eval(`document.querySelector('.doc-tab[data-doc-tab="card"]')?.click()`);
+        }
       }
 
       const hasInstallOrFallback = Boolean(detailState.installCmd) || detailState.hasFallbackLink;
       record(
         `desktop_detail_${objectId}`,
-        detailReady && Boolean(detailState.name) && hasInstallOrFallback && noDupTabs && tabSwitchOk && detailOverflow.ok,
-        `name="${detailState.name.slice(0, 36)}" tabs=${detailState.tabLabels.length} noDupTabs=${noDupTabs} versions=${detailState.versionCount} overflow=${detailOverflow.scrollWidth}/${detailOverflow.innerWidth}`,
+        detailReady &&
+          Boolean(detailState.name) &&
+          hasInstallOrFallback &&
+          !detailState.hasMultiHint &&
+          noDupTabs &&
+          tabSwitchOk &&
+          docTabSwitchOk &&
+          detailOverflow.ok,
+        `name="${detailState.name.slice(0, 36)}" tabs=${detailState.tabLabels.length} noDupTabs=${noDupTabs} docTabs=${docTabSwitchOk} versions=${detailState.versionCount} overflow=${detailOverflow.scrollWidth}/${detailOverflow.innerWidth}`,
       );
 
       if (!reportPanelChecked) {
@@ -877,6 +1000,13 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
       detailsWithCliCmd > 0,
       `cliCmdRendered=${detailsWithCliCmd}/${detailIds.length}`,
     );
+    if (sawSkillCardApi) {
+      record(
+        "desktop_details_v4_card_tabs",
+        v4CardTabCount > 0 && fileClickChecked,
+        `cardTabs=${v4CardTabCount}/${detailIds.length} fileClickChecked=${fileClickChecked}`,
+      );
+    }
 
     await cdp.navigate(`${targetUrl}/#/connect`);
     const connectReady = await cdp.waitFor('document.querySelector("#connect-mcp-cmd") !== null');

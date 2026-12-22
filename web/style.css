@@ -113,7 +113,18 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .agent-tab.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .install-body { margin-top: 10px; }
 .install-hint { font-size: 13px; color: var(--text-dim); }
-.install-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--text-dim); }
+.install-meta { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--text-dim); }
+.install-inline-note { color: var(--text-faint); }
+.install-inline-note.warn { color: var(--yellow); }
+.install-note-danger { color: #ff7b72; font-weight: 500; }
+.detail-doc-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); margin: 22px 0 0; }
+.doc-tab { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); font-size: 13px; font-weight: 600; padding: 8px 14px; margin-bottom: -1px; cursor: pointer; transition: color .12s, border-color .12s; white-space: nowrap; }
+.doc-tab:hover { color: var(--text); }
+.doc-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.doc-panel { margin-top: 12px; }
+.doc-panel[hidden] { display: none; }
+.doc-file-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-family: var(--mono); font-size: 12px; color: var(--text-faint); }
+.doc-file-bar #active-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .install-link-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; }
 .install-link-btn { display: inline-flex; align-items: center; gap: 6px; background: var(--accent); color: #fff; font-size: 12.5px; font-weight: 600; padding: 6px 13px; border-radius: var(--radius-sm); white-space: nowrap; }
 .install-link-btn:hover { text-decoration: none; opacity: .92; }
@@ -160,7 +171,9 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .mdview code { font-family: var(--mono); font-size: 11px; background: var(--bg-hover); padding: 1px 4px; border-radius: 3px; }
 .mdview pre code { background: none; padding: 0; font-size: inherit; }
 .mdview ul, .mdview ol { padding-left: 18px; margin: 6px 0; }
+.mdview ul ul, .mdview ol ul, .mdview ul ol, .mdview ol ol { margin: 2px 0 4px; }
 .mdview li { margin: 2px 0; }
+.mdview.skill-card-md { max-height: none; }
 .mdview table { border-collapse: collapse; margin: 8px 0; font-size: 11.5px; }
 .mdview th, .mdview td { border: 1px solid var(--border); padding: 4px 8px; }
 .mdview hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
@@ -283,18 +296,6 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .risk-banner.suspicious { background: rgba(248, 81, 73, 0.12); border-color: rgba(248, 81, 73, 0.55); color: #ff7b72; }
 .risk-banner.warning { background: rgba(210, 153, 34, 0.12); border-color: rgba(210, 153, 34, 0.55); color: #e3b341; }
 .copy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.skill-card-panel { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 18px; }
-.skill-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-.skill-card-title { font-size: 14px; font-weight: 700; color: var(--text); margin: 0; }
-.skill-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-.skill-card-sec { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; min-width: 0; }
-.skill-card-sec h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); margin: 0 0 8px; font-weight: 700; }
-.skill-card-dl { margin: 0; display: grid; gap: 6px; font-size: 12.5px; line-height: 1.45; color: var(--text-dim); }
-.skill-card-dl div { min-width: 0; overflow-wrap: anywhere; }
-.skill-card-dl strong { color: var(--text); font-weight: 600; }
-.skill-card-list { margin: 4px 0 0; padding-left: 16px; }
-.skill-card-list li { margin: 2px 0; }
-.skill-card-code { font-family: var(--mono); font-size: 11.5px; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
 
 @media (max-width: 640px) {
   .nav { padding: 10px 14px; gap: 8px 10px; flex-wrap: wrap; }

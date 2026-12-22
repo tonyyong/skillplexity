@@ -35,10 +35,14 @@ import {
   type SinglePassProvider,
 } from "../core/single-pass-extractor.js";
 import {
+  expandSkillHubExclusionAliases,
+  extractSkillHubPair,
   extractStaticFacts,
   filterUserFacingConfigEnvVars,
   isLowTrustMirrorUrl,
   MAX_SUMMARY_CHARS,
+  mergeNullableStars,
+  parseIsoTimestampMs,
   readPackageTextEntriesFromZip,
   resolvePackageZipFile,
   sanitizeCardText,
@@ -634,11 +638,13 @@ export async function runProcessV4(): Promise<void> {
   const takedownObjectIds = new Set<string>(
     takedownRows.map((r) => r.object_id).filter((x): x is string => Boolean(x)),
   );
-  const takedownSourceUrls = new Set<string>(
-    takedownRows
-      .map((r) => r.source_url.trim().replace(/\/+$/, "").toLowerCase())
-      .filter((x) => x.length > 0),
-  );
+  const takedownSourceUrls = new Set<string>();
+  for (const r of takedownRows) {
+    const norm = r.source_url.trim().replace(/\/+$/, "").toLowerCase();
+    if (!norm) continue;
+    takedownSourceUrls.add(norm);
+    for (const alias of expandSkillHubExclusionAliases(r.source_url)) takedownSourceUrls.add(alias);
+  }
   const takedownUrlList = [...takedownSourceUrls];
   const existingSinglepassExclusionRows = existingExclusionRows.filter((r) => r.reason.endsWith("_singlepass"));
   const hasPriorProgress = alreadyDone.size > 0 || existingSinglepassExclusionRows.length > 0;
@@ -708,6 +714,9 @@ export async function runProcessV4(): Promise<void> {
       const norm = (s.url || "").trim().replace(/\/+$/, "").toLowerCase();
       if (!norm) continue;
       if (takedownSourceUrls.has(norm)) return true;
+      for (const alias of expandSkillHubExclusionAliases(s.url || "")) {
+        if (takedownSourceUrls.has(alias)) return true;
+      }
       if (takedownUrlList.some((ex) => norm.startsWith(`${ex}/`))) return true;
     }
     return false;
@@ -1098,7 +1107,40 @@ export async function runProcessV4(): Promise<void> {
       const embedFloat = await geminiClient.embedText(embedText, 768);
       const embedInt8 = quantizeInt8(embedFloat);
 
-      const objectStars = computeObjectStars(sources);
+      const dedupedSrcs: typeof sources = [];
+      const shByPairKey = new Map<string, number>();
+      for (const s of sources) {
+        if (s.platform.trim().toLowerCase() === "skillhub") {
+          const pair = extractSkillHubPair(s.url);
+          if (pair) {
+            const pairKey = `${s.version_id ?? ""}|${pair.baseNs.toLowerCase()}|${pair.slug.toLowerCase()}`;
+            const existingIdx = shByPairKey.get(pairKey);
+            if (existingIdx !== undefined) {
+              const prev = dedupedSrcs[existingIdx];
+              const prevPair = extractSkillHubPair(prev.url);
+              const preferIncoming = Boolean(pair.isClawhubPrefixed && prevPair && !prevPair.isClawhubPrefixed);
+              const mergedDownloads = Math.max(prev.downloads, s.downloads);
+              const mergedStars = mergeNullableStars(prev.stars, s.stars);
+              const mergedFetchedAt =
+                parseIsoTimestampMs(s.fetched_at) > parseIsoTimestampMs(prev.fetched_at)
+                  ? s.fetched_at
+                  : prev.fetched_at;
+              dedupedSrcs[existingIdx] = preferIncoming
+                ? { ...s, url: pair.canonicalUrl, downloads: mergedDownloads, stars: mergedStars, fetched_at: mergedFetchedAt }
+                : { ...prev, url: prevPair?.canonicalUrl ?? prev.url, downloads: mergedDownloads, stars: mergedStars, fetched_at: mergedFetchedAt };
+              continue;
+            }
+            shByPairKey.set(pairKey, dedupedSrcs.length);
+            dedupedSrcs.push({ ...s, url: pair.canonicalUrl });
+            continue;
+          }
+        }
+        dedupedSrcs.push(s);
+      }
+      const dedupedSourceCount = new Set(
+        dedupedSrcs.map((s) => `${s.platform.trim().toLowerCase()}|${s.url}`),
+      ).size;
+      const objectStars = computeObjectStars(dedupedSrcs);
 
       const pipelineMeta = JSON.stringify({
         scannerVersion: SKILL_CARD_SCANNER_VERSION,
@@ -1125,7 +1167,7 @@ export async function runProcessV4(): Promise<void> {
           obj.downloads,
           obj.installs,
           objectStars,
-          obj.source_count,
+          dedupedSourceCount,
           obj.version_count,
           cleanFirstSeen,
           obj.last_updated,
@@ -1203,7 +1245,7 @@ export async function runProcessV4(): Promise<void> {
         }
 
         delSrcs.run(obj.object_id);
-        for (const s of sources) {
+        for (const s of dedupedSrcs) {
           insertSrc.run(
             s.object_id,
             s.version_id,

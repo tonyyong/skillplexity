@@ -40,10 +40,12 @@ import {
   type SinglePassProvider,
 } from "../core/single-pass-extractor.js";
 import {
+  expandSkillHubExclusionAliases,
   extractStaticFacts,
   filterUserFacingConfigEnvVars,
   isLowTrustMirrorUrl,
   MAX_SUMMARY_CHARS,
+  mergeNullableStars,
   readPackageTextEntriesFromZip,
   resolvePackageZipFile,
   sanitizeCardText,
@@ -55,7 +57,7 @@ import {
 import { DEFAULT_V3_DB_PATH, DEMO_DB_PATH } from "../core/db.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
-import { canonicalizeGitHubUrlPath, repairV3Sources } from "./repair-sources.js";
+import { canonicalizeGitHubUrlPath, extractSkillHubPair, repairV3Sources } from "./repair-sources.js";
 import { isUrlExcluded } from "../crawlers/exclusions.js";
 import { isPureMcpServerWrapper } from "../crawlers/relevance.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
@@ -80,6 +82,25 @@ interface LiveExclusions {
   objectIds: Set<string>;
   urls: Set<string>;
   urlList: string[];
+}
+
+function parseCrawlTimestampMs(raw: unknown): number {
+  if (raw instanceof Date) {
+    const t = raw.getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof raw === "string" || typeof raw === "number") {
+    const parsed = Date.parse(String(raw));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function toUtcIsoTimestamp(raw: unknown): string {
+  const ms = parseCrawlTimestampMs(raw);
+  if (ms > 0) return new Date(ms).toISOString();
+  if (typeof raw === "string" || typeof raw === "number") return String(raw);
+  return "";
 }
 
 function normalizeExclusionUrl(raw: string): string {
@@ -123,7 +144,10 @@ function loadLiveExclusions(db: DatabaseSync, optOutPath = OPT_OUT_PATH): LiveEx
     if (r.object_id) objectIds.add(r.object_id);
     if (r.source_url) {
       const nu = normalizeExclusionUrl(r.source_url);
-      if (nu) urls.add(nu);
+      if (nu) {
+        urls.add(nu);
+        for (const alias of expandSkillHubExclusionAliases(r.source_url)) urls.add(alias);
+      }
     }
   }
   return { fingerprints, objectIds, urls, urlList: [...urls] };
@@ -132,7 +156,10 @@ function loadLiveExclusions(db: DatabaseSync, optOutPath = OPT_OUT_PATH): LiveEx
 function isUrlBlockedByExclusions(rawUrl: string, ex: LiveExclusions): boolean {
   const n = normalizeExclusionUrl(rawUrl);
   if (!n) return false;
-  if (ex.urls.has(n) || isUrlExcluded(n, ex.urls)) return true;
+  if (ex.urls.has(n) || isUrlExcluded(rawUrl, ex.urls) || isUrlExcluded(n, ex.urls)) return true;
+  for (const alias of expandSkillHubExclusionAliases(rawUrl)) {
+    if (ex.urls.has(alias)) return true;
+  }
   return ex.urlList.some((u) => n.startsWith(`${u}/`));
 }
 
@@ -189,7 +216,13 @@ function loadOptOutRules(optOutPath = OPT_OUT_PATH): { fingerprints: Set<string>
     if (Array.isArray(entries)) {
       for (const e of entries) {
         if (e.fingerprint) fingerprints.add(e.fingerprint);
-        if (e.sourceUrl) urls.add(e.sourceUrl.trim().replace(/\/+$/, "").toLowerCase());
+        if (e.sourceUrl) {
+          const nu = normalizeExclusionUrl(e.sourceUrl);
+          if (nu) {
+            urls.add(nu);
+            for (const alias of expandSkillHubExclusionAliases(e.sourceUrl)) urls.add(alias);
+          }
+        }
         if (e.objectId) objectIds.add(e.objectId);
       }
     }
@@ -897,7 +930,7 @@ export async function syncIncrementalObjects(opts: {
             downloads: s.githubMeta?.downloads ?? 0,
             stars: s.githubMeta?.stars ?? null,
             license: s.githubMeta?.license ?? null,
-            fetchedAt: String(s.crawledAt),
+            fetchedAt: toUtcIsoTimestamp(s.crawledAt),
           })),
         }));
         const objLegacySkillIds = [...new Set(obj.legacySkillIds.filter(Boolean))];
@@ -987,12 +1020,31 @@ export async function syncIncrementalObjects(opts: {
     const updObjStats = db.prepare(
       "UPDATE objects SET downloads = ?, installs = MAX(installs, ?), stars = ?, source_count = ? WHERE object_id = ?",
     );
-    const updSrcStats = db.prepare(
+    const selExactSrc = db.prepare(
+      `SELECT id, fetched_at
+       FROM object_sources
+       WHERE object_id = ? AND version_id = ? AND lower(platform) = ? AND url = ?`,
+    );
+    const selExistingShSrcs = db.prepare(
+      `SELECT id, url, downloads, stars, fetched_at
+       FROM object_sources
+       WHERE object_id = ? AND version_id = ? AND lower(platform) = 'skillhub'`,
+    );
+    const updSrcStatsById = db.prepare(
       `UPDATE object_sources
        SET downloads = MAX(downloads, ?),
            stars = CASE WHEN ? IS NULL THEN stars WHEN stars IS NULL THEN ? ELSE MAX(stars, ?) END,
-           fetched_at = CASE WHEN ? > fetched_at THEN ? ELSE fetched_at END
-       WHERE object_id = ? AND version_id = ? AND lower(platform) = ? AND url = ?`,
+           fetched_at = ?
+       WHERE id = ?`,
+    );
+    const upgradeSkillHubSrcById = db.prepare(
+      `UPDATE object_sources
+       SET url = ?,
+           raw_id = ?,
+           downloads = MAX(downloads, ?),
+           stars = CASE WHEN ? IS NULL THEN stars WHEN stars IS NULL THEN ? ELSE MAX(stars, ?) END,
+           fetched_at = ?
+       WHERE id = ?`,
     );
     const insRefreshSrc = db.prepare(
       `INSERT INTO object_sources (
@@ -1044,31 +1096,91 @@ export async function syncIncrementalObjects(opts: {
             insRefreshAlias.run(sid, m.objectId, b.matchedVersionId);
           }
           for (const s of b.sources) {
-            const res = updSrcStats.run(
-              s.downloads,
-              s.stars,
-              s.stars,
-              s.stars,
-              s.fetchedAt,
-              s.fetchedAt,
-              m.objectId,
-              b.matchedVersionId,
-              s.platform,
-              s.url,
-            );
-            if (res.changes === 0 && info) {
-              insRefreshSrc.run(
-                m.objectId,
-                b.matchedVersionId,
-                s.platform,
-                s.url,
-                s.rawId,
-                s.author,
+            const exactRow = selExactSrc.get(m.objectId, b.matchedVersionId, s.platform, s.url) as
+              | { id: number; fetched_at: string | null }
+              | undefined;
+            if (exactRow) {
+              const winningFetchedAt =
+                parseCrawlTimestampMs(s.fetchedAt) > parseCrawlTimestampMs(exactRow.fetched_at)
+                  ? s.fetchedAt
+                  : (exactRow.fetched_at ?? s.fetchedAt);
+              updSrcStatsById.run(
                 s.downloads,
                 s.stars,
-                s.license,
-                s.fetchedAt,
+                s.stars,
+                s.stars,
+                winningFetchedAt,
+                exactRow.id,
               );
+              continue;
+            }
+            if (info) {
+              let mergedSkillHub = false;
+              let insertUrl = s.url;
+              if (s.platform === "skillhub") {
+                const pair = extractSkillHubPair(s.url);
+                if (pair) {
+                  insertUrl = pair.canonicalUrl;
+                  const existingShRows = selExistingShSrcs.all(m.objectId, b.matchedVersionId) as {
+                    id: number;
+                    url: string;
+                    downloads: number;
+                    stars: number | null;
+                    fetched_at: string | null;
+                  }[];
+                  const matchRow = existingShRows.find((er) => {
+                    const ep = extractSkillHubPair(er.url);
+                    return (
+                      ep !== null &&
+                      ep.baseNs.toLowerCase() === pair.baseNs.toLowerCase() &&
+                      ep.slug.toLowerCase() === pair.slug.toLowerCase()
+                    );
+                  });
+                  if (matchRow) {
+                    const winningFetchedAt =
+                      parseCrawlTimestampMs(s.fetchedAt) > parseCrawlTimestampMs(matchRow.fetched_at)
+                        ? s.fetchedAt
+                        : (matchRow.fetched_at ?? s.fetchedAt);
+                    const matchPair = extractSkillHubPair(matchRow.url);
+                    if (pair.isClawhubPrefixed && matchPair && !matchPair.isClawhubPrefixed) {
+                      upgradeSkillHubSrcById.run(
+                        pair.canonicalUrl,
+                        s.rawId,
+                        s.downloads,
+                        s.stars,
+                        s.stars,
+                        s.stars,
+                        winningFetchedAt,
+                        matchRow.id,
+                      );
+                    } else {
+                      updSrcStatsById.run(
+                        s.downloads,
+                        s.stars,
+                        s.stars,
+                        s.stars,
+                        winningFetchedAt,
+                        matchRow.id,
+                      );
+                    }
+                    mergedSkillHub = true;
+                  }
+                }
+              }
+              if (!mergedSkillHub) {
+                insRefreshSrc.run(
+                  m.objectId,
+                  b.matchedVersionId,
+                  s.platform,
+                  insertUrl,
+                  s.rawId,
+                  s.author,
+                  s.downloads,
+                  s.stars,
+                  s.license,
+                  s.fetchedAt,
+                );
+              }
             }
           }
         }
@@ -1313,7 +1425,23 @@ export async function syncIncrementalObjects(opts: {
   `);
   const resetPrimaryVer = db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?");
   const selObjSources = db.prepare(
-    "SELECT version_id, platform, url, raw_id, stars, fetched_at FROM object_sources WHERE object_id = ?",
+    "SELECT id, version_id, platform, url, raw_id, downloads, stars, fetched_at FROM object_sources WHERE object_id = ?",
+  );
+  const updExistingSrcStats = db.prepare(
+    `UPDATE object_sources
+     SET downloads = MAX(downloads, ?),
+         stars = CASE WHEN ? IS NULL THEN stars WHEN stars IS NULL THEN ? ELSE MAX(stars, ?) END,
+         fetched_at = ?
+     WHERE id = ?`,
+  );
+  const upgradeExistingSkillHubSrc = db.prepare(
+    `UPDATE object_sources
+     SET url = ?,
+         raw_id = ?,
+         downloads = MAX(downloads, ?),
+         stars = CASE WHEN ? IS NULL THEN stars WHEN stars IS NULL THEN ? ELSE MAX(stars, ?) END,
+         fetched_at = ?
+     WHERE id = ?`,
   );
   const cntVerStmt = db.prepare("SELECT count(*) AS c FROM object_versions WHERE object_id = ?");
   const cntSrcStmt = db.prepare(
@@ -1940,34 +2068,174 @@ export async function syncIncrementalObjects(opts: {
         }
 
         const existingSrcRows = selObjSources.all(targetObjectId) as {
+          id: number;
           version_id: string | null;
           platform: string;
           url: string;
           raw_id: string;
+          downloads: number;
           stars: number | null;
           fetched_at: string | null;
         }[];
-        const existingSrcKeys = new Set(
-          existingSrcRows.map((s) => `${s.version_id ?? ""}|${s.platform.toLowerCase()}|${s.url}`),
-        );
+        const existingSrcByKey = new Map<string, (typeof existingSrcRows)[number]>();
+        const existingShByPairKey = new Map<string, (typeof existingSrcRows)[number]>();
+        for (const es of existingSrcRows) {
+          existingSrcByKey.set(`${es.version_id ?? ""}|${es.platform.toLowerCase()}|${es.url}`, es);
+          if (es.platform.toLowerCase() === "skillhub") {
+            const ep = extractSkillHubPair(es.url);
+            if (ep) {
+              existingShByPairKey.set(`${es.version_id ?? ""}|${ep.baseNs.toLowerCase()}|${ep.slug.toLowerCase()}`, es);
+            }
+          }
+        }
         for (const v of c.versions) {
+          const coalesced: {
+            platform: string;
+            platLower: string;
+            url: string;
+            rawId: string;
+            author: string;
+            downloads: number;
+            stars: number | null;
+            license: string | null;
+            fetchedAt: string;
+            fetchedTs: number;
+            shPair: ReturnType<typeof extractSkillHubPair>;
+          }[] = [];
+          const coalescedShIdx = new Map<string, number>();
           for (const s of v.allSources) {
-            const cleanUrl = canonicalizeGitHubUrlPath(s.url) ?? s.url;
-            const key = `${v.versionId}|${s.platform.toLowerCase()}|${cleanUrl}`;
-            if (existingSrcKeys.has(key)) continue;
-            existingSrcKeys.add(key);
-            insSrc.run(
+            const platLower = s.platform.toLowerCase();
+            const shPair = platLower === "skillhub" ? extractSkillHubPair(s.url) : null;
+            const cleanUrl = shPair ? shPair.canonicalUrl : (canonicalizeGitHubUrlPath(s.url) ?? s.url);
+            const rawId = s.repo ?? s.path;
+            const author = resolveSourceAuthor(s, v.skill);
+            const downloads = s.githubMeta?.downloads ?? 0;
+            const stars =
+              typeof s.githubMeta?.stars === "number" && Number.isFinite(s.githubMeta.stars) && s.githubMeta.stars >= 0
+                ? s.githubMeta.stars
+                : null;
+            const license = s.githubMeta?.license ?? null;
+            const fetchedAt = toUtcIsoTimestamp(s.crawledAt);
+            const fetchedTs = parseCrawlTimestampMs(s.crawledAt);
+            if (shPair) {
+              const pairKey = `${shPair.baseNs.toLowerCase()}|${shPair.slug.toLowerCase()}`;
+              const prevIdx = coalescedShIdx.get(pairKey);
+              if (prevIdx !== undefined) {
+                const prev = coalesced[prevIdx];
+                const preferIncoming = Boolean(
+                  shPair.isClawhubPrefixed && prev.shPair && !prev.shPair.isClawhubPrefixed,
+                );
+                coalesced[prevIdx] = {
+                  ...(preferIncoming
+                    ? { platform: s.platform, platLower, url: cleanUrl, rawId, author, license: license ?? prev.license, shPair }
+                    : prev),
+                  downloads: Math.max(prev.downloads, downloads),
+                  stars: mergeNullableStars(prev.stars, stars),
+                  fetchedAt: fetchedTs > prev.fetchedTs ? fetchedAt : prev.fetchedAt,
+                  fetchedTs: Math.max(prev.fetchedTs, fetchedTs),
+                };
+                continue;
+              }
+              coalescedShIdx.set(pairKey, coalesced.length);
+            }
+            coalesced.push({
+              platform: s.platform,
+              platLower,
+              url: cleanUrl,
+              rawId,
+              author,
+              downloads,
+              stars,
+              license,
+              fetchedAt,
+              fetchedTs,
+              shPair,
+            });
+          }
+          for (const cs of coalesced) {
+            if (cs.shPair) {
+              const shKey = `${v.versionId}|${cs.shPair.baseNs.toLowerCase()}|${cs.shPair.slug.toLowerCase()}`;
+              const existingSh = existingShByPairKey.get(shKey);
+              if (existingSh) {
+                const existingPair = extractSkillHubPair(existingSh.url);
+                const winningFetchedAt =
+                  cs.fetchedTs > parseCrawlTimestampMs(existingSh.fetched_at)
+                    ? cs.fetchedAt
+                    : (existingSh.fetched_at ?? cs.fetchedAt);
+                if (cs.shPair.isClawhubPrefixed && existingPair && !existingPair.isClawhubPrefixed) {
+                  upgradeExistingSkillHubSrc.run(
+                    cs.url,
+                    cs.rawId,
+                    cs.downloads,
+                    cs.stars,
+                    cs.stars,
+                    cs.stars,
+                    winningFetchedAt,
+                    existingSh.id,
+                  );
+                  existingSh.url = cs.url;
+                  existingSh.fetched_at = winningFetchedAt;
+                } else {
+                  updExistingSrcStats.run(
+                    cs.downloads,
+                    cs.stars,
+                    cs.stars,
+                    cs.stars,
+                    winningFetchedAt,
+                    existingSh.id,
+                  );
+                  existingSh.fetched_at = winningFetchedAt;
+                }
+                continue;
+              }
+            }
+            const key = `${v.versionId}|${cs.platLower}|${cs.url}`;
+            const existingRow = existingSrcByKey.get(key);
+            if (existingRow) {
+              const winningFetchedAt =
+                cs.fetchedTs > parseCrawlTimestampMs(existingRow.fetched_at)
+                  ? cs.fetchedAt
+                  : (existingRow.fetched_at ?? cs.fetchedAt);
+              updExistingSrcStats.run(
+                cs.downloads,
+                cs.stars,
+                cs.stars,
+                cs.stars,
+                winningFetchedAt,
+                existingRow.id,
+              );
+              existingRow.fetched_at = winningFetchedAt;
+              continue;
+            }
+            const inserted = insSrc.run(
               targetObjectId,
               v.versionId,
-              s.platform,
-              cleanUrl,
-              s.repo ?? s.path,
-              resolveSourceAuthor(s, v.skill),
-              s.githubMeta?.downloads ?? 0,
-              s.githubMeta?.stars ?? null,
-              s.githubMeta?.license ?? null,
-              String(s.crawledAt),
+              cs.platform,
+              cs.url,
+              cs.rawId,
+              cs.author,
+              cs.downloads,
+              cs.stars,
+              cs.license,
+              cs.fetchedAt,
             );
+            const syntheticRow = {
+              id: Number(inserted.lastInsertRowid),
+              version_id: v.versionId,
+              platform: cs.platform,
+              url: cs.url,
+              raw_id: cs.rawId,
+              downloads: cs.downloads,
+              stars: cs.stars,
+              fetched_at: cs.fetchedAt,
+            };
+            existingSrcByKey.set(key, syntheticRow);
+            if (cs.shPair) {
+              existingShByPairKey.set(
+                `${v.versionId}|${cs.shPair.baseNs.toLowerCase()}|${cs.shPair.slug.toLowerCase()}`,
+                syntheticRow,
+              );
+            }
           }
         }
 

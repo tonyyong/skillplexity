@@ -413,6 +413,123 @@ describe("skillplexity CLI unit tests", () => {
     expect(human.out).not.toContain("unversioned");
     expect(human.out).not.toContain("skillhub install");
   });
+
+  it("handles SkillHub multi-publisher ambiguity, cross-version conflict, 68-char prefixed namespaces, and malformed URLs", async () => {
+    const sameVer = buildSourceInstallOptions(
+      [
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/bob/demo" },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/demo" },
+      ],
+      null,
+    );
+    expect(sameVer).toHaveLength(3);
+    expect(sameVer.every((o) => o.command === null)).toBe(true);
+    expect(new Set(sameVer.map((o) => o.sourceUrl))).toEqual(
+      new Set([
+        "https://skillhub.cn/skills/alice/demo",
+        "https://skillhub.cn/skills/bob/demo",
+        "https://skillhub.cn/skills/demo",
+      ]),
+    );
+
+    const crossVer = buildSourceInstallOptions(
+      [{ versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" }],
+      null,
+      {
+        allSources: [
+          { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+          { versionId: "ver:v2", platform: "skillhub", url: "https://skillhub.cn/skills/bob/demo" },
+        ],
+      },
+    );
+    expect(crossVer).toHaveLength(1);
+    expect(crossVer[0].command).toBeNull();
+    expect(crossVer[0].sourceUrl).toBe("https://skillhub.cn/skills/alice/demo");
+
+    const base60 = "a".repeat(60);
+    const prefixed68 = `clawhub_${base60}`;
+    const orderA = buildSourceInstallOptions(
+      [
+        { versionId: "ver:v1", platform: "skillhub", url: `https://skillhub.cn/skills/${base60}/long-skill` },
+        { versionId: "ver:v1", platform: "skillhub", url: `https://skillhub.cn/skills/${prefixed68}/long-skill` },
+      ],
+      null,
+    );
+    const orderB = buildSourceInstallOptions(
+      [
+        { versionId: "ver:v1", platform: "skillhub", url: `https://skillhub.cn/skills/${prefixed68}/long-skill` },
+        { versionId: "ver:v1", platform: "skillhub", url: `https://skillhub.cn/skills/${base60}/long-skill` },
+      ],
+      null,
+    );
+    for (const opts of [orderA, orderB]) {
+      expect(opts).toHaveLength(1);
+      expect(opts[0].sourceUrl).toBe(`https://skillhub.cn/skills/${prefixed68}/long-skill`);
+      expect(opts[0].publisher).toBe(prefixed68);
+      expect(opts[0].command).toBe("skillhub install long-skill --dir YOUR_SKILLS_DIR");
+    }
+
+    const malformed = buildSourceInstallOptions(
+      [
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn:8443/skills/alice/demo" },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/x/../demo" },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo?foo=bar" },
+      ],
+      null,
+    );
+    expect(malformed).toEqual([]);
+
+    const whitespaceRejected = buildSourceInstallOptions(
+      [
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/bob/demo " },
+        { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/carol/demo\n" },
+        { versionId: "ver:v1", platform: "skillhub", url: " https://skillhub.cn/skills/dave/demo" },
+      ],
+      null,
+    );
+    expect(whitespaceRejected).toHaveLength(1);
+    expect(whitespaceRejected[0].sourceUrl).toBe("https://skillhub.cn/skills/alice/demo");
+    expect(whitespaceRejected[0].command).toBe("skillhub install demo --dir YOUR_SKILLS_DIR");
+
+    const ambigFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("/wiki")) {
+        return new Response(
+          JSON.stringify({ objectId: "obj:ambig", versionId: "ver:v1", frontmatterName: "demo" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          objectId: "obj:ambig",
+          name: "Demo",
+          primaryVersionId: "ver:v1",
+          versions: [{ versionId: "ver:v1", versionLabel: "1.0.0" }, { versionId: "ver:v2", versionLabel: "2.0.0" }],
+          sources: [
+            { versionId: "ver:v1", platform: "skillhub", url: "https://skillhub.cn/skills/alice/demo" },
+            { versionId: "ver:v2", platform: "skillhub", url: "https://skillhub.cn/skills/bob/demo" },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof globalThis.fetch;
+
+    const ambigHuman = await captureRun(["info", "obj:ambig"], { fetch: ambigFetch });
+    expect(ambigHuman.code).toBe(0);
+    expect(ambigHuman.out).toContain("[link-only]");
+    expect(ambigHuman.out).toContain("https://skillhub.cn/skills/alice/demo");
+    expect(ambigHuman.out).not.toContain("skillhub install demo");
+    expect(ambigHuman.out).not.toMatch(/^\s+null$/m);
+
+    const ambigJson = await captureRun(["info", "obj:ambig", "--json"], { fetch: ambigFetch });
+    expect(ambigJson.code).toBe(0);
+    const parsedAmbig = JSON.parse(ambigJson.out) as { installOptions: { command: string | null; sourceUrl: string }[] };
+    expect(parsedAmbig.installOptions).toHaveLength(1);
+    expect(parsedAmbig.installOptions[0].command).toBeNull();
+    expect(parsedAmbig.installOptions[0].sourceUrl).toBe("https://skillhub.cn/skills/alice/demo");
+  });
 });
 
 describe("skillplexity CLI E2E against local demo API server", () => {

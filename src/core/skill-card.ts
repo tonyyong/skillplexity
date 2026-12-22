@@ -3054,36 +3054,55 @@ function extractClawhubTarget(url: string, rawId?: string | null): { owner: stri
   const trimmedUrl = (url || "").trim();
   let isTrustedClawhubHost = trimmedUrl.length === 0;
   if (trimmedUrl && !HOSTILE_URL_CHARS_RE.test(trimmedUrl) && !ENCODED_TRAVERSAL_URL_RE.test(trimmedUrl)) {
-    try {
-      const u = new URL(trimmedUrl);
-      if (u.protocol === "https:" && /^(?:www\.)?clawhub\.ai$/i.test(u.hostname)) {
-        isTrustedClawhubHost = true;
-        const segs = u.pathname.split("/").filter(Boolean);
-        let owner: string | null = null;
-        let slug: string | null = null;
-        if (segs.length === 2 && segs[0]?.toLowerCase() === "skills") {
-          slug = segs[1] ?? null;
-        } else if (segs.length === 2) {
-          owner = segs[0] ?? null;
-          slug = segs[1] ?? null;
-        } else if (segs.length === 3 && segs[1]?.toLowerCase() === "skills") {
-          owner = segs[0] ?? null;
-          slug = segs[2] ?? null;
-        } else if (segs.length >= 1) {
-          slug = segs[segs.length - 1] ?? null;
+    const schemeEnd = trimmedUrl.indexOf("://");
+    const pathStart = schemeEnd > 0 ? trimmedUrl.indexOf("/", schemeEnd + 3) : -1;
+    const hasDotSeg =
+      pathStart >= 0 &&
+      trimmedUrl
+        .slice(pathStart)
+        .split(/[?#]/)[0]
+        .split("/")
+        .some((seg) => seg === "." || seg === "..");
+    if (!hasDotSeg) {
+      try {
+        const u = new URL(trimmedUrl);
+        if (
+          u.protocol === "https:" &&
+          !u.username &&
+          !u.password &&
+          (!u.port || u.port === "443") &&
+          !u.search &&
+          !u.hash &&
+          /^(?:www\.)?clawhub\.ai$/i.test(u.hostname)
+        ) {
+          isTrustedClawhubHost = true;
+          const segs = u.pathname.split("/").filter(Boolean);
+          let owner: string | null = null;
+          let slug: string | null = null;
+          if (segs.length === 2 && segs[0]?.toLowerCase() === "skills") {
+            slug = segs[1] ?? null;
+          } else if (segs.length === 2) {
+            owner = segs[0] ?? null;
+            slug = segs[1] ?? null;
+          } else if (segs.length === 3 && segs[1]?.toLowerCase() === "skills") {
+            owner = segs[0] ?? null;
+            slug = segs[2] ?? null;
+          } else if (segs.length >= 1) {
+            slug = segs[segs.length - 1] ?? null;
+          }
+          const safeOwner =
+            owner &&
+            owner.toLowerCase() !== "skills" &&
+            owner.toLowerCase() !== "unknown" &&
+            SAFE_HANDLE_RE.test(owner)
+              ? owner
+              : null;
+          if (slug && isSafeClawhubSlug(slug)) {
+            return { owner: safeOwner, slug };
+          }
         }
-        const safeOwner =
-          owner &&
-          owner.toLowerCase() !== "skills" &&
-          owner.toLowerCase() !== "unknown" &&
-          SAFE_HANDLE_RE.test(owner)
-            ? owner
-            : null;
-        if (slug && isSafeClawhubSlug(slug)) {
-          return { owner: safeOwner, slug };
-        }
+      } catch {
       }
-    } catch {
     }
   }
   if (!isTrustedClawhubHost) {
@@ -3096,43 +3115,147 @@ function extractClawhubTarget(url: string, rawId?: string | null): { owner: stri
   return { owner: null, slug: null };
 }
 
+export function mergeNullableStars(a: number | null | undefined, b: number | null | undefined): number | null {
+  const na = typeof a === "number" && Number.isFinite(a) && a >= 0 ? a : null;
+  const nb = typeof b === "number" && Number.isFinite(b) && b >= 0 ? b : null;
+  if (na === null) return nb;
+  if (nb === null) return na;
+  return Math.max(na, nb);
+}
+
+const RAW_SKILLHUB_PAGE_RE = /^https:\/\/(?:www\.)?skillhub\.cn(\/[^?#]*)$/i;
+const RAW_SKILLHUB_API_RE = /^https:\/\/api\.skillhub\.cn(\/[^?#]*)$/i;
+const SAFE_SKILLHUB_NS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function isSafeSkillhubSlug(slug: string): boolean {
+  return Boolean(slug && !slug.includes("..") && SAFE_SKILLHUB_NS_RE.test(slug));
+}
+
+export function parseIsoTimestampMs(raw: unknown): number {
+  if (raw instanceof Date) {
+    const t = raw.getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof raw === "string" || typeof raw === "number") {
+    const parsed = Date.parse(String(raw));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+export function extractSkillHubPair(
+  rawUrl: string,
+): { ns: string; baseNs: string; isClawhubPrefixed: boolean; slug: string; canonicalUrl: string } | null {
+  if (!rawUrl || HOSTILE_URL_CHARS_RE.test(rawUrl) || ENCODED_TRAVERSAL_URL_RE.test(rawUrl)) {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  let ns: string | null = null;
+  let slug: string | null = null;
+  const pageMatch = RAW_SKILLHUB_PAGE_RE.exec(trimmed);
+  if (pageMatch) {
+    const rawParts = pageMatch[1].split("/").filter(Boolean);
+    if (rawParts.some((seg) => seg === "." || seg === "..")) return null;
+    if (rawParts.length !== 3 || rawParts[0].toLowerCase() !== "skills") return null;
+    ns = rawParts[1];
+    slug = rawParts[2];
+  } else {
+    const apiMatch = RAW_SKILLHUB_API_RE.exec(trimmed);
+    if (!apiMatch) return null;
+    const rawParts = apiMatch[1].split("/").filter(Boolean);
+    if (rawParts.some((seg) => seg === "." || seg === "..")) return null;
+    if (rawParts.length !== 2) return null;
+    const nsLower = rawParts[0].toLowerCase();
+    if (nsLower === "api" || nsLower === "skills") return null;
+    ns = rawParts[0];
+    slug = rawParts[1];
+  }
+  if (!SAFE_SKILLHUB_NS_RE.test(ns) || !isSafeSkillhubSlug(slug)) return null;
+  const isClawhubPrefixed = /^clawhub_/i.test(ns) && ns.length > "clawhub_".length;
+  const baseNs = isClawhubPrefixed ? ns.slice("clawhub_".length) : ns;
+  return {
+    ns,
+    baseNs,
+    isClawhubPrefixed,
+    slug,
+    canonicalUrl: `https://skillhub.cn/skills/${ns}/${slug}`,
+  };
+}
+
+export function expandSkillHubExclusionAliases(rawUrl: string): string[] {
+  const pair = extractSkillHubPair(rawUrl);
+  if (!pair) return [];
+  const baseLower = pair.baseNs.toLowerCase();
+  const slugLower = pair.slug.toLowerCase();
+  return [
+    `https://skillhub.cn/skills/${baseLower}/${slugLower}`,
+    `https://skillhub.cn/skills/clawhub_${baseLower}/${slugLower}`,
+    `https://api.skillhub.cn/${baseLower}/${slugLower}`,
+    `https://api.skillhub.cn/clawhub_${baseLower}/${slugLower}`,
+  ];
+}
+
 function extractSkillhubTarget(url: string): { ns: string | null; slug: string | null; canonicalUrl: string | null } {
   if (!url || HOSTILE_URL_CHARS_RE.test(url) || ENCODED_TRAVERSAL_URL_RE.test(url)) {
     return { ns: null, slug: null, canonicalUrl: null };
   }
-  try {
-    const u = new URL(url.trim());
-    if (u.protocol !== "https:" || !/^(?:www\.)?skillhub\.cn$/i.test(u.hostname)) {
-      return { ns: null, slug: null, canonicalUrl: null };
-    }
-    const segs = u.pathname.split("/").filter(Boolean);
-    if (segs[0]?.toLowerCase() !== "skills") return { ns: null, slug: null, canonicalUrl: null };
-    let ns: string | null = null;
-    let slug: string | null = null;
-    if (segs.length === 3) {
-      ns = segs[1] ?? null;
-      slug = segs[2] ?? null;
-      if (!ns || !SAFE_HANDLE_RE.test(ns)) return { ns: null, slug: null, canonicalUrl: null };
-    } else if (segs.length === 2) {
-      slug = segs[1] ?? null;
-    } else {
-      return { ns: null, slug: null, canonicalUrl: null };
-    }
-    if (!slug || !isSafeClawhubSlug(slug)) return { ns: null, slug: null, canonicalUrl: null };
-    const canonicalUrl = ns ? `https://skillhub.cn/skills/${ns}/${slug}` : `https://skillhub.cn/skills/${slug}`;
-    return { ns, slug, canonicalUrl };
-  } catch {
+  const pageMatch = RAW_SKILLHUB_PAGE_RE.exec(url.trim());
+  if (!pageMatch) {
     return { ns: null, slug: null, canonicalUrl: null };
   }
+  const segs = pageMatch[1].split("/").filter(Boolean);
+  if (segs.some((seg) => seg === "." || seg === "..")) {
+    return { ns: null, slug: null, canonicalUrl: null };
+  }
+  if (segs[0]?.toLowerCase() !== "skills") {
+    return { ns: null, slug: null, canonicalUrl: null };
+  }
+  let ns: string | null = null;
+  let slug: string | null = null;
+  if (segs.length === 3) {
+    ns = segs[1] ?? null;
+    slug = segs[2] ?? null;
+    if (!ns || !SAFE_SKILLHUB_NS_RE.test(ns)) return { ns: null, slug: null, canonicalUrl: null };
+  } else if (segs.length === 2) {
+    slug = segs[1] ?? null;
+  } else {
+    return { ns: null, slug: null, canonicalUrl: null };
+  }
+  if (!slug || !isSafeSkillhubSlug(slug)) return { ns: null, slug: null, canonicalUrl: null };
+  const canonicalUrl = ns ? `https://skillhub.cn/skills/${ns}/${slug}` : `https://skillhub.cn/skills/${slug}`;
+  return { ns, slug, canonicalUrl };
 }
 
 function extractModelscopeTarget(url: string): { owner: string | null; slug: string | null; canonicalUrl: string | null } {
   if (!url || HOSTILE_URL_CHARS_RE.test(url) || ENCODED_TRAVERSAL_URL_RE.test(url)) {
     return { owner: null, slug: null, canonicalUrl: null };
   }
+  const trimmed = url.trim();
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd > 0) {
+    const pathStart = trimmed.indexOf("/", schemeEnd + 3);
+    if (
+      pathStart >= 0 &&
+      trimmed
+        .slice(pathStart)
+        .split(/[?#]/)[0]
+        .split("/")
+        .some((seg) => seg === "." || seg === "..")
+    ) {
+      return { owner: null, slug: null, canonicalUrl: null };
+    }
+  }
   try {
-    const u = new URL(url.trim());
-    if (u.protocol !== "https:" || !/^(?:www\.)?modelscope\.cn$/i.test(u.hostname)) {
+    const u = new URL(trimmed);
+    if (
+      u.protocol !== "https:" ||
+      u.username ||
+      u.password ||
+      (u.port && u.port !== "443") ||
+      u.search ||
+      u.hash ||
+      !/^(?:www\.)?modelscope\.cn$/i.test(u.hostname)
+    ) {
       return { owner: null, slug: null, canonicalUrl: null };
     }
     const segs = u.pathname.split("/").filter(Boolean);
@@ -3373,42 +3496,79 @@ export function deriveInstallSummaryFromSources(
       });
     } else if (platform === "skillhub") {
       const sh = extractSkillhubTarget(src.url);
-      const key = `skillhub:${sh.canonicalUrl ?? src.url}`;
-      if (seen.has(key)) continue;
+      const pair = extractSkillHubPair(src.url);
+      if (!pair && !sh.slug) continue;
+      const key = pair
+        ? `skillhub:${pair.baseNs.toLowerCase()}/${pair.slug.toLowerCase()}`
+        : `skillhub:${sh.canonicalUrl}`;
+      if (seen.has(key)) {
+        if (pair) {
+          const prevIdx = rawEntries.findIndex(
+            (e) =>
+              e.method.source === "skillhub" &&
+              e.method.sourceUrl &&
+              extractSkillHubPair(e.method.sourceUrl)?.baseNs.toLowerCase() === pair.baseNs.toLowerCase() &&
+              extractSkillHubPair(e.method.sourceUrl)?.slug.toLowerCase() === pair.slug.toLowerCase(),
+          );
+          if (prevIdx >= 0) {
+            rawEntries[prevIdx].downloads = Math.max(rawEntries[prevIdx].downloads, downloads);
+            rawEntries[prevIdx].stars = Math.max(rawEntries[prevIdx].stars, stars);
+            rawEntries[prevIdx].method.matchesPrimaryVersion =
+              rawEntries[prevIdx].method.matchesPrimaryVersion || matchesPrimary;
+            if (pair.isClawhubPrefixed) {
+              const prevPair = extractSkillHubPair(rawEntries[prevIdx].method.sourceUrl ?? "");
+              if (prevPair && !prevPair.isClawhubPrefixed) {
+                rawEntries[prevIdx].method.sourceUrl = pair.canonicalUrl;
+                rawEntries[prevIdx].method.publisher = pair.ns;
+              }
+            }
+          }
+        }
+        continue;
+      }
       seen.add(key);
       const skillhubDir = agentDir ?? "YOUR_SKILLS_DIR";
+      const slug = pair?.slug ?? sh.slug;
+      const cmd = slug ? `skillhub install ${slug} --dir ${skillhubDir}` : null;
+      const method: SkillCardInstallMethod = {
+        source: "skillhub",
+        publisher: pair?.ns ?? sh.ns ?? cleanAuthor,
+        matchesPrimaryVersion: matchesPrimary,
+        command: cmd,
+        sourceUrl: pair?.canonicalUrl ?? sh.canonicalUrl ?? src.url,
+      };
+      if (cmd) {
+        method.cliBootstrap = "Requires SkillHub CLI (https://skillhub.cn/install/skillhub.md)";
+      }
       rawEntries.push({
         isBenchmark,
         isAggregatorOrBackup,
         stars,
         downloads,
-        method: {
-          source: "skillhub",
-          publisher: sh.ns ?? cleanAuthor,
-          matchesPrimaryVersion: matchesPrimary,
-          command: sh.slug ? `skillhub install ${sh.slug} --dir ${skillhubDir}` : null,
-          sourceUrl: sh.canonicalUrl ?? src.url,
-          cliBootstrap: "Requires SkillHub CLI (https://skillhub.cn/install/skillhub.md)",
-        },
+        method,
       });
     } else if (platform === "modelscope") {
       const ms = extractModelscopeTarget(src.url);
       const key = `modelscope:${ms.canonicalUrl ?? src.url}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      const cmd = ms.owner && ms.slug ? `modelscope skills add ${ms.owner}/${ms.slug}` : null;
+      const method: SkillCardInstallMethod = {
+        source: "modelscope",
+        publisher: ms.owner ? ms.owner.replace(/^@/, "") : cleanAuthor,
+        matchesPrimaryVersion: matchesPrimary,
+        command: cmd,
+        sourceUrl: ms.canonicalUrl ?? src.url,
+      };
+      if (cmd) {
+        method.cliBootstrap = "Requires ModelScope CLI (https://modelscope.cn/skills)";
+      }
       rawEntries.push({
         isBenchmark,
         isAggregatorOrBackup,
         stars,
         downloads,
-        method: {
-          source: "modelscope",
-          publisher: ms.owner ? ms.owner.replace(/^@/, "") : cleanAuthor,
-          matchesPrimaryVersion: matchesPrimary,
-          command: ms.owner && ms.slug ? `modelscope skills add ${ms.owner}/${ms.slug}` : null,
-          sourceUrl: ms.canonicalUrl ?? src.url,
-          cliBootstrap: "Requires ModelScope CLI (https://modelscope.cn/skills)",
-        },
+        method,
       });
     } else {
       const key = `${platform}:${src.url}`;
@@ -3430,8 +3590,40 @@ export function deriveInstallSummaryFromSources(
     }
   }
 
-  const hasInstallableNonBenchmark = rawEntries.some((e) => !e.isBenchmark && e.method.command !== null);
-  const nonBenchEntries = hasInstallableNonBenchmark ? rawEntries.filter((e) => !e.isBenchmark) : rawEntries;
+  const skillhubPublishersBySlug = new Map<string, Set<string>>();
+  for (const e of rawEntries) {
+    if (e.method.source !== "skillhub" || !e.method.sourceUrl) continue;
+    const pair = extractSkillHubPair(e.method.sourceUrl);
+    if (!pair) continue;
+    const slugKey = pair.slug.toLowerCase();
+    const set = skillhubPublishersBySlug.get(slugKey) ?? new Set<string>();
+    set.add(pair.baseNs.toLowerCase());
+    skillhubPublishersBySlug.set(slugKey, set);
+  }
+  const disambiguatedRawEntries = rawEntries.map((e) => {
+    if (e.method.source !== "skillhub" || !e.method.sourceUrl) return e;
+    const slug =
+      extractSkillHubPair(e.method.sourceUrl)?.slug ??
+      extractSkillhubTarget(e.method.sourceUrl).slug;
+    if (!slug) return e;
+    const pubs = skillhubPublishersBySlug.get(slug.toLowerCase());
+    if (pubs && pubs.size > 1) {
+      return {
+        ...e,
+        method: {
+          source: e.method.source,
+          publisher: e.method.publisher,
+          matchesPrimaryVersion: e.method.matchesPrimaryVersion,
+          command: null,
+          sourceUrl: e.method.sourceUrl,
+        },
+      };
+    }
+    return e;
+  });
+
+  const hasInstallableNonBenchmark = disambiguatedRawEntries.some((e) => !e.isBenchmark && e.method.command !== null);
+  const nonBenchEntries = hasInstallableNonBenchmark ? disambiguatedRawEntries.filter((e) => !e.isBenchmark) : disambiguatedRawEntries;
   const hasInstallableClean = nonBenchEntries.some((e) => !e.isAggregatorOrBackup && e.method.command !== null);
   const cleanEntriesBase = hasInstallableClean
     ? nonBenchEntries.filter((e) => !e.isAggregatorOrBackup)

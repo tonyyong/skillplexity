@@ -679,7 +679,7 @@ export const MAX_CAPABILITY_CHARS = 200;
 export const MAX_LIMITATIONS_COUNT = 3;
 export const MAX_LIMITATION_CHARS = 200;
 export const MAX_QUICK_START_HINTS_COUNT = 2;
-export const MAX_QUICK_START_HINT_CHARS = 240;
+export const MAX_QUICK_START_HINT_CHARS = 200;
 
 const LEGACY_REMOVED_WARNINGS = new Set([
   "source_zip_missing_locally",
@@ -728,7 +728,7 @@ export function sanitizeCardText(input: string, maxLen = 240): string {
 export function sanitizeQuickStartHint(input: string): string | null {
   if (!input || /[\r\n\0]/.test(input)) return null;
   if (/[A-Za-z]:[\\/]/.test(input) || /(?:^|\s)\\\\/.test(input)) return null;
-  const cleaned = sanitizeCardText(input, 200);
+  const cleaned = sanitizeCardText(input, MAX_QUICK_START_HINT_CHARS);
   if (!cleaned) return null;
   const tokens = tokenizeShellHint(cleaned);
   if (!tokens || hasUnsafeShellTokenUsage(tokens)) return null;

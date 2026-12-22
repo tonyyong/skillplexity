@@ -17,7 +17,7 @@ flowchart LR
     AS["agentskill.sh"]
   end
 
-  subgraph Pipeline["Daily Incremental Pipeline (macOS launchd / CLI)"]
+  subgraph Pipeline["Daily Incremental Pipeline (CLI / Scheduler)"]
     CRAWL["6 Crawlers (Markdown Entry Gate) + Metadata Refresh + Package Backfill + Access Scanner (9 Stages)"]
     STAGING[("crawl-staging.db (Local Staging)")]
     RESOLVE["2-Step Cross-Platform Identity & Version Resolver"]
@@ -30,7 +30,7 @@ flowchart LR
     OBJ[("Optional Object Storage (Private Self-Hosted Only)")]
   end
 
-  subgraph Runtime["Stateless HTTP Server (Cloud Run / Docker)"]
+  subgraph Runtime["Stateless HTTP Server (Docker / Container Host)"]
     BRIDGE["Node HTTP Bridge (AbortSignal + x-forwarded-proto + Body Cap)"]
     LIMIT["Shared Ingress & Provider-Probe Rate Limiter"]
     API["Hono API (/api/objects/*, /objects/*, /browse, /skills/*)"]
@@ -43,7 +43,7 @@ flowchart LR
   subgraph Consumers["Clients & Downstream Services"]
     WEB["skillplexity.com (Browser Users)"]
     AGENTS["AI Coding Agents & CLI (Codex, Claude Code, OpenClaw via MCP / REST / CLI)"]
-    EVAL["Downstream skill-eval (Compat Endpoints)"]
+    EVAL["Downstream Evaluation Integrations (Compat Endpoints)"]
   end
 
   Sources --> CRAWL --> STAGING --> RESOLVE
@@ -62,8 +62,7 @@ flowchart LR
   API --> INSTALL
   API --> SPA
   MCP --> SEARCH
-  MCP --> INSTALL
-  INSTALL -.->|"Fixed-origin metadata checks (GitHub / ClawHub)"| Sources
+  INSTALL -.->|"REST /install only: fixed-origin metadata checks (GitHub / ClawHub)"| Sources
   WEB --> BRIDGE
   AGENTS --> BRIDGE
   EVAL --> BRIDGE
@@ -71,12 +70,12 @@ flowchart LR
 
 ### Design Principles
 
-* **Single Canonical Apex Origin**: Serves the web UI, Skill Lab REST API (`/api/objects/*`), compatibility endpoints (`/objects/*`, `/browse`, `/skills/*`), and remote MCP (`/mcp`) from `https://skillplexity.com` (with `www.skillplexity.com` returning a `308` permanent redirect preserving query strings).
-* **Single-SQLite Source of Truth (Clean-Slate v4)**: One normalized SQLite database (`objects`, `object_versions`, `object_sources`, plus `objects_fts`, `excluded_fingerprints`, `update_reports`, `meta`) stores canonical skill identity (including `downloads`, `installs`, and non-double-counted `stars`), MECE classifications, startup IO fields (`expected_input`, `expected_output`), safety signals, FTS5 full-text index, and Int8-quantized 768d embeddings. `skill-card@1` JSON (embedded on `GET /api/objects/:objectId` for the 1-request Web Detail page) and single-channel Mini Skill Card Markdown (MCP `inspect_skills`) are projected dynamically at read time (< 0.1 ms/card) with zero duplicate cached blobs.
+* **Single Canonical Origin**: Serves the web UI, Skill Lab REST API (`/api/objects/*`), compatibility endpoints (`/objects/*`, `/browse`, `/skills/*`), and remote MCP (`/mcp`) from one canonical HTTPS origin (edge reverse proxies should use `308` permanent redirects on alternate hostnames to preserve `POST /mcp` bodies and query strings).
+* **Single-SQLite Source of Truth (Clean-Slate v4)**: One normalized SQLite database (`objects`, `object_versions`, `object_sources`, `skill_aliases`, `objects_fts`, `excluded_fingerprints`, `update_reports`, `meta`) stores canonical skill identity (including `downloads`, `installs`, and non-double-counted `stars`), MECE classifications, startup IO fields (`expected_input`, `expected_output`), safety signals, FTS5 full-text index, and Int8-quantized 768d embeddings. `skill-card@1` JSON (embedded on `GET /api/objects/:objectId` for the 1-request Web Detail page) and single-channel Mini Skill Card Markdown (MCP `inspect_skills`) are projected dynamically at read time (< 0.1 ms/card) with zero duplicate cached blobs.
 * **Web SPA Architecture (`web/`)**: Hash-routed (`#/`, `#/object/:id`, `#/object/:id/:versionId`, `#/skill/:legacyId`, `#/connect`, `#/install` alias, `#/updates`), auto-localizes EN/ZH (`localStorage` keys `ss-ui-lang`, `ss-theme`), filters by v4 `executionMode` (keeping `?contentType=` backward compat on REST), displays canonical `stars` + `downloads` (never `installs`), renders localized 4-section structured `skill-card@1` cards with safety/quality warning banners (disabling install copy for `suspicious`), and consumes server-projected `skillCard.install.methods` directly.
 * **Primary-Doc Preview & Storage Isolation**: Public deployments serve only the primary skill document (`object_versions.skill_md` / `entry_path`) and read-only package directory inventory (`file_tree`) directly from SQLite — never streaming or unzipping third-party companion files from storage unless `ENABLE_FILE_INSPECTION=true` is explicitly configured. Non-primary `/skills/:id/file` paths fail closed (`403`) before any object-storage read or ZIP extraction.
 * **Single-Pass Offline Ingestion + 2-Stage Online Gemini Search (Zero Legacy AI SDKs)**: Offline Clean-Slate v4 ingestion (`src/pipeline/process-v4.ts`, `src/core/single-pass-extractor.ts`) pairs the local Full-ZIP static scanner and deterministic `detectSkillLanguage()` with a pluggable Single-Pass 1 MB LLM (`glm-5.3-flash` Low default, `thinking: disabled`, `temperature: 0`; or `--provider gemini` fallback) plus `gemini-embedding-2` (`v1beta`, 768d -> 772-byte Int8 BLOB over structured header + `distillSkillMd(skill_md, 5000)`). Online search uses `gemini-embedding-2` Stage 1 recall + `gemini-decision-2` (`v1beta/decisions`, zero output tokens) for Stage 2 precision reranking and abstention (plus rare version-lineage resolution). See [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md) for the complete input/output specification.
-* **Zero-DB Structured Access Telemetry & Issue Reporting**: `src/server/telemetry.ts` emits single-line Cloud Logging JSON events (`logType: "skillplexity_event"`) across Web SPA (`POST /api/events` + `X-Skillplexity-Channel: web`), CLI (`skillplexity-cli`), REST API, and Remote MCP (`/mcp`) without writing to the read-only SQLite image or storing raw IP/PII. Skill detail pages include a structured bilingual "Report issue" panel that records the report category and opens a pre-filled GitHub Issue form.
+* **Zero-DB Structured Access Telemetry & Issue Reporting**: `src/server/telemetry.ts` emits single-line structured JSON events (`logType: "skillplexity_event"`) to `stdout` (and optional `TELEMETRY_LOG_PATH`) across Web SPA (`POST /api/events` + `X-Skillplexity-Channel: web`), CLI (`skillplexity-cli`), REST API, and Remote MCP (`/mcp`) without writing to the read-only SQLite image or storing raw IP/PII. Skill detail pages include a structured bilingual "Report issue" panel that records the report category and opens a pre-filled GitHub Issue form.
 
 ---
 
@@ -93,13 +92,13 @@ sequenceDiagram
 
   U->>S: GET /api/objects/search?q=...&market=...&accessTier=...&page=1
   alt Empty query (Browse Mode)
-    S->>SQL: Indexed SQL query + Facet EXISTS + Sort
-    SQL-->>S: Exact total + Page rows (< 5 ms)
+    S->>SQL: Visible ID scan + 500-ID chunk hydration + in-memory filter & sort (downloads / recent)
+    SQL-->>S: Exact total + Page rows
     S-->>U: 200 JSON (mode: browse)
   else Keyword / Semantic Query (Hybrid Mode)
     S->>LRU: Lookup normalized (query + filters) session
     alt Cache miss (Stage 1 Recall, < 5 ms local + 1 embed call)
-      S->>SQL: Apply structured filters (Category, Market, Asset, Philosophy, Access Tier, Language, UpdatedWithin)
+      S->>SQL: In-memory filter (executionMode/contentType, Market, Asset, Philosophy, Access Tier, Auth Tier, Language, UpdatedWithin)
       S->>SQL: 768d Int8 cosine similarity (floor >= 0.42) + reverse structured entity boost (+0.06 on name/dataProviders/envVars)
       S->>LRU: Score-sorted pool P (up to 500, zero cross-lingual FTS5 bias)
     end
@@ -120,40 +119,43 @@ sequenceDiagram
 
 * **No Unstructured Code Noise**: Only deduplicated structured fields (`name`, `summary`, `expected_input`, `capabilities`, readable `markets`/`asset_classes`/`investment_philosophy`, `data_providers`, `env_vars`, execution profile) and structure-preserving distilled `SKILL.md` (`distillSkillMd(skill_md, 5000)`) are embedded — raw Python/JS helper files and install boilerplate are never dumped into the search index.
 * **Cross-Lingual Recall Without FTS5 Bias**: Online Stage 1 ranks purely by multilingual `gemini-embedding-2` cosine similarity (hard-excluding `security_status = 'suspicious'` and `implementation_quality = 'stub_or_mock'`) plus a lightweight reverse structured-entity boost (`+0.06` when the query explicitly names a skill's `dataProviders`, `envVars`, or exact title/slug with word-boundary matching), preventing monolingual CJK lexical overlap from evicting English-authored skills out of Window 1.
-* **Progressive Lazy Verification**: Page 1 verifies the top window (50 candidates) from the 500-item recall pool in a single `gemini-decision-2` prefill call (~10k–12k tokens, 0 output tokens). Stage 2 formats compact high-signal card facts (`mode`, `data`, `scripts`, `impl`, `access`, `lang`, `mkt`, `asset`, `phil`, `trade`, `providers`, `env`, `summary`, `in`, top-5 `cap`, top-3 `lim`, plus `md:` from `distillSkillMd(skill_md, 300)`) so `gemini-decision-2` enforces compound-workflow specialists, sub-sector quantitative metrics vs. qualitative parent-sector essays, explicit query-stated market filters, and negative `limitations`. Match gating uses raw `likelihood >= 0.68` exclusively. Additional windows are fetched progressively while `verified.length < neededEnd` (capped at `3` Decision calls per search, stopping immediately on `0` survivors in Window 1 or on `0` survivors in a later window). Post-Match ordering computes `rankScore = likelihood + queryLanguageBoost (+0.02) + githubStarsBoost (0.02 * log10(1 + stars) / (log10(1 + stars) + 2.5), < 0.02) - penalties (doc_code_mismatch -0.10, unavailable -0.08, uninspected -0.03)` while preserving raw `likelihood` and exposing optional `demotedReason`. On abstention (`0` survivors in Window 1), top sub-threshold `nearMatches` + `abstentionHint` are returned.
+* **Progressive Lazy Verification**: Page 1 verifies the top window (50 candidates) from the 500-item recall pool in a single `gemini-decision-2` prefill call (~10k–12k tokens, 0 output tokens). Stage 2 formats compact high-signal card facts (`mode`, `data`, `scripts`, `impl`, `access`, `lang`, `mkt`, `asset`, `phil`, `trade`, `providers`, `env`, `summary`, `in`, top-5 `cap`, top-3 `lim`, plus `md:` from `distillSkillMd(skill_md, 300)`) so `gemini-decision-2` enforces compound-workflow specialists, sub-sector quantitative metrics vs. qualitative parent-sector essays, explicit query-stated market filters, and negative `limitations`. Match gating uses raw `likelihood >= 0.68` exclusively. Additional windows are fetched progressively while `verified.length < neededEnd` (capped at `3` Decision calls per search, stopping immediately on `0` survivors in Window 1; on a later window with `0` survivors, it stops early only when `decisionCalls >= 2`, `verified.length >= min(3, neededEnd)`, or the pool is exhausted). Post-Match ordering computes `rankScore = likelihood + queryLanguageBoost (+0.02) + githubStarsBoost (0.02 * log10(1 + stars) / (log10(1 + stars) + 2.5), < 0.02) - penalties (doc_code_mismatch -0.10, unavailable -0.08, uninspected -0.03)` while preserving raw `likelihood` and exposing optional `demotedReason`. On abstention (`0` survivors in Window 1), top sub-threshold `nearMatches` + `abstentionHint` are returned.
 * **Offline Fallback**: If `GEMINI_API_KEY` is unset or temporarily unavailable, search automatically degrades to filtered SQLite FTS5 BM25 ranking (still hard-excluding `suspicious` and `stub_or_mock`; `tokenizeForFts` keeps technical ASCII identifiers intact while splitting CJK runs into overlapping bigrams with zero native SQLite extensions).
 
 ---
 
-## 3. Classification & 4-Tier Access Model (Clean-Slate v4 Single-Pass & Legacy v3.5)
+## 3. Classification & 4-Tier Access Model (Clean-Slate v4 Single-Pass)
 
-Clean-Slate v4 (`src/pipeline/daily-refresh.ts`, `src/pipeline/process-v4.ts`, and `src/pipeline/migrate-v4.ts`) uses the Single-Pass 1 MB LLM (`glm-5.3-flash` Low default / Gemini `gemini-3.5-flash-lite` fallback, 22 JSON keys) described in [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md). For reference, the legacy v3.5 classification helper (`src/core/decision-questions.ts`) defines the masked Bayesian 4-tier access matrix (`is_investment >= 0.50 AND is_substantive >= 0.40`).
+Clean-Slate v4 (`src/pipeline/daily-refresh.ts`, `src/pipeline/process-v4.ts`, and `src/pipeline/migrate-v4.ts`) uses a deterministic Stage 0 full-ZIP static scanner + `detectSkillLanguage()` paired with a Single-Pass 1 MB LLM (`glm-5.3-flash` Low default / Gemini `gemini-3.5-flash-lite` fallback, 22 JSON keys). See [`ai-pipeline-and-models.md`](./ai-pipeline-and-models.md) for the exact prompt/guardrail specification and [`data-schema.md`](./data-schema.md) for column definitions.
 
 ```mermaid
 flowchart TD
-  IN["Skill Evidence Input (SKILL.md + File Tree + Missing-File Check + Env Vars)"]
-  DEC["Single-Pass gemini-decision-2 Call (v3.5)"]
-  GATE{"Admission Gate: is_investment >= 0.50 AND is_substantive >= 0.40"}
-  PURGE["Purge & Record in excluded_fingerprints"]
-  DIM["Extract Core Dimensions"]
-  TIER["Masked Bayesian Joint Argmax -> 4-Tier accessTier"]
-  FALLBACK["Zero-Blank Guarantees: Markets -> GLOBAL fallback, Philosophy -> Neutral"]
-  STORE["UPSERT into objects + object_facets + objects_fts"]
+  IN["Stage 0: Full-ZIP Static Scan + Language Detect + <=1 MB Packer"]
+  GATE{"Pre-LLM Entry Gates: non-raw-code entry (all v4 pipelines); >=80 chars & non-MCP-wrapper (daily-refresh)"}
+  EXCL["Record in excluded_fingerprints"]
+  LLM["Single-Pass 1 MB LLM (22 JSON keys)"]
+  ADM{"Admission Gate: isInvestment AND isSubstantive (always on in daily-refresh; --filter-admission in process-v4/migrate-v4)"}
+  GUARD["Deterministic Post-Guardrails + computeAccessTier6Cell() + deriveLegacyAuthTier()"]
+  STORE["UPSERT into objects + object_versions + object_sources + objects_fts"]
 
-  IN --> DEC --> GATE
-  GATE -->|No| PURGE
-  GATE -->|Yes| DIM --> TIER --> FALLBACK --> STORE
+  IN --> GATE
+  GATE -->|No| EXCL
+  GATE -->|Yes| LLM --> ADM
+  ADM -->|No| EXCL
+  ADM -->|Yes| GUARD --> STORE
 ```
 
-### Unified 4-Tier External Access Tier Matrix (Credentials × Third-Party Service Tier)
+### Unified 4-Tier External Access Tier Matrix (`computeAccessTier6Cell`)
 
-Skillplexity itself is completely free; `accessTier` describes only what **external third-party API keys, accounts, or paid data plans** a skill relies on. Instead of independent access-gate fields that can contradict each other, Skillplexity scores two orthogonal atomic questions (credential requirement `∈ {none, optional, required}` and external service tier `∈ {free, freemium, paid}`) and computes the maximum joint probability over the 6 legally valid cells (masking out the 3 impossible cells):
+Skillplexity itself is completely free; `accessTier` describes only what **external third-party API keys, accounts, or paid data plans** a skill relies on. Clean-Slate v4 maps `credentialRequirement` (`none | optional | required`) × `serviceTier` (`free | freemium | paid`) deterministically via `computeAccessTier6Cell()` (plus static paywall guard, which always forces `paid`, and `upgradeAccessTierFromCredentials()`, which upgrades the tier to at least `free_with_key` or the credential's higher tier whenever a required credential is present) and derives legacy `auth_tier` via `deriveLegacyAuthTier(accessTier, credentials)` (any required credential or `access_tier` in `{free_with_key, paid}` → `yes`; else `access_tier === "freemium"` or any optional credential → `optional`; else → `no`):
 
 | Credential Requirement \ External Service Tier | `free` | `freemium` | `paid` |
 | :--- | :--- | :--- | :--- |
-| **`none`** (no key/login) | **`free`** (`auth_tier=no`) | *(masked — illegal)* | *(masked — illegal)* |
-| **`optional`** (keyless core + optional key) | **`free_with_key`** (`auth_tier=optional`) | **`freemium`** (`auth_tier=optional`) | *(masked — illegal)* |
-| **`required`** (key/login/subscription required) | **`free_with_key`** (`auth_tier=yes`) | **`freemium`** (`auth_tier=yes`) | **`paid`** (`auth_tier=yes`) |
+| **`none`** (no key/login) | **`free`** | **`free`** *(unless static paywall)* | **`free`** *(unless static paywall)* |
+| **`optional`** (keyless core + optional key) | **`free_with_key`** | **`freemium`** | **`free_with_key`** *(unless static paywall)* |
+| **`required`** (key/login/subscription required) | **`free_with_key`** | **`freemium`** | **`paid`** |
+
+*(Legacy v3.5 compatibility helper `src/core/decision-questions.ts` remains solely for unit tests and `extractEnvVarNames`, using `is_investment >= 0.50 AND is_substantive >= 0.40` and no specific philosophy `>= 0.55`.)*
 
 ### Multi-Dimensional Taxonomy
 
@@ -179,9 +181,9 @@ flowchart TD
   S1A{"1a. Same canonical sourceKey (platform + stable listing ID)?"}
   S1B{"1b. Same cleanPackageSha256 (author files only) or skillMdSha256?"}
   S1C{"1c. Exact normalized upstream/homepage URL match?"}
-  S2A["2a. Cross-Platform Recall: shared non-boilerplate file SHA, frontmatter.name, or embedding cosine >= 0.92 + file-tree overlap"]
+  S2A["2a. Cross-Platform Recall: shared non-boilerplate file SHA, frontmatter.name, exact homepageUrl, or embedding cosine >= 0.92 + file-tree overlap (cap 3 candidates)"]
   S2B{"2b. gemini-decision-2 Lineage Gate: same_skill_lineage >= 0.92?"}
-  MERGE["Attach as Version of Existing Object + Re-elect Primary Version (semver > lineage hint > file count > downloads > published_at)"]
+  MERGE["Attach as Version of Existing Object + Re-elect Primary Version (semver > lineage hint > author file count > stars*5+downloads > stars > downloads > published_at)"]
   NEW["Create New Canonical Skill Object"]
 
   CAND --> S1A
@@ -195,7 +197,7 @@ flowchart TD
   S2B -->|No| NEW
 ```
 
-* **`cleanPackageSha256`**: Strips platform-injected wrappers (`_meta.json`, `_skillhub_meta.json`, `skill-card.md`, `.DS_Store`, `__MACOSX/`) before hashing, so identical skill packages hosted on GitHub, ClawHub, and SkillHub always collapse to one version hash.
+* **`cleanPackageSha256`**: Strips platform-injected wrappers (`_meta.json`, `_skillhub_meta.json`, `skill-card.md`, `.DS_Store`, `thumbs.db`, `__MACOSX/`) before hashing, so identical skill packages hosted on GitHub, ClawHub, and SkillHub always collapse to one version hash.
 * **Version-Scoped Source Provenance & Integrity Gates**: `src/pipeline/daily-refresh.ts` deduplicates `object_sources` inserts by `(version_id, platform, url)`, collapses SkillHub `clawhub_<handle>` / `<handle>` alias pairs (preferring the `clawhub_`-prefixed canonical URL and merging stats monotonically/chronologically), normalizes unsafe GitHub path characters, preserves existing `is_primary` flags on non-winning version upserts, and runs `repairV3Sources()` + `auditV3Db()` at the end of every refresh so `objects.source_count` stays synchronized with distinct `(platform, url)` listings, duplicate same-repo GitHub entries per version are collapsed to the best installable/pinned path, and primary versions always remain linked to active sources. In native install projection (`skill-card@1` and `packages/cli`), SkillHub URLs are parsed strictly (rejecting nonstandard ports, credentials, query/hash, and dot traversal) and slugs shared by multiple SkillHub publishers across any tracked version downgrade to link-only (`command: null`).
 * **No Suspect Merges & `same-skill-md` Slug Guard**: Deterministic `same-skill-md` matching refuses to merge distinct non-generic skill directory slugs with low author file-tree overlap (`authorFilePathJaccard < 0.2`), and cross-platform version linking requires deterministic proof (Step 1) or high-confidence Decision API lineage confirmation (`>= 0.92`, Step 2), eliminating false merges across unrelated skills.
 
@@ -207,6 +209,7 @@ flowchart TD
 erDiagram
   objects ||--o{ object_versions : has
   objects ||--o{ object_sources : listed_on
+  objects ||--o{ skill_aliases : resolves
   objects ||--|| objects_fts : indexed_in
 
   objects {
@@ -280,6 +283,17 @@ erDiagram
     TEXT generated_at
     TEXT report_json
   }
+
+  skill_aliases {
+    TEXT skill_id PK
+    TEXT object_id FK
+    TEXT version_id
+  }
+
+  meta {
+    TEXT key PK
+    TEXT value
+  }
 ```
 
 ---
@@ -301,13 +315,19 @@ sequenceDiagram
   Agent->>Server: search_skills(query) / GET /api/objects/search?q=...&market=US&accessTier=free&authTier=no
   Server->>DB: Shared rate-limit check -> Hybrid or FTS5 search
   Server-->>Agent: Ranked shortlist (objectId, primary versionId, taxonomy)
-  Agent->>Server: inspect_skills / GET /api/objects/:objectId/install?versionId=...&agent=...
-  Server->>DB: Strict canonical (objectId, versionId) lookup + exclusion check + version-scoped object_sources
-  alt Positive 5m cache miss & eligible GitHub/ClawHub target
-    Server->>Upstream: Fixed-origin HTTPS metadata check (no redirects, <= 2 probes, 3s deadline)
-    Upstream-->>Server: Commit/path or owner/slug/version verification
+  alt MCP inspect_skills (0 upstream network calls)
+    Agent->>Server: inspect_skills(objectIds, agent)
+    Server->>DB: Local canonical lookup + exclusion check
+    Server-->>Agent: Real-time 4-section Mini Skill Card Markdown
+  else REST /api/objects/:objectId/install (on-demand live verification)
+    Agent->>Server: GET /api/objects/:objectId/install?versionId=...&agent=...
+    Server->>DB: Strict canonical (objectId, versionId) lookup + exclusion check + version-scoped object_sources
+    alt Positive 5m in-memory cache miss & eligible GitHub/ClawHub target
+      Server->>Upstream: Fixed-origin HTTPS metadata check (no redirects, <= 2 probes, 3s deadline)
+      Upstream-->>Server: Commit/path or owner/slug/version verification
+    end
+    Server-->>Agent: verified (argv[]), link_only (sourceUrl), or unavailable + Cache-Control: no-store
   end
-  Server-->>Agent: verified (argv[]), link_only (sourceUrl), or unavailable + Cache-Control: no-store
   Agent->>User: Show publisher, sourceUrl, version, access requirements, target & ask consent
   alt User approves & local CLI available
     Agent->>Upstream: Run validated argv without shell (upstream provider supplies files)
@@ -324,6 +344,6 @@ sequenceDiagram
 | **Companion file isolation** | `src/server/api.ts` serves the primary entry document (`entry_path` / `SKILL.md`) directly from SQLite without touching storage, and guards non-primary `/skills/:id/file` paths before any storage read or ZIP extraction. | Non-primary companion files return `403` publicly unless `ENABLE_FILE_INSPECTION=true`. `/health` exposes `fileInspectionEnabled` so `web/app.js` renders companion tree rows read-only when disabled. |
 | **Web security headers & anti-scraping quotas** | `src/server/api.ts` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and SPA `Content-Security-Policy`; bounds search page depth (`<= 10`), query length (`<= 300`), and per-request Decision calls (`<= 3`); coalesces concurrent searches; caches `/browse/facets`; and applies per-client read quotas plus a global Gemini search budget guard with automatic FTS5 fallback. | Prevents deep-page Gemini cost amplification and unthrottled scraping while preserving responsive degraded search. |
 | **Canonical resolution & takedown checks** | `src/server/install.ts` queries `objects` + `object_versions` directly without legacy fallbacks, queries `object_sources` strictly by `(object_id, version_id)`, and rechecks `excluded_fingerprints` + `data/opt-out-sources.json` before serving cached evidence. | Distinguishes `unknown_object` vs `unknown_version` (`404`). Never substitutes another version or falls back across versions. |
-| **SSRF-safe provider verification** | Fixed HTTPS origins (`api.github.com`, `clawhub.ai`), `redirect: "manual"`, 64 KB response cap, max 2 probes per request, 3 s deadline, strict argument validation (no `-` option injection, traversal, globs, or credentials). | Bounded 5-minute positive-only in-memory cache (512 entries); probe timeouts/429/5xx downgrade to `check_failed` without marking permanent removal. |
-| **Shared ingress & probe quotas** | `src/server/rate-limit.ts` applies a shared sliding-window bucket across `/objects/search`, `/api/objects/search`, and `/mcp` plus a separate provider-probe bucket (`429` + `Retry-After`). | In-process per Cloud Run instance; complement with Cloudflare edge rate rules on `/api/*` and `/mcp`. |
+| **SSRF-safe provider verification** | Fixed HTTPS origins (`api.github.com`, `clawhub.ai`), `redirect: "manual"`, 64 KB response cap, max 2 probes per request, 3 s deadline, strict argument validation (no `-` option injection, traversal, globs, or credentials). Only triggered on REST `/install`; MCP `inspect_skills` performs zero upstream HTTP calls. | Bounded 5-minute positive-only in-memory cache (512 entries, never persisted to read-only SQLite); probe timeouts/429/5xx downgrade to `check_failed` without marking permanent removal. |
+| **Shared ingress & probe quotas** | `src/server/rate-limit.ts` applies a shared `120/min` ingress bucket across search-mode `/objects/search`, `/api/objects/search`, `/mcp`, and `/[api/]objects/:objectId/install`, a separate `30/min` provider-probe bucket, and a `240/min` catalog-read bucket (`429` + `Retry-After`). | In-process per container instance; complement with reverse-proxy or edge rate rules on `/api/*` and `/mcp`. |
 | **MCP transport & HTTP bridge** | `src/server/mcp.ts` uses `@modelcontextprotocol/sdk` Streamable HTTP in stateless JSON mode; `src/server/api.ts` excludes `/mcp` from wildcard `cors()` and enforces Origin allowlists + `Mcp-Session-Id` exposure; `src/server/index.ts` forwards `x-forwarded-proto`, multi-value headers, and client disconnect `AbortSignal`. | Both `search_skills` (compact triage JSON omitting routine `installReadiness` & `liveTrading: "unverified"`) and `inspect_skills` (de-noised 4-section Mini Skill Card Markdown projected live from canonical v4 columns with `downloads` + `stars`, `expectedInput`/`expectedOutput`, `investmentPhilosophy`, primary-only install commands) return single-channel `content[0].text` only (no `structuredContent` duplication) and strip file manifests, `zip_key`, internal scanner evidence, and raw `SKILL.md`. |

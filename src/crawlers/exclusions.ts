@@ -12,6 +12,7 @@ const DEFAULT_OPT_OUT_PATH = path.join(MODULE_ROOT, "data/opt-out-sources.json")
 
 interface OptOutEntry {
   objectId?: string;
+  skillId?: string;
   fingerprint?: string;
   sourceUrl?: string;
 }
@@ -61,7 +62,14 @@ export function loadExcludedCatalogLookup(
       const entries = JSON.parse(fs.readFileSync(optOutPath, "utf8")) as OptOutEntry[];
       if (Array.isArray(entries)) {
         for (const e of entries) {
-          if (e.fingerprint) fingerprints.add(e.fingerprint);
+          if (e.fingerprint) {
+            fingerprints.add(e.fingerprint);
+            if (e.fingerprint.startsWith("skill:")) {
+              const sid = e.fingerprint.slice(6).trim();
+              if (sid) optedOutSkillIds.add(sid);
+            }
+          }
+          if (e.skillId) optedOutSkillIds.add(e.skillId);
           const u = normalizeExclusionUrl(e.sourceUrl);
           if (u && e.sourceUrl) {
             urls.add(u);
@@ -98,11 +106,15 @@ export function loadExcludedCatalogLookup(
             for (const alias of expandSkillHubExclusionAliases(r.source_url)) urls.add(alias);
           }
         }
-        if (r.object_id && r.reason?.startsWith("takedown:")) {
+        if (r.object_id && /takedown|opt-out/i.test(r.reason ?? "")) {
           objectIds.add(r.object_id);
         }
-        if (r.skill_id && r.reason?.startsWith("takedown:")) {
+        if (r.skill_id && /takedown|opt-out/i.test(r.reason ?? "")) {
           optedOutSkillIds.add(r.skill_id);
+        }
+        if (r.fingerprint && r.fingerprint.startsWith("skill:") && /takedown|opt-out/i.test(r.reason ?? "")) {
+          const sid = r.fingerprint.slice(6).trim();
+          if (sid) optedOutSkillIds.add(sid);
         }
       }
 
@@ -115,6 +127,15 @@ export function loadExcludedCatalogLookup(
             .all(...ids) as { skill_id: string | null }[];
           for (const vr of verRows) {
             if (vr.skill_id) optedOutSkillIds.add(vr.skill_id);
+          }
+        } catch {
+        }
+        try {
+          const aliasRows = db
+            .prepare(`SELECT skill_id FROM skill_aliases WHERE object_id IN (${placeholders})`)
+            .all(...ids) as { skill_id: string | null }[];
+          for (const ar of aliasRows) {
+            if (ar.skill_id) optedOutSkillIds.add(ar.skill_id);
           }
         } catch {
         }

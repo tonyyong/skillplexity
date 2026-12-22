@@ -15,6 +15,7 @@ const DEFAULT_OPT_OUT_PATH = path.join(MODULE_ROOT, "data/opt-out-sources.json")
 
 export interface OptOutRecord {
   objectId: string;
+  skillId?: string;
   fingerprint: string;
   sourceUrl: string;
   reason: string;
@@ -204,6 +205,47 @@ export function executeTakedown(opts: {
           objectId,
           fingerprint: `url:${u}`,
           sourceUrl: u,
+          reason: opts.reason,
+          addedAt: nowIso,
+        });
+      }
+
+      const objSkillIds = new Set<string>();
+      for (const v of versions) {
+        if (v.skill_id) objSkillIds.add(v.skill_id);
+      }
+      if (hasSkillAliases) {
+        const aliasRows = db
+          .prepare("SELECT skill_id FROM skill_aliases WHERE object_id = ?")
+          .all(objectId) as { skill_id: string | null }[];
+        for (const ar of aliasRows) {
+          if (ar.skill_id) objSkillIds.add(ar.skill_id);
+        }
+      }
+      if (hasLegacyIdMap) {
+        const legRows = db
+          .prepare("SELECT skill_id FROM legacy_id_map WHERE object_id = ?")
+          .all(objectId) as { skill_id: string | null }[];
+        for (const lr of legRows) {
+          if (lr.skill_id) objSkillIds.add(lr.skill_id);
+        }
+      }
+
+      for (const sid of objSkillIds) {
+        insExcluded.run(
+          `skill:${sid}`,
+          objectId,
+          sid,
+          obj.name,
+          primaryUrl,
+          `takedown:${opts.reason}`,
+          nowIso,
+        );
+        newOptOuts.push({
+          objectId,
+          skillId: sid,
+          fingerprint: `skill:${sid}`,
+          sourceUrl: primaryUrl,
           reason: opts.reason,
           addedAt: nowIso,
         });

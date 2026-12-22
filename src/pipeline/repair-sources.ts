@@ -1082,16 +1082,65 @@ async function resolveLegacyClawHubHandles(
   return out;
 }
 
-async function resolveVerifiedGithubPins(db: DatabaseSync, token: string): Promise<Map<number, string>> {
-  const rows = db
-    .prepare(
-      `SELECT s.id, s.url, v.skill_md_sha256, v.file_tree_json
-       FROM object_sources s
-       JOIN object_versions v ON v.version_id = s.version_id
-       WHERE s.platform IN ('skillssh', 'agentskill')
-         AND v.skill_md_sha256 IS NOT NULL`,
-    )
-    .all() as { id: number; url: string; skill_md_sha256: string; file_tree_json: string }[];
+export async function resolveVerifiedGithubPins(
+  db: DatabaseSync,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Map<number, string>> {
+  const isV4 = isV4CleanDb(db);
+  const verCols = new Set(
+    (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+  );
+  const hasEntryPathCol = verCols.has("entry_path");
+  const entrySelect = hasEntryPathCol ? "v.entry_path" : "NULL AS entry_path";
+  const rows = isV4
+    ? (
+        db
+          .prepare(
+            `SELECT s.id, s.url, v.skill_md, v.file_tree, ${entrySelect}
+             FROM object_sources s
+             JOIN object_versions v ON v.version_id = s.version_id
+             WHERE s.platform IN ('skillssh', 'agentskill')
+               AND v.skill_md IS NOT NULL
+               AND trim(v.skill_md) != ''`,
+          )
+          .all() as {
+          id: number;
+          url: string;
+          skill_md: string;
+          file_tree: string;
+          entry_path: string | null;
+        }[]
+      ).map((r) => ({
+        id: r.id,
+        url: r.url,
+        expectedSkillMdSha: sha256Hex(normalizeForChecksum(r.skill_md)),
+        fileTreeJson: r.file_tree,
+        entryPath: (r.entry_path ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, ""),
+      }))
+    : (
+        db
+          .prepare(
+            `SELECT s.id, s.url, v.skill_md_sha256, v.file_tree_json, ${entrySelect}
+             FROM object_sources s
+             JOIN object_versions v ON v.version_id = s.version_id
+             WHERE s.platform IN ('skillssh', 'agentskill')
+               AND v.skill_md_sha256 IS NOT NULL`,
+          )
+          .all() as {
+          id: number;
+          url: string;
+          skill_md_sha256: string;
+          file_tree_json: string;
+          entry_path: string | null;
+        }[]
+      ).map((r) => ({
+        id: r.id,
+        url: r.url,
+        expectedSkillMdSha: r.skill_md_sha256,
+        fileTreeJson: r.file_tree_json,
+        entryPath: (r.entry_path ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, ""),
+      }));
 
   const shaCache = new Map<string, string | null>();
   const out = new Map<number, string>();
@@ -1101,7 +1150,7 @@ async function resolveVerifiedGithubPins(db: DatabaseSync, token: string): Promi
     const key = `${owner.toLowerCase()}/${repo.toLowerCase()}@${decodedRef}`;
     if (shaCache.has(key)) return shaCache.get(key) ?? null;
     try {
-      const res = await fetch(
+      const res = await fetchImpl(
         `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(decodedRef)}`,
         {
           headers: {
@@ -1132,34 +1181,37 @@ async function resolveVerifiedGithubPins(db: DatabaseSync, token: string): Promi
     const sha = await getSha(owner, repo, ref);
     if (!sha) return;
     try {
-      const rawRes = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${sha}/${filePath}`, {
+      const rawRes = await fetchImpl(`https://raw.githubusercontent.com/${owner}/${repo}/${sha}/${filePath}`, {
         headers: { "User-Agent": "Skillplexity/1.0" },
       });
       if (!rawRes.ok) return;
       const text = await rawRes.text();
-      if (sha256Hex(normalizeForChecksum(text)) !== r.skill_md_sha256) return;
+      if (sha256Hex(normalizeForChecksum(text)) !== r.expectedSkillMdSha) return;
 
       let treeFiles: { path?: string; sha256?: string }[] = [];
       try {
-        const parsed = JSON.parse(r.file_tree_json) as unknown;
+        const parsed = JSON.parse(r.fileTreeJson) as unknown;
         if (Array.isArray(parsed)) treeFiles = parsed as { path?: string; sha256?: string }[];
       } catch {
         return;
       }
       const dirPrefix = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
-      const companionFiles = treeFiles.filter(
-        (f) =>
-          typeof f.path === "string" &&
-          !isPlatformWrapperFile(f.path) &&
-          !/(^|\/)SKILL\.md$/i.test(f.path),
-      );
+      const urlEntryName = decodeOnce(filePath.includes("/") ? filePath.slice(filePath.lastIndexOf("/") + 1) : filePath);
+      const exactEntryPath = (r.entryPath || urlEntryName).replace(/\\/g, "/").replace(/^\/+/, "");
+      const companionFiles = treeFiles.filter((f) => {
+        if (typeof f.path !== "string") return false;
+        if (isPlatformWrapperFile(f.path)) return false;
+        const cleanPath = f.path.replace(/\\/g, "/").replace(/^\/+/, "");
+        if (cleanPath === exactEntryPath) return false;
+        return true;
+      });
       for (const cf of companionFiles) {
         if (!cf.path || !cf.sha256) return;
         const relEncoded = cf.path
           .split("/")
           .map((seg) => encodeURIComponent(seg))
           .join("/");
-        const cRes = await fetch(
+        const cRes = await fetchImpl(
           `https://raw.githubusercontent.com/${owner}/${repo}/${sha}/${dirPrefix}${relEncoded}`,
           { headers: { "User-Agent": "Skillplexity/1.0" } },
         );

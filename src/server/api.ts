@@ -880,7 +880,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       objects: count,
       hybridSearchReady: searchEngine !== null,
       fileInspectionEnabled: isPublicFileInspectionEnabled(),
-      gcsBucket: getGcsBucketName(),
+      packageStorageConfigured: Boolean(getGcsBucketName()),
       startupMs,
     });
   });
@@ -894,7 +894,10 @@ export function createV3App(opts: V3AppOptions = {}): {
     }
     const facets = getCachedFacets();
     const metaRows = db.prepare("SELECT key, value FROM meta").all() as { key: string; value: string }[];
-    const meta = Object.fromEntries(metaRows.map((r) => [r.key, r.value]));
+    const privateMetaKeyRe = /bucket|token|secret|credential/i;
+    const meta = Object.fromEntries(
+      metaRows.filter((r) => !privateMetaKeyRe.test(r.key)).map((r) => [r.key, r.value]),
+    );
     telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "stats" }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({
       engine: "v3",

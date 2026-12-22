@@ -1017,17 +1017,20 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     const codexCmd = await cdp.eval<string>(`(document.querySelector("#connect-mcp-cmd")?.textContent || "").trim()`);
     await cdp.eval(`document.querySelector('[data-mcp-tab="json"]')?.click()`);
     const jsonCmd = await cdp.eval<string>(`(document.querySelector("#connect-mcp-cmd")?.textContent || "").trim()`);
+    await cdp.eval(`document.querySelector('[data-mcp-tab="gemini-cli"]')?.click()`);
+    const geminiCmd = await cdp.eval<string>(`(document.querySelector("#connect-mcp-cmd")?.textContent || "").trim()`);
     await cdp.eval(`document.querySelector('[data-mcp-tab="opencode"]')?.click()`);
     const opencodeCmd = await cdp.eval<string>(`(document.querySelector("#connect-mcp-cmd")?.textContent || "").trim()`);
     const connectOverflow = await checkViewportAndOverflow(1280);
     record(
       "desktop_connect_install_page",
       connectReady &&
-        mcpTabsCount === 4 &&
+        mcpTabsCount === 5 &&
         trustCards === 3 &&
         claudeCmd.includes("claude mcp add") &&
         codexCmd.includes("codex mcp add") &&
         jsonCmd.includes('"mcpServers"') &&
+        geminiCmd.includes("gemini mcp add") &&
         opencodeCmd.includes('"servers"') &&
         connectOverflow.ok,
       `mcpTabs=${mcpTabsCount} trustCards=${trustCards} overflow=${connectOverflow.scrollWidth}/${connectOverflow.innerWidth}`,

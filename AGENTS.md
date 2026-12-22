@@ -31,16 +31,16 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 
 - **Runtime**: Node.js 24+ (built-in `node:sqlite` + native `fetch`; never install `better-sqlite3`).
 - **Production Dependencies**: Strictly minimal (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`).
-- **AI APIs**: Online search uses `gemini-embedding-2` (`v1beta`) + `gemini-decision-2` (`v1beta/decisions`); offline Clean-Slate v4 (`daily-refresh.ts`, `process-v4.ts`, `migrate-v4.ts`) uses Single-Pass 1 MB extraction (`glm-5.3-flash` Low via `OFFLINE_LLM_API_KEY` or paired `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`, or `--provider gemini` / `code 1301` fallback `gemini-3.5-flash-lite` via `v1/interactions`, `store: false`) + `gemini-embedding-2`. Never introduce deprecated `gemini-2.5-*` / `2.0-*` / `1.5-*` or legacy AI SDKs (`ai`, `@ai-sdk/*`).
+- **AI APIs**: Online search uses `gemini-embedding-2` (`v1beta`) + `gemini-decision-2` (`v1beta/decisions`); offline Clean-Slate v4 (`daily-refresh.ts`, `process-v4.ts`, `migrate-v4.ts`) uses Single-Pass 1 MB extraction (`glm-5.3-flash` Low via `OFFLINE_LLM_API_KEY`, or `--provider gemini` / `code 1301` fallback `gemini-3.5-flash-lite` via `v1/interactions`, `store: false`) + `gemini-embedding-2`. Never introduce deprecated `gemini-2.5-*` / `2.0-*` / `1.5-*` or legacy AI SDKs (`ai`, `@ai-sdk/*`).
 - **Frontend**: Dependency-free vanilla SPA in `web/` (`index.html`, `app.js`, `style.css`).
 
 ## Repository Map
 
 - `src/server/` — Hono HTTP entrypoint (`index.ts`), REST routes & downstream compatibility contracts (`api.ts`), Remote MCP server (`mcp.ts`), upstream install resolver (`install.ts`), rate limiter (`rate-limit.ts`), structured telemetry (`telemetry.ts`), optional storage adapter (`package-storage.ts`).
-- `src/core/` — SQLite schema & queries (`db.ts`), Clean-Slate v4 schema, deterministic language detection & real-time card projection (`schema-v4.ts`), Single-Pass 1 MB package packer & LLM extractor (`single-pass-extractor.ts`), 2-stage hybrid search (`search-engine.ts`), Gemini client (`gemini-client.ts`), legacy v3.5 taxonomy helpers (`decision-questions.ts`), cross-platform version resolver (`version-resolver.ts`), `skill-card@1` static scanner & Mini Skill Card renderer (`skill-card.ts`).
+- `src/core/` — SQLite schema & queries (`db.ts`), Clean-Slate v4 schema, deterministic language detection & real-time card projection (`schema-v4.ts`), Single-Pass 1 MB package packer & LLM extractor (`single-pass-extractor.ts`), package text extraction (`package-extract.ts`), dotenv loader (`env.ts`), 2-stage hybrid search (`search-engine.ts`), Gemini client (`gemini-client.ts`), legacy v3.5 taxonomy helpers (`decision-questions.ts`), cross-platform version resolver (`version-resolver.ts`), `skill-card@1` static scanner & Mini Skill Card renderer (`skill-card.ts`).
 - `src/pipeline/` — Daily incremental v4 refresh (`daily-refresh.ts`), sharded legacy v3→v4 migration & merge (`migrate-v4.ts`), Clean-Slate v4 Single-Pass 1 MB processor (`process-v4.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), source repair (`repair-sources.ts`), 4-layer QA gates (`audit-db.ts`, `canary-links.ts`, `verify-corpus.ts`, `e2e-browser.ts`), dual-schema takedown CLI (`takedown.ts`).
 - `src/crawlers/`, `src/access/`, `src/identity/`, `src/parser/` — 6 active daily upstream crawlers (7 indexed platforms incl. historical SkillsMP; Markdown-only entry gate), static access scanner (`skill-access@1`), fingerprinting.
-- `web/` — Skill Library, Detail, and Daily Refresh Report SPA.
+- `web/` — Investor Skill Library, Detail, Connect & Install, and Daily Refresh Report SPA.
 - `tests/` — `unit/`, `regression/`, `deployment/`.
 - `docs/` — Single source of truth for data schema (`data-schema.md`), AI models & static scanner I/O (`ai-pipeline-and-models.md`), architecture, pipeline, API, and deployment documentation.
 
@@ -51,7 +51,7 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 - Write 100% pure English in all code, tests, and config files (`README.zh-CN.md` and `web/i18n/*.json` are the only localized files).
 - Keep all production source, test, web, and config files strictly free of code comments; put architectural explanations in `docs/`.
 - Run `npm run typecheck`, `npm run lint`, `npm test`, and an independent code review before finishing any task.
-- Before fixing any upstream API, URL, schema, or data bug, grep the entire repo (`src/`, `web/`, `packages/`, `deploy/`) for every call site and writer of that pattern; never ship a one-off DB repair or single-endpoint patch without also fixing the crawlers, backfill, metadata refresh, and daily refresh paths, and add a regression invariant in `tests/unit/docs-and-invariants.test.ts` when applicable.
+- Before fixing any upstream API, URL, schema, or data bug, grep the entire repo (`src/`, `web/`, `packages/`) for every call site and writer of that pattern; never ship a one-off DB repair or single-endpoint patch without also fixing the crawlers, backfill, metadata refresh, and daily refresh paths, and add a regression invariant in `tests/unit/docs-and-invariants.test.ts` when applicable.
 - Update `README.md`, `README.zh-CN.md`, `docs/`, and `AGENTS.md` in the same PR whenever routes, CLI flags, UI workflows, env vars, scripts, schema, or pipeline behavior change, and verify both call-site completeness and docs parity during code review.
 - Keep `data/demo/skills-demo.db` self-contained and synthetic so CI and external PRs run with zero API keys and zero third-party copyright risk.
 - Use `accessTier` / `--access-tier` ("Access tier") in all public APIs, MCP schemas, `skill-card@1`, CLI flags, UI, and documentation (never expose `pricing` or `accessPricing` publicly — Skillplexity is free and `accessTier` describes only third-party API/credential requirements).
@@ -65,5 +65,5 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 ### Never
 - Never push directly to `main`.
 - Never commit `.env`, API keys, `data/corpus/`, raw third-party `SKILL.md` archives, personal filesystem paths, GCP project IDs, or personal Cloud Run deployment scripts.
-- Never add code comments or non-English prose in `src/`, `web/` (outside `web/i18n/*.json`), `tests/`, or `config/`.
+- Never add code comments or non-English prose in `src/`, `web/` (outside `web/i18n/*.json`), `tests/`, `packages/`, or `config/`.
 - Never expose third-party package downloads publicly.

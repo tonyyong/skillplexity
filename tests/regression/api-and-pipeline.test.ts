@@ -10,7 +10,7 @@ import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
 import { executeTakedown } from "../../src/pipeline/takedown.js";
 import { createV3App } from "../../src/server/api.js";
 
-describe("regression: API, filters, 5 skill-eval contracts, takedown & public export", () => {
+describe("regression: API, filters, 5 downstream compatibility contracts, takedown & public export", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-reg-"));
   const testDbPath = path.join(tmpDir, "test-skills.db");
   const testZipPath = path.join(tmpDir, "demo-pkg.zip");
@@ -68,6 +68,9 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
         ]),
         optRow.version_id,
       );
+    wdb
+      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('gcs_bucket', 'internal-private-bucket')")
+      .run();
     wdb.close();
 
     const created = createV3App({ dbPath: testDbPath, geminiClient: null, enableLogger: false });
@@ -101,6 +104,9 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
 
     const s = await app.request("/stats");
     expect(s.status).toBe(200);
+    const sJson = (await s.json()) as { meta?: Record<string, string> };
+    expect("gcs_bucket" in (sJson.meta ?? {})).toBe(false);
+    expect(JSON.stringify(sJson)).not.toContain("internal-private-bucket");
 
     const html = await app.request("/");
     expect(html.status).toBe(200);
@@ -273,7 +279,7 @@ describe("regression: API, filters, 5 skill-eval contracts, takedown & public ex
     }
   });
 
-  it("preserves all 5 skill-eval compatibility contracts and protects file and package.zip downloads", async () => {
+  it("preserves all 5 downstream compatibility contracts and protects file and package.zip downloads", async () => {
     delete process.env.ENABLE_PACKAGE_DOWNLOAD;
     delete process.env.ENABLE_FILE_INSPECTION;
     delete process.env.PACKAGE_DOWNLOAD_TOKEN;

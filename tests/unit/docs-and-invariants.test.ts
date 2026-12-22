@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_V3_THRESHOLDS } from "../../src/core/decision-questions.js";
 import { DEFAULT_DECISION_MODEL } from "../../src/core/gemini-client.js";
+import { initV4Schema } from "../../src/core/schema-v4.js";
 import { DEFAULT_SEARCH_CONFIG } from "../../src/core/search-engine.js";
 import { LINEAGE_THRESHOLD } from "../../src/core/version-resolver.js";
 import { AGENT_SKILLS_DIR, BENCHMARK_MIRROR_RE } from "../../src/core/skill-card.js";
@@ -93,10 +95,12 @@ describe("repo-wide call-site invariants and docs parity", () => {
       expect(agentsMd, `script "${scriptName}" missing from AGENTS.md`).toContain(scriptName);
     }
 
+    const envExample = fs.readFileSync(path.join(PROJECT_ROOT, ".env.example"), "utf8");
     const documentedEnvVars = [
       "GEMINI_API_KEY",
       "GITHUB_TOKEN",
       "SKILLS_DB_PATH",
+      "CRAWL_STAGING_DB_PATH",
       "SKILL_PACKAGES_DIR",
       "SKILL_PACKAGES_BUCKET",
       "GCS_ACCESS_TOKEN",
@@ -109,10 +113,14 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "OFFLINE_LLM_API_KEY",
       "OFFLINE_LLM_BASE_URL",
       "OFFLINE_LLM_MODEL",
+      "SKILLPLEXITY_ENV_FILE",
+      "CHROME_PATH",
+      "SKILLS_DB_RELEASE_URL",
       "PORT",
     ];
     for (const envName of documentedEnvVars) {
       expect(deploymentMd, `env var ${envName} missing from docs/deployment.md`).toContain(envName);
+      expect(envExample, `env var ${envName} missing from .env.example`).toContain(`${envName}=`);
     }
 
     const publicRoutes = [
@@ -222,11 +230,131 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(mcpTs).not.toContain("static_only");
 
     const instrMatch = /instructions:\s*"([^"]+)"/.exec(mcpTs);
-    expect(instrMatch?.[1]?.length ?? 999).toBeLessThanOrEqual(420);
-    expect(instrMatch?.[1]?.length ?? 0).toBeGreaterThan(50);
+    const instrLen = instrMatch?.[1]?.length ?? 999;
+    expect(instrLen).toBeLessThanOrEqual(420);
+    expect(instrLen).toBeGreaterThan(50);
+    expect(apiMd).toContain(`\`instructions\`: ${instrLen} chars`);
     for (const toolDescMatch of mcpTs.matchAll(/server\.registerTool\(\s*"[^"]+",\s*\{[\s\S]*?description:\s*"([^"]+)"/g)) {
       expect(toolDescMatch[1].length).toBeLessThanOrEqual(420);
       expect(apiMd).toContain(toolDescMatch[1]);
+    }
+
+    const memDb = new DatabaseSync(":memory:");
+    initV4Schema(memDb);
+    const schemaTables = (
+      memDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'objects_fts_%'")
+        .all() as { name: string }[]
+    ).map((r) => r.name);
+    memDb.close();
+    const dataSchemaMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/data-schema.md"), "utf8");
+    for (const tbl of schemaTables) {
+      expect(dataSchemaMd, `table ${tbl} missing from docs/data-schema.md`).toContain(tbl);
+      expect(archMd, `table ${tbl} missing from docs/architecture.md`).toContain(tbl);
+    }
+
+    expect(apiMd).toContain("packageStorageConfigured");
+    expect(apiMd).not.toContain("gcsBucket");
+    expect(apiMd).toContain("toolCoverageMarkets");
+    expect(apiMd).toContain("methodMarkets");
+    expect(discoverySkillMd).not.toContain("--auth-tier");
+
+    const indexHtml = fs.readFileSync(path.join(PROJECT_ROOT, "web/index.html"), "utf8");
+    const cssVer = /\/style\.css\?v=(\d+)/.exec(indexHtml)?.[1];
+    const appVer = /\/app\.js\?v=(\d+)/.exec(indexHtml)?.[1];
+    const zhVer = /\/i18n\/zh\.json\?v=(\d+)/.exec(webApp)?.[1];
+    expect(cssVer).toBeTruthy();
+    expect(appVer).toBe(cssVer);
+    expect(zhVer).toBe(cssVer);
+
+    for (const tabLabel of ["Claude Code", "Codex", "Cursor", "Windsurf", "Antigravity", "Gemini CLI", "OpenCode"]) {
+      expect(webApp, `MCP tab ${tabLabel} missing from web/app.js`).toContain(tabLabel);
+      expect(readmeEn, `MCP client ${tabLabel} missing from README.md`).toContain(tabLabel);
+      expect(readmeZh, `MCP client ${tabLabel} missing from README.zh-CN.md`).toContain(tabLabel);
+    }
+    const zhJson = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "web/i18n/zh.json"), "utf8")) as {
+      types: Record<string, string>;
+      families: Record<string, string>;
+      accessTiers: Record<string, string>;
+    };
+    for (const k of ["runnable_script", "api_or_cli_guide", "methodology_guide"]) {
+      const label = zhJson.types[k];
+      expect(readmeZh, `ZH type label "${label}" missing from README.zh-CN.md`).toContain(label);
+    }
+    for (const [k, label] of Object.entries(zhJson.families)) {
+      if (!k) continue;
+      expect(readmeZh, `ZH philosophy label "${label}" missing from README.zh-CN.md`).toContain(label);
+    }
+    for (const [k, label] of Object.entries(zhJson.accessTiers)) {
+      if (!k) continue;
+      expect(readmeZh, `ZH accessTier label "${label}" missing from README.zh-CN.md`).toContain(label);
+    }
+
+    const privacySensitive = [
+      new RegExp(["gen-lang", "-client-\\d+"].join("")),
+      new RegExp(["pro", "jects/\\d{10,}"].join("")),
+      new RegExp(["/Us", "ers/(?!YOUR_USERNAME\\b)"].join("")),
+      new RegExp(["Launch", "Agents"].join("")),
+      new RegExp(["\\.local/", "bin"].join("")),
+      new RegExp(["skillplexity-", "labs"].join("")),
+      new RegExp(["skill-", "eval"].join("")),
+      new RegExp(["dev", "2000"].join("")),
+      new RegExp(["local-", "ops"].join("")),
+    ];
+    const internalOnlyLeak = [
+      new RegExp(["ENABLE_PACKAGE_", "DOWNLOAD"].join("")),
+      new RegExp(["PACKAGE_DOWNLOAD_", "TOKEN"].join("")),
+      new RegExp(["package\\.", "zip"].join("")),
+      new RegExp(["gcs", "Bucket"].join("")),
+      new RegExp(["launch", "ctl"].join("")),
+      new RegExp(["com\\.skillplexity\\.", "daily-refresh"].join("")),
+      new RegExp(["gs://", "(?!your-|example-|demo-|<)[a-z0-9][a-z0-9._-]{2,}"].join(""), "i"),
+      new RegExp(["SKILL_PACKAGES_", "BUCKET['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|demo-|<)[A-Za-z0-9._-]+"].join("")),
+      new RegExp(["--pro", "ject(?:=|[ \\t]+)['\"]?(?!your-|example-|YOUR_|<)[a-z0-9][a-z0-9-]{4,}"].join(""), "i"),
+      new RegExp(["project[_ -]*", "number['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|YOUR_|<)\\d{10,}"].join(""), "i"),
+      new RegExp(["project[_ -]*", "id['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|demo-|test-|sample-|placeholder|YOUR_|<)[a-z][a-z0-9-]{5,}"].join(""), "i"),
+      new RegExp(["-[0-9]{10,}\\.", "[a-z0-9-]+\\.run\\.app"].join("")),
+    ];
+    const syntheticLeaks = [
+      ["SKILL_PACKAGES_", "BUCKET=\"my-real-bucket\""].join(""),
+      ["SKILL_PACKAGES_", "BUCKET: my-real-bucket"].join(""),
+      ["\"SKILL_PACKAGES_", "BUCKET\": \"my-real-bucket\""].join(""),
+      ["--pro", "ject \"real-gcp-proj\""].join(""),
+      ["project_", "number: \"123456789012\""].join(""),
+      ["\"project_", "number\": \"123456789012\""].join(""),
+      ["project_", "id: '", "gen-lang", "-client-123456'"].join(""),
+      ["\"project_", "id\": \"acme-prod-gcp\""].join(""),
+      ["gs://", "my-real-bucket/obj"].join(""),
+    ];
+    for (const sample of syntheticLeaks) {
+      expect(
+        internalOnlyLeak.some((re) => re.test(sample)),
+        `privacy guard failed to match synthetic leak: ${sample}`,
+      ).toBe(true);
+    }
+    const publicFilesToScan = [
+      "README.md",
+      "README.zh-CN.md",
+      "AGENTS.md",
+      "CONTRIBUTING.md",
+      "DATA_POLICY.md",
+      "NOTICE.md",
+      ".env.example",
+      "Dockerfile",
+      ".github/workflows/ci.yml",
+      ".github/PULL_REQUEST_TEMPLATE.md",
+      "packages/cli/README.md",
+      "skills/find-investment-skills/SKILL.md",
+      ...fs.readdirSync(path.join(PROJECT_ROOT, "docs")).filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`),
+    ];
+    for (const rel of publicFilesToScan) {
+      const txt = fs.readFileSync(path.join(PROJECT_ROOT, rel), "utf8");
+      for (const re of privacySensitive) {
+        expect(re.test(txt), `${rel} matched sensitive pattern ${re.source}`).toBe(false);
+      }
+      for (const re of internalOnlyLeak) {
+        expect(re.test(txt), `${rel} leaked internal identifier ${re.source}`).toBe(false);
+      }
     }
   });
 });

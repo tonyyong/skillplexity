@@ -1,9 +1,11 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { initV3Schema } from "../../src/core/db.js";
+import { initV4Schema } from "../../src/core/schema-v4.js";
 import {
   InstallResolver,
   validatePublicHttpsUrl,
@@ -15,12 +17,13 @@ import {
   deriveCanonicalSourceAuthor,
   extractSkillHubPair,
   repairV3Sources,
+  resolveVerifiedGithubPins,
 } from "../../src/pipeline/repair-sources.js";
 import { executeTakedown } from "../../src/pipeline/takedown.js";
 import { auditV3Db } from "../../src/pipeline/audit-db.js";
 import { deriveInstallSummaryFromSources, expandSkillHubExclusionAliases } from "../../src/core/skill-card.js";
 import { canonicalSourceKey } from "../../src/core/version-resolver.js";
-import { isUrlExcluded } from "../../src/crawlers/exclusions.js";
+import { isUrlExcluded, loadExcludedCatalogLookup } from "../../src/crawlers/exclusions.js";
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
 import { deduplicate } from "../../src/identity/resolver/dedup.js";
 import type { FingerprintedSkill } from "../../src/identity/types.js";
@@ -2141,5 +2144,236 @@ describe("unit: install resolver, URL safety, and rate limiter", () => {
     const flaggedIds = new Set((zeroCheck?.samples ?? []).map((s) => String((s as { object_id?: string }).object_id)));
     expect(flaggedIds.has("obj:audit-same")).toBe(true);
     expect(flaggedIds.has("obj:audit-cross")).toBe(true);
+  });
+
+  it("supports Clean-Slate v4 schema in resolveVerifiedGithubPins and skill_aliases in loadExcludedCatalogLookup", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-v4-fixes-"));
+    const dbPath = path.join(tmpDir, "v4.db");
+    const db = new DatabaseSync(dbPath);
+    cleanups.push(() => {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    initV4Schema(db);
+
+    const skillMd = "# Demo V4\nTracks US stocks.\n";
+    const entrySha = crypto.createHash("sha256").update(skillMd.trim()).digest("hex");
+    const helperBytes = "print('ok')\n";
+    const helperSha = crypto.createHash("sha256").update(helperBytes).digest("hex");
+    const fileTree = JSON.stringify([
+      { path: "MAIN.md", size: skillMd.length, sha256: entrySha },
+      { path: "scripts/run.py", size: helperBytes.length, sha256: helperSha },
+    ]);
+
+    db.prepare(
+      `INSERT INTO objects (
+        object_id, name, author, summary, language, primary_version_id,
+        downloads, installs, stars, source_count, version_count,
+        first_seen, last_updated, embedding
+      ) VALUES ('obj:v4pin', 'Demo V4', 'alice', 'Summary', 'en', 'ver:v4pin1',
+                10, 0, 5, 1, 1, '2026-01-01T00:00:00Z', '2026-12-01T00:00:00Z', ?)`,
+    ).run(new Uint8Array(772));
+    db.prepare(
+      `INSERT INTO object_versions (
+        version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+        entry_path, root_dir, skill_md, file_tree, execution_mode, data_input, access_tier
+      ) VALUES ('ver:v4pin1', 'obj:v4pin', 'skill:primary', '1.0.0', '2026-12-01T00:00:00Z', 1, 10,
+                'MAIN.md', 'demo', ?, ?, 'runnable_script', 'none', 'free')`,
+    ).run(skillMd, fileTree);
+    const srcRes = db.prepare(
+      `INSERT INTO object_sources (
+        object_id, version_id, platform, url, raw_id, author, downloads, stars, fetched_at
+      ) VALUES ('obj:v4pin', 'ver:v4pin1', 'skillssh',
+                'https://github.com/alice/repo/blob/main/demo/MAIN.md', 'alice/repo', 'alice', 0, 5, '2026-12-01T00:00:00Z')`,
+    ).run();
+    const srcId = Number(srcRes.lastInsertRowid);
+
+    const mockFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("api.github.com/repos/alice/repo/commits/main")) {
+        return new Response(COMMIT_A, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/MAIN.md`)) {
+        return new Response(skillMd, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/scripts/run.py`)) {
+        return new Response(helperBytes, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+
+    const pins = await resolveVerifiedGithubPins(db, "fake-token", mockFetch);
+    expect(pins.get(srcId)).toBe(`https://github.com/alice/repo/blob/${COMMIT_A}/demo/MAIN.md`);
+
+    const companionSkillMd = "# Companion SKILL.md\n";
+    const companionSkillSha = crypto.createHash("sha256").update(companionSkillMd).digest("hex");
+    db.prepare("UPDATE object_versions SET file_tree = ? WHERE version_id = 'ver:v4pin1'").run(
+      JSON.stringify([
+        { path: "MAIN.md", size: skillMd.length, sha256: entrySha },
+        { path: "SKILL.md", size: companionSkillMd.length, sha256: companionSkillSha },
+      ]),
+    );
+    const mismatchFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("api.github.com/repos/alice/repo/commits/main")) {
+        return new Response(COMMIT_A, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/MAIN.md`)) {
+        return new Response(skillMd, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/SKILL.md`)) {
+        return new Response("# Modified Companion SKILL.md\n", { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    const mismatchPins = await resolveVerifiedGithubPins(db, "fake-token", mismatchFetch);
+    expect(mismatchPins.size).toBe(0);
+
+    const matchingCompanionFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("api.github.com/repos/alice/repo/commits/main")) {
+        return new Response(COMMIT_A, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/MAIN.md`)) {
+        return new Response(skillMd, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/SKILL.md`)) {
+        return new Response(companionSkillMd, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    const matchingPins = await resolveVerifiedGithubPins(db, "fake-token", matchingCompanionFetch);
+    expect(matchingPins.get(srcId)).toBe(`https://github.com/alice/repo/blob/${COMMIT_A}/demo/MAIN.md`);
+
+    const caseDistinctLower = "# Lowercase main.md\n";
+    const caseDistinctLowerSha = crypto.createHash("sha256").update(caseDistinctLower).digest("hex");
+    db.prepare("UPDATE object_versions SET file_tree = ? WHERE version_id = 'ver:v4pin1'").run(
+      JSON.stringify([
+        { path: "MAIN.md", size: skillMd.length, sha256: entrySha },
+        { path: "main.md", size: caseDistinctLower.length, sha256: caseDistinctLowerSha },
+      ]),
+    );
+    const caseDistinctFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("api.github.com/repos/alice/repo/commits/main")) {
+        return new Response(COMMIT_A, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/MAIN.md`)) {
+        return new Response(skillMd, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/main.md`)) {
+        return new Response("# Modified lowercase main.md\n", { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    expect((await resolveVerifiedGithubPins(db, "fake-token", caseDistinctFetch)).size).toBe(0);
+
+    const nestedSkillMd = "# Nested SKILL.md\n";
+    const nestedSkillSha = crypto.createHash("sha256").update(nestedSkillMd).digest("hex");
+    db.prepare("UPDATE object_versions SET entry_path = 'SKILL.md', file_tree = ? WHERE version_id = 'ver:v4pin1'").run(
+      JSON.stringify([
+        { path: "SKILL.md", size: skillMd.length, sha256: entrySha },
+        { path: "nested/SKILL.md", size: nestedSkillMd.length, sha256: nestedSkillSha },
+      ]),
+    );
+    db.prepare(
+      "UPDATE object_sources SET url = 'https://github.com/alice/repo/blob/main/demo/SKILL.md' WHERE id = ?",
+    ).run(srcId);
+    const nestedMismatchFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("api.github.com/repos/alice/repo/commits/main")) {
+        return new Response(COMMIT_A, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/SKILL.md`)) {
+        return new Response(skillMd, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/nested/SKILL.md`)) {
+        return new Response("# Modified nested SKILL.md\n", { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    expect((await resolveVerifiedGithubPins(db, "fake-token", nestedMismatchFetch)).size).toBe(0);
+
+    const v3DbPath = path.join(tmpDir, "v3-pin.db");
+    const v3Db = new DatabaseSync(v3DbPath);
+    cleanups.push(() => {
+      v3Db.close();
+    });
+    initV3Schema(v3Db);
+    seedObject(v3Db, { objectId: "obj:v3pin", primaryVersionId: "ver:v3pin1", name: "Demo V3", author: "alice" });
+    seedVersion(v3Db, { versionId: "ver:v3pin1", objectId: "obj:v3pin", skillId: "skill:v3p", rootDir: "demo" });
+    v3Db
+      .prepare(
+        "UPDATE object_versions SET entry_path = 'CUSTOM.md', skill_md = ?, skill_md_sha256 = ?, file_tree_json = ? WHERE version_id = 'ver:v3pin1'",
+      )
+      .run(
+        skillMd,
+        entrySha,
+        JSON.stringify([
+          { path: "CUSTOM.md", size: skillMd.length, sha256: entrySha },
+          { path: "SKILL.md", size: companionSkillMd.length, sha256: companionSkillSha },
+        ]),
+      );
+    const v3SrcRes = v3Db.prepare(
+      `INSERT INTO object_sources (
+        object_id, version_id, platform, url, raw_id, author, downloads, stars, fetched_at
+      ) VALUES ('obj:v3pin', 'ver:v3pin1', 'skillssh',
+                'https://github.com/alice/repo/blob/main/demo/CUSTOM.md', 'alice/repo', 'alice', 0, 5, '2026-12-01T00:00:00Z')`,
+    ).run();
+    const v3SrcId = Number(v3SrcRes.lastInsertRowid);
+    const v3MismatchFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("api.github.com/repos/alice/repo/commits/main")) {
+        return new Response(COMMIT_A, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/CUSTOM.md`)) {
+        return new Response(skillMd, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/SKILL.md`)) {
+        return new Response("# Modified companion SKILL.md\n", { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    expect((await resolveVerifiedGithubPins(v3Db, "fake-token", v3MismatchFetch)).size).toBe(0);
+    const v3MatchFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("api.github.com/repos/alice/repo/commits/main")) {
+        return new Response(COMMIT_A, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/CUSTOM.md`)) {
+        return new Response(skillMd, { status: 200 });
+      }
+      if (s.includes(`raw.githubusercontent.com/alice/repo/${COMMIT_A}/demo/SKILL.md`)) {
+        return new Response(companionSkillMd, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    expect((await resolveVerifiedGithubPins(v3Db, "fake-token", v3MatchFetch)).get(v3SrcId)).toBe(
+      `https://github.com/alice/repo/blob/${COMMIT_A}/demo/CUSTOM.md`,
+    );
+
+    db.prepare(
+      `INSERT INTO skill_aliases (skill_id, object_id, version_id)
+       VALUES ('skill:historical-alias', 'obj:v4pin', 'ver:v4pin1')`,
+    ).run();
+    const optOutPath = path.join(tmpDir, "opt-out.json");
+    fs.writeFileSync(optOutPath, "[]");
+    executeTakedown({
+      idOrUrl: "obj:v4pin",
+      reason: "owner_request",
+      dbPath,
+      optOutPath,
+      deleteGcs: false,
+    });
+    const remainingObjs = db.prepare("SELECT COUNT(*) AS n FROM objects WHERE object_id = 'obj:v4pin'").get() as { n: number };
+    const remainingAliases = db.prepare("SELECT COUNT(*) AS n FROM skill_aliases WHERE object_id = 'obj:v4pin'").get() as { n: number };
+    expect(remainingObjs.n).toBe(0);
+    expect(remainingAliases.n).toBe(0);
+    const lookup = loadExcludedCatalogLookup({ v3DbPath: dbPath, optOutPath });
+    expect(lookup.optedOutSkillIds.has("skill:historical-alias")).toBe(true);
+    expect(lookup.optedOutSkillIds.has("skill:primary")).toBe(true);
+    const jsonOnlyLookup = loadExcludedCatalogLookup({ v3DbPath: path.join(tmpDir, "missing.db"), optOutPath });
+    expect(jsonOnlyLookup.optedOutSkillIds.has("skill:historical-alias")).toBe(true);
+    expect(jsonOnlyLookup.optedOutSkillIds.has("skill:primary")).toBe(true);
   });
 });

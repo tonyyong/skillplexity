@@ -71,6 +71,21 @@ For **Gemini CLI** (`~/.gemini/settings.json`), use `httpUrl` with `"trust": tru
 }
 ```
 
+For **OpenCode**:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "skillplexity": {
+        "type": "remote",
+        "url": "https://skillplexity.com/mcp"
+      }
+    }
+  }
+}
+```
+
 ### 3. CLI (`npx skillplexity`)
 
 Search the catalog and inspect upstream sources and native install commands directly from your terminal (package source in [`packages/cli`](./packages/cli)):
@@ -88,7 +103,7 @@ curl -fsSG https://skillplexity.com/api/objects/search \
   --data-urlencode "q=hedge fund 13F institutional holdings" \
   --data "market=US&accessTier=free&limit=5"
 
-# Resolve a verified upstream install command for Codex / Claude Code / Antigravity / Pi / OpenClaw
+# Resolve a verified upstream install command (supports 11 agents: codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi)
 curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
 ```
 
@@ -115,14 +130,14 @@ AI agents are rapidly changing how self-directed investors, analysts, and quants
   * **Market**: `CN_A` · `HK` · `US` · `JP` · `EU` · `UK` · `CA` · `Global`
   * **Asset Class**: `Stock` · `Fund / ETF` · `REIT` · `Bond` · `Option` · `Futures` · `Commodity` · `Crypto` · `FX` · `Macro`
   * **Investment Philosophy**: `Value` · `Growth` · `Indexing` · `Quantitative` · `Arbitrage` · `Timing` · `Charting` · `Info-driven` · `Alternatives` · `Neutral`
-  * **Access & Cost Constraints**: `Free` (no key required) · `Free with Key` (free API key) · `Freemium` (free tier + paid upgrades) · `Paid` (paid API/subscription)
+  * **Access tier**: `Free` (no key required) · `Free with Key` (free API key) · `Freemium` (free tier + paid upgrades) · `Paid API` (paid API/subscription)
   * **Language**: `English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
-* **Cross-Lingual High-Precision Search (EN, ZH, JA, KO, ES, FR)**: Understands multilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise.
+* **Cross-Lingual High-Precision Search (EN, ZH, JA, KO, ES, FR)**: Understands multilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise. The web UI is fully bilingual (EN / ZH) with automatic browser-language detection.
 * **Transparent Source-Based Native Install Commands**: Every skill detail page shows instant, native upstream CLI commands per source (`npx skills add` for GitHub, `openclaw skills install` / `npx -y clawhub@latest install` for ClawHub, `skillhub install` for SkillHub, `modelscope skills add` for ModelScope) with multi-mirror source tabs — letting you choose the publisher and CLI you trust, while SkillHub `clawhub_<handle>` / `<handle>` aliases collapse to one canonical listing and ambiguous multi-publisher SkillHub slugs degrade to link-only upstream pages (across both `skill-card@1` and CLI) rather than emitting an ambiguous slug-only command. `/api/objects/:objectId/install` continues to serve verified `argv` resolution for automated agents.
-* **Inspect Primary Skill Docs & Directory Structure**: Preview each skill's primary entry document (`SKILL.md` or custom entry doc) and package directory structure directly in the web UI, with direct links to upstream publishers.
+* **Pre-Install Skill Card, Risk Banners & Primary Docs**: Every detail page defaults to a structured 4-section **Skill Card** tab (`Capability & Fit`, `Trust & Safety`, `Requirements & Credentials`, `Quick Start`) with prominent `suspicious` / `stub_or_mock` / `doc_code_mismatch` risk banners (disabling install copying on `suspicious`), paired with a **`SKILL.md`** tab to inspect the primary entry document and package directory structure directly in the web UI.
 * **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
-* **Built-In Issue Reporting & Structured Telemetry**: Every skill detail page includes a one-click bilingual **Report issue** panel (broken links, install errors, metadata/access mismatches, or author takedown) that opens a pre-filled GitHub Issue form, backed by privacy-safe structured JSON access logging across Web, CLI, REST, and MCP.
+* **Built-In Issue Reporting & Structured Telemetry**: Every skill detail page includes a one-click bilingual **Report issue** panel (broken links, install errors, metadata/access mismatches, or author takedown) that opens a pre-filled GitHub Issue form, backed by zero-DB, privacy-safe structured JSON access logging across Web, CLI, REST, and MCP.
 
 ---
 
@@ -153,6 +168,7 @@ To run tests and code checks locally:
 npm test
 npm run typecheck
 npm run lint
+npm run audit
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
 npm run migrate-v4        # Sharded legacy v3 -> Clean-Slate v4 full-corpus migration & merge
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
@@ -166,27 +182,28 @@ npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH
 For contributors and self-hosters who want to extend or deploy Skillplexity:
 
 * **Lightweight Single-SQLite Core**: Built on Node 24's built-in `node:sqlite` and Hono with minimal runtime dependencies (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`) and a dependency-free vanilla web UI.
-* **Two-Stage Hybrid Search**: Combines 768-dimensional semantic recall + reverse entity boost (`+0.06`) with lazy 50-candidate precision verification (SQLite FTS5 as offline fallback only).
-* **Automated Daily Pipeline**: Runs incremental discovery, cross-platform version consolidation, single-pass structured classification, and daily change reporting.
+* **Two-Stage Hybrid Search**: Combines 768-dimensional semantic recall + reverse entity boost (`+0.06`) with lazy 50-candidate precision verification (`rankScore` with symmetric `queryLanguageBoost`, monotonic `githubStarsBoost`, and quality/readiness penalties, plus `nearMatches` abstention; SQLite FTS5 as offline fallback only) and page-depth/concurrency budget guardrails.
+* **Automated Daily Pipeline**: Runs parallel discovery, cross-platform version consolidation, Single-Pass 1 MB structured extraction, batched checkpoint commits, and daily change reporting.
 
 ### Repository Layout
 
 ```text
 skillplexity/
-├── docs/                 # Architecture diagrams, pipeline guide, HTTP API & deployment docs
+├── config/               # Runtime audit configuration
+├── docs/                 # Architecture diagrams, data schema, AI specs, pipeline guide, HTTP API & deployment docs
 ├── src/
-│   ├── server/           # Hono HTTP server, Skill Lab REST API, remote MCP (/mcp), rate limits
+│   ├── server/           # Hono HTTP server, Skill Lab REST API, remote MCP (/mcp), rate limits & telemetry
 │   ├── core/             # SQLite DB layer, Clean-Slate v4 schema/projection, Single-Pass 1 MB extractor, hybrid search, Gemini client, version resolver
-│   ├── pipeline/         # Daily refresh (v4 Single-Pass), sharded v3->v4 migration, parallel crawl, DB downloader, source repair, audit/canary/corpus verification, takedown CLI
-│   ├── crawlers/         # 6 active upstream source crawlers, >20MB subdir fallback & static access scanner
+│   ├── pipeline/         # Daily refresh (v4 Single-Pass), sharded v3->v4 migration, parallel crawl, DB downloader, source repair, 4-layer QA gates, takedown CLI
+│   ├── crawlers/         # 6 active upstream source crawlers and >20MB subdir fallback
 │   ├── access/           # External-API & dependency scanner (skill-access@1)
-│   └── identity/         # Canonical types, fingerprinting, and semver utilities
+│   ├── identity/         # Canonical types, fingerprinting, and semver utilities
+│   └── parser/           # Skill document parser helpers
 ├── packages/cli/         # Zero-dependency `npx skillplexity` CLI (`search` & `info`)
 ├── skills/               # First-party discovery skill (find-investment-skills)
 ├── data/curation/        # 6-language ontology relevance seeds, blocklist, and discovery queries
 ├── web/                  # Vanilla SPA (Investor Skill Library, Connect & Install, Detail, Daily Refresh)
 ├── data/demo/            # Compact synthetic demo database for zero-key local runs & CI
-├── deploy/               # macOS launchd daily-refresh template
 ├── tests/                # Unit, regression, and deployment smoke tests
 └── Dockerfile            # Minimal Node 24 container image
 ```
@@ -199,9 +216,9 @@ skillplexity/
 * **[AI Models & Static Scanner I/O Spec](./docs/ai-pipeline-and-models.md)** — Complete input/output contracts for the full-ZIP static scanner and all 4 active offline/online AI call sites (Single-Pass LLM, Document Embedding, Query Embedding, Decision API, plus 0-LLM card projection).
 * **[Data Schema (Clean-Slate v4)](./docs/data-schema.md)** — Canonical SQLite tables, length/truncation caps, popularity rules, MECE taxonomy, and `distillSkillMd` specification.
 * **[Daily Pipeline Guide](./docs/pipeline.md)** — Incremental crawling, staging-to-production sync, structured classification, and takedown CLI.
-* **[HTTP API & MCP Reference](./docs/api.md)** — Full REST specification, `/api/objects/:objectId/install` contract, remote `/mcp` tools, and downstream service contracts.
+* **[HTTP API & MCP Reference](./docs/api.md)** — Full REST specification, 11-agent `/api/objects/:objectId/install` resolution, remote `/mcp` tools, and downstream service contracts.
 * **[Skill Lab API Specification](./docs/skill-lab-api.md)** — Design specification for agent discovery, source resolution, consent-gated local installation, and MCP delivery.
-* **[Deployment & Operations](./docs/deployment.md)** — Local quickstart, Docker, Google Cloud Run, and macOS `launchd` automation.
+* **[Deployment & Operations](./docs/deployment.md)** — Local quickstart, Docker self-hosting, reverse-proxy best practices, and periodic refresh scheduling.
 
 ---
 

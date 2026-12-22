@@ -8,3 +8,6 @@ data/corpus/
 data/runtime/
 *.log
 .DS_Store
+docs/local-*.md
+*.local.md
+GEMINI.md

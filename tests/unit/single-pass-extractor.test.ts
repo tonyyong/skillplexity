@@ -833,5 +833,44 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
     expect(() => parseProcessV4CliArgs(["--unknown-flag"])).toThrow(/Unknown CLI flag/);
     expect(() => parseProcessV4CliArgs(["--object-ids-file=ids.txt", "--reset"])).toThrow(/--reset/);
     expect(() => parseProcessV4CliArgs(["--object-ids-file=   "])).toThrow(/non-empty/);
+
+    const giantScript = `print("x")\n`.repeat(120_000);
+    const installScript = "#!/usr/bin/env bash\npip install pandas\n";
+    const setupScript = "#!/usr/bin/env bash\necho setup\n";
+    const tier2Packed = packFullPackageForLlm({
+      skillMd: "# Tier 2 Test\n",
+      entryPath: "SKILL.md",
+      zipEntries: [
+        { rel: "SKILL.md", size: 14, text: "# Tier 2 Test\n" },
+        { rel: "scripts/huge.py", size: Buffer.byteLength(giantScript), text: giantScript },
+        { rel: "install.sh", size: Buffer.byteLength(installScript), text: installScript },
+        { rel: "setup.sh", size: Buffer.byteLength(setupScript), text: setupScript },
+      ],
+      securitySnippets: [],
+    });
+    expect(tier2Packed.mode).toBe("over_1mb_sampled");
+    expect(tier2Packed.xmlBody).toContain('path="install.sh"');
+    expect(tier2Packed.xmlBody).toContain('full="true"');
+    expect(tier2Packed.xmlBody).toContain("pip install pandas");
+    expect(tier2Packed.xmlBody).toContain('path="setup.sh"');
+
+    const bigSkillMd = `# Big Skill\n${"section line\n".repeat(12_000)}`;
+    const bigReqs = `requests==2.32.0\n`.repeat(3_500);
+    const trailingSetup = "#!/usr/bin/env bash\necho install\n".repeat(150);
+    const bigDocPad = `Documentation line.\n`.repeat(65_000);
+    const truncatedTier2 = packFullPackageForLlm({
+      skillMd: bigSkillMd,
+      entryPath: "SKILL.md",
+      zipEntries: [
+        { rel: "SKILL.md", size: Buffer.byteLength(bigSkillMd), text: bigSkillMd },
+        { rel: "requirements.txt", size: Buffer.byteLength(bigReqs), text: bigReqs },
+        { rel: "setup.sh", size: Buffer.byteLength(trailingSetup), text: trailingSetup },
+        { rel: "references/huge.md", size: Buffer.byteLength(bigDocPad), text: bigDocPad },
+      ],
+      securitySnippets: [],
+    });
+    expect(truncatedTier2.mode).toBe("over_1mb_sampled");
+    expect(truncatedTier2.xmlBody).not.toContain('path="setup.sh"');
+    expect(truncatedTier2.omittedScriptsCount).toBe(1);
   });
 });

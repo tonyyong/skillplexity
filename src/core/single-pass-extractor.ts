@@ -51,7 +51,7 @@ export type SinglePassProvider = "glm" | "gemini";
 const LOCK_OR_NOISE_RE =
   /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|Pipfile\.lock|composer\.lock)$|\.min\.(?:js|css)$|\.map$/i;
 const MANIFEST_OR_CFG_RE =
-  /(?:^|\/)(?:requirements[^/]*\.txt|pyproject\.toml|package\.json|Pipfile|environment\.ya?ml|clawhub\.json|skill\.json|\.env\.example)$/i;
+  /(?:^|\/)(?:requirements[^/]*\.txt|pyproject\.toml|package\.json|Pipfile|environment\.ya?ml|clawhub\.json|skill\.json|\.env\.example|install\.sh|setup\.sh)$/i;
 const DOC_EXT_RE = /\.(?:md|txt|rst|prompt)$/i;
 const LARGE_DATA_EXT_RE = /\.(?:json|csv|tsv)$/i;
 const CLI_ENTRY_RE =
@@ -502,7 +502,12 @@ export function packFullPackageForLlm(params: {
   let omittedScripts = 0;
   const tier2Budget = Math.min(30_000 + rollover, Math.max(0, ONE_MB_BYTES - totalUsed));
   let tier2Used = 0;
+  let tier2Exhausted = false;
   for (const m of manifests) {
+    if (tier2Exhausted) {
+      if (SCRIPT_EXT_RE.test(m.rel)) omittedScripts += 1;
+      continue;
+    }
     const rem = Math.min(tier2Budget - tier2Used, ONE_MB_BYTES - totalUsed);
     if (m.bytes + 120 <= rem) {
       const used = pushFile(m.rel, m.bytes, m.text, true);
@@ -513,7 +518,7 @@ export function packFullPackageForLlm(params: {
     } else if (rem > 2000) {
       tier2Used += pushFile(m.rel, m.bytes, sliceByBytes(m.text, rem - 240), false, "truncated_manifest");
       if (SCRIPT_EXT_RE.test(m.rel)) omittedScripts += 1;
-      break;
+      tier2Exhausted = true;
     } else if (SCRIPT_EXT_RE.test(m.rel)) {
       omittedScripts += 1;
     }

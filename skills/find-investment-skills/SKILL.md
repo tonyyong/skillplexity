@@ -45,17 +45,17 @@ Choose the transport available in your environment:
 
 Optional structured filter parameters for **CLI / REST** only (leave unstated filters unset, and never relax a user-stated hard constraint silently):
 
-| Parameter *(CLI / REST)* | Allowed Values |
-| --- | --- |
-| `market` | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL` |
-| `assetClass` | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro` |
-| `executionMode` | `runnable_script`, `api_or_cli_guide`, `methodology_guide` |
-| `contentType` | `tool`, `knowledge`, `hybrid` *(legacy alias)* |
-| `family` | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` |
-| `accessTier` | `free`, `free_with_key`, `freemium`, `paid` *(external third-party API / credential tier)* |
-| `authTier` | `no`, `optional`, `yes` |
-| `language` | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other` |
-| `updatedWithin` | `1d`, `7d`, `30d`, `90d` |
+| CLI Flag | REST Parameter | Allowed Values |
+| --- | --- | --- |
+| `--market` | `market` | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL` |
+| `--asset` / `--asset-class` | `assetClass` | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro` |
+| `--execution-mode` | `executionMode` | `runnable_script`, `api_or_cli_guide`, `methodology_guide` |
+| `--type` / `--content-type` | `contentType` | `tool`, `knowledge`, `hybrid` *(legacy alias)* |
+| `--family` | `family` | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` |
+| `--access-tier` | `accessTier` | `free`, `free_with_key`, `freemium`, `paid` *(external third-party API / credential tier)* |
+| *(REST only)* | `authTier` | `no`, `optional`, `yes` |
+| `--lang` / `--language` | `language` | `en`, `zh`, `es`, `fr`, `ja`, `ko`, `other` |
+| `--updated` / `--updated-within` | `updatedWithin` | `1d`, `7d`, `30d`, `90d` |
 
 ## Step 2: Pre-Check Quality & Constraints Before Recommending
 
@@ -96,7 +96,7 @@ Ask explicitly before running any installer: *"Would you like me to install this
 
 Only after explicit confirmation in a local client:
 
-1. Execute `installation.argv` directly without shell interpolation.
+1. On the REST `/install` fallback, execute `installation.argv` directly without shell interpolation; on MCP `inspect_skills` or CLI `info`, review and execute the selected verbatim native command string only after confirming arguments and target directory.
 2. Verify installation by checking the target client's skill directory and confirming `SKILL.md` matches the selected identity.
 3. Report the installed location and identity, or report the exact CLI error if installation failed. Do not run skill scripts as part of installation.
 

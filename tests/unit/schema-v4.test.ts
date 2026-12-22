@@ -65,6 +65,8 @@ import { repairV3Sources } from "../../src/pipeline/repair-sources.js";
 import { zipSync, strToU8 } from "fflate";
 import { executeTakedown } from "../../src/pipeline/takedown.js";
 import {
+  isVersionSetExcluded,
+  loadLiveExclusions,
   syncIncrementalObjects,
   verifyVersionZipForPersistence,
 } from "../../src/pipeline/daily-refresh.js";
@@ -984,6 +986,12 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     const giantOut = distillSkillMd(giantHeadingOnly, 700);
     expect(giantOut.length).toBeGreaterThan(0);
     expect(giantOut.length).toBeLessThanOrEqual(700);
+
+    const filler200k = `## Intro\n${"Alpha sentence covering market data. ".repeat(4800)}\n\n## Late Quantitative Signal\nComputes earnings momentum factors.`;
+    expect(filler200k.length).toBeGreaterThan(170_000);
+    expect(filler200k.length).toBeLessThan(250_000);
+    const deep200k = distillSkillMd(filler200k, 5000);
+    expect(deep200k).toContain("Late Quantitative Signal");
 
     const legacyV4Path = path.join(tmpDir, "legacy-v4.db");
     const ldb = new DatabaseSync(legacyV4Path);
@@ -2539,5 +2547,308 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     ]);
     expect(mvCheck.prepare("SELECT 1 FROM skill_aliases WHERE skill_id = 'skill:blocked-up'").get()).toBeUndefined();
     mvCheck.close();
+
+    const aliasDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-alias-tombstone-"));
+    try {
+      const snapPath = path.join(aliasDir, "snap.db");
+      const shardPath = path.join(aliasDir, "shard0.db");
+      const mergedPath = path.join(aliasDir, "merged.db");
+      const optOutLedger = path.join(aliasDir, "opt-out.json");
+      const snapDb = openV4Db(snapPath, false);
+      snapDb
+        .prepare(
+          `INSERT INTO objects (
+             object_id, name, author, summary, language, primary_version_id,
+             downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+           ) VALUES ('obj:snap-taken', 'Taken Skill', 'alice', 'Summary', 'en', 'ver:snap1',
+                     1, 0, 0, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
+        )
+        .run(new Uint8Array(EMBEDDING_BYTE_LENGTH));
+      snapDb
+        .prepare(
+          `INSERT INTO object_versions (
+             version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+             entry_path, root_dir, skill_md, file_tree, execution_mode, data_input, access_tier
+           ) VALUES ('ver:snap1', 'obj:snap-taken', 'skill:snap-cur', '1.0.0', '2026-01-01T00:00:00Z', 1, 1,
+                     'SKILL.md', '', '# Taken', '[]', 'methodology_guide', 'none', 'free')`,
+        )
+        .run();
+      snapDb
+        .prepare(
+          `INSERT INTO object_sources (
+             object_id, version_id, platform, url, raw_id, author, downloads, stars, fetched_at
+           ) VALUES ('obj:snap-taken', 'ver:snap1', 'github', 'https://github.com/alice/taken', 'alice/taken', 'alice', 0, 0, '2026-01-01T00:00:00Z')`,
+        )
+        .run();
+      snapDb
+        .prepare(
+          `INSERT INTO skill_aliases (skill_id, object_id, version_id)
+           VALUES ('skill:hist-alias', 'obj:snap-taken', 'ver:snap1')`,
+        )
+        .run();
+      snapDb
+        .prepare(
+          `INSERT INTO excluded_fingerprints (
+             fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+           ) VALUES ('skill:skill:hist-alias', 'obj:other', 'skill:hist-alias', 'Taken Skill', 'https://github.com/alice/taken', 'takedown:owner', NULL, NULL, '2026-01-02T00:00:00Z')`,
+        )
+        .run();
+      snapDb.close();
+
+      const shardDb = openV4Db(shardPath, false);
+      shardDb
+        .prepare(
+          `INSERT INTO objects (
+             object_id, name, author, summary, language, primary_version_id,
+             downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+           ) VALUES ('obj:new-reingest', 'Reingested Skill', 'alice', 'Summary', 'en', 'ver:new1',
+                     1, 0, 0, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
+        )
+        .run(new Uint8Array(EMBEDDING_BYTE_LENGTH));
+      shardDb
+        .prepare(
+          `INSERT INTO object_versions (
+             version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+             entry_path, root_dir, skill_md, file_tree, execution_mode, data_input, access_tier
+           ) VALUES ('ver:new1', 'obj:new-reingest', 'skill:new-cur', '1.0.0', '2026-01-01T00:00:00Z', 1, 1,
+                     'SKILL.md', '', '# New', '[]', 'methodology_guide', 'none', 'free')`,
+        )
+        .run();
+      shardDb
+        .prepare(
+          `INSERT INTO object_sources (
+             object_id, version_id, platform, url, raw_id, author, downloads, stars, fetched_at
+           ) VALUES ('obj:new-reingest', 'ver:new1', 'github', 'https://github.com/alice/reingested', 'alice/reingested', 'alice', 0, 0, '2026-01-01T00:00:00Z')`,
+        )
+        .run();
+      shardDb
+        .prepare(
+          `INSERT INTO skill_aliases (skill_id, object_id, version_id)
+           VALUES ('skill:hist-alias', 'obj:new-reingest', 'ver:new1')`,
+        )
+        .run();
+      shardDb.close();
+
+      fs.writeFileSync(
+        optOutLedger,
+        JSON.stringify([
+          {
+            objectId: "obj:other",
+            skillId: "skill:hist-alias",
+            fingerprint: "skill:skill:hist-alias",
+            sourceUrl: "https://github.com/alice/taken",
+            reason: "owner",
+            addedAt: "2026-01-02T00:00:00Z",
+          },
+        ]),
+      );
+
+      const mergeRes = mergeV4ShardDbs({
+        snapshotPath: snapPath,
+        shardPaths: [shardPath],
+        outPath: mergedPath,
+        optOutPath: optOutLedger,
+        verifyCoverage: true,
+        skipAudit: true,
+      });
+      expect(mergeRes.takedownsPurged).toBe(1);
+      expect(mergeRes.objects).toBe(0);
+      expect(mergeRes.aliasesCopied).toBe(0);
+
+      const liveCheckDb = openV4Db(path.join(aliasDir, "empty.db"), false);
+      const liveEx = loadLiveExclusions(liveCheckDb, optOutLedger);
+      expect(
+        isVersionSetExcluded(
+          "obj:incoming",
+          null,
+          [
+            {
+              versionId: "ver:in1",
+              skill: { id: "skill:different" } as never,
+              legacySkillIds: ["skill:hist-alias"],
+              cleanPackageSha256: null,
+              packageSha256: null,
+              skillMdSha256: null,
+              ext: { skillMd: "" } as never,
+              allSources: [],
+            },
+          ],
+          liveEx,
+        ),
+      ).toBe(true);
+      expect(
+        isVersionSetExcluded(
+          "obj:incoming-obj-alias",
+          null,
+          [
+            {
+              versionId: "ver:in2",
+              skill: { id: "skill:clean" } as never,
+              legacySkillIds: ["skill:clean"],
+              cleanPackageSha256: null,
+              packageSha256: null,
+              skillMdSha256: null,
+              ext: { skillMd: "" } as never,
+              allSources: [],
+            },
+          ],
+          liveEx,
+          ["skill:hist-alias"],
+        ),
+      ).toBe(true);
+      liveCheckDb.close();
+
+      const objAliasDbPath = path.join(aliasDir, "obj-alias-target.db");
+      const objAliasStgPath = path.join(aliasDir, "obj-alias-staging.db");
+      const objAliasDb = openV4Db(objAliasDbPath, false);
+      objAliasDb
+        .prepare(
+          `INSERT INTO excluded_fingerprints (
+             fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+           ) VALUES ('skill:skill:obj-tombstone', 'obj:deleted-earlier', 'skill:obj-tombstone', 'Deleted', 'https://github.com/alice/deleted', 'takedown:owner', NULL, NULL, '2026-01-02T00:00:00Z')`,
+        )
+        .run();
+      objAliasDb.close();
+      const objAliasStg = new DatabaseSync(objAliasStgPath);
+      objAliasStg.exec(
+        "CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);",
+      );
+      const cleanSkillMd = "# Brand New Finance Skill\nAnalyzes US equity balance sheets and earnings reports.\n";
+      const cleanSkillSha = crypto.createHash("sha256").update(cleanSkillMd).digest("hex");
+      const cleanSkill = {
+        id: "skill:survivor",
+        name: "Brand New Finance Skill",
+        description: "Analyzes US equity balance sheets.",
+        author: "bob",
+        currentVersion: "1.0.0",
+        versions: [
+          {
+            versionId: "1.0.0",
+            contentHash: cleanSkillSha,
+            labelSource: "none",
+            publishedAt: "2026-01-03T00:00:00.000Z",
+            content: cleanSkillMd,
+          },
+        ],
+        provenance: {
+          sources: [
+            {
+              platform: "github",
+              rawId: "bob/brand-new-finance",
+              url: "https://github.com/bob/brand-new-finance",
+              path: "SKILL.md",
+              repo: "bob/brand-new-finance",
+              crawledAt: "2026-01-03T00:00:00.000Z",
+              skillMdSha256: cleanSkillSha,
+              githubMeta: { stars: 5, downloads: 0, license: "MIT" },
+            },
+          ],
+        },
+        stats: { firstSeen: "2026-01-03T00:00:00.000Z", lastUpdated: "2026-01-03T00:00:00.000Z", totalDownloads: 5, totalInstalls: 0 },
+        package: { rootDir: "", files: [], completeness: "content-only" },
+      };
+      const objWithTombstonedObjAlias = {
+        objectId: "obj:new-with-obj-alias",
+        name: "Brand New Finance Skill",
+        groupKind: "single",
+        primaryVersionId: "ver:surv1",
+        legacySkillIds: ["skill:obj-tombstone"],
+        versions: [
+          {
+            versionId: "ver:surv1",
+            objectId: "obj:new-with-obj-alias",
+            legacySkillIds: ["skill:survivor"],
+            versionLabel: "1.0.0",
+            labelSource: "package-frontmatter",
+            platformVersion: "1.0.0",
+            publishedAt: "2026-01-03T00:00:00.000Z",
+            selectionReason: "sole-version",
+            downloads: 5,
+            isPrimary: true,
+            skillMdSha256: cleanSkillSha,
+            packageSha256: null,
+            bodySha256: null,
+            current: true,
+          },
+        ],
+        sources: [],
+        links: [],
+        downloads: 5,
+        installs: 0,
+      };
+      objAliasStg.prepare("INSERT INTO skills VALUES (?, ?)").run(cleanSkill.id, JSON.stringify(cleanSkill));
+      objAliasStg
+        .prepare("INSERT INTO skill_objects VALUES (?, ?)")
+        .run(objWithTombstonedObjAlias.objectId, JSON.stringify(objWithTombstonedObjAlias));
+      objAliasStg.close();
+
+      process.env.SKILLS_DB_PATH = objAliasDbPath;
+      process.env.CRAWL_STAGING_DB_PATH = objAliasStgPath;
+      try {
+        const objAliasRes = await syncIncrementalObjects({ skipCrawl: true });
+        expect(objAliasRes.admitted).toBe(0);
+        expect(objAliasRes.skippedExcluded).toBe(1);
+      } finally {
+        if (prevSkillsDb === undefined) delete process.env.SKILLS_DB_PATH;
+        else process.env.SKILLS_DB_PATH = prevSkillsDb;
+        if (prevStagingDb === undefined) delete process.env.CRAWL_STAGING_DB_PATH;
+        else process.env.CRAWL_STAGING_DB_PATH = prevStagingDb;
+      }
+      const objAliasCheck = new DatabaseSync(objAliasDbPath, { readOnly: true });
+      expect(objAliasCheck.prepare("SELECT count(*) AS c FROM objects").get()).toEqual({ c: 0 });
+      expect(objAliasCheck.prepare("SELECT 1 FROM skill_aliases WHERE skill_id = 'skill:obj-tombstone'").get()).toBeUndefined();
+      objAliasCheck.close();
+
+      const covSnapPath = path.join(aliasDir, "cov-snap.db");
+      const covShardPath = path.join(aliasDir, "cov-shard.db");
+      const covOutPath = path.join(aliasDir, "cov-out.db");
+      const covSnapDb = openV4Db(covSnapPath, false);
+      covSnapDb
+        .prepare(
+          `INSERT INTO objects (
+             object_id, name, author, summary, language, primary_version_id,
+             downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+           ) VALUES ('obj:valid-new', 'Valid Finance', 'carol', 'Summary', 'en', 'ver:valid1',
+                     1, 0, 0, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
+        )
+        .run(new Uint8Array(EMBEDDING_BYTE_LENGTH));
+      covSnapDb
+        .prepare(
+          `INSERT INTO object_versions (
+             version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+             entry_path, root_dir, skill_md, file_tree, execution_mode, data_input, access_tier
+           ) VALUES ('ver:valid1', 'obj:valid-new', 'skill:shared-id', '1.0.0', '2026-01-01T00:00:00Z', 1, 1,
+                     'SKILL.md', '', '# Valid Finance', '[]', 'methodology_guide', 'none', 'free')`,
+        )
+        .run();
+      covSnapDb
+        .prepare(
+          `INSERT INTO object_sources (
+             object_id, version_id, platform, url, raw_id, author, downloads, stars, fetched_at
+           ) VALUES ('obj:valid-new', 'ver:valid1', 'github', 'https://github.com/carol/valid-finance', 'carol/valid-finance', 'carol', 0, 0, '2026-01-01T00:00:00Z')`,
+        )
+        .run();
+      covSnapDb
+        .prepare(
+          `INSERT INTO excluded_fingerprints (
+             fingerprint, object_id, skill_id, name, source_url, reason, is_investment_prob, is_substantive_prob, excluded_at
+           ) VALUES ('fp-old-non-inv', 'obj:old-unrelated', 'skill:shared-id', 'Old Non-Inv', 'https://github.com/dave/old-non-inv', 'not_investment_singlepass', 0.05, 0.8, '2026-01-01T00:00:00Z')`,
+        )
+        .run();
+      covSnapDb.close();
+      openV4Db(covShardPath, false).close();
+      expect(() =>
+        mergeV4ShardDbs({
+          snapshotPath: covSnapPath,
+          shardPaths: [covShardPath],
+          outPath: covOutPath,
+          optOutPath: path.join(aliasDir, "empty-optout.json"),
+          verifyCoverage: true,
+          skipAudit: true,
+        }),
+      ).toThrow(/Incomplete shard coverage/);
+    } finally {
+      fs.rmSync(aliasDir, { recursive: true, force: true });
+    }
   });
 });

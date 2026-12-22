@@ -29,6 +29,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run audit
+      - run: npm run audit-db -- --db=data/demo/skills-demo.db
 
       - name: Repository hygiene gate
         run: |
@@ -46,19 +47,56 @@ jobs:
             }
             return out;
           }
+          const personalRes = [
+            new RegExp(["gen-lang", "-client-\\d+"].join("")),
+            new RegExp(["pro", "jects/\\d{10,}"].join("")),
+            new RegExp(["/Us", "ers/(?!YOUR_USERNAME\\b)"].join("")),
+            new RegExp(["/ho", "me/(?!runner|user|node\\b)"].join("")),
+            new RegExp(["Launch", "Agents"].join("")),
+            new RegExp(["\\.local/", "bin"].join("")),
+            new RegExp(["skillplexity-", "labs"].join("")),
+            new RegExp(["skill-", "eval"].join("")),
+            new RegExp(["dev", "2000"].join("")),
+            new RegExp(["local-", "ops"].join("")),
+            new RegExp(["local-", "context"].join("")),
+          ];
+          const publicLeakRes = [
+            new RegExp(["ENABLE_PACKAGE_", "DOWNLOAD"].join("")),
+            new RegExp(["PACKAGE_DOWNLOAD_", "TOKEN"].join("")),
+            new RegExp(["package\\.", "zip"].join("")),
+            new RegExp(["gcs", "Bucket"].join("")),
+            new RegExp(["launch", "ctl"].join("")),
+            new RegExp(["com\\.skillplexity\\.", "daily-refresh"].join("")),
+            new RegExp(["gs://", "(?!your-|example-|demo-|<)[a-z0-9][a-z0-9._-]{2,}"].join(""), "i"),
+            new RegExp(["SKILL_PACKAGES_", "BUCKET['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|demo-|<)[A-Za-z0-9._-]+"].join("")),
+            new RegExp(["--pro", "ject(?:=|[ \\t]+)['\"]?(?!your-|example-|YOUR_|<)[a-z0-9][a-z0-9-]{4,}"].join(""), "i"),
+            new RegExp(["project[_ -]*", "number['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|YOUR_|<)\\d{10,}"].join(""), "i"),
+            new RegExp(["project[_ -]*", "id['\"]?[ \\t]*[:=][ \\t]*['\"]?(?![\\r\\n]|$|['\"]|your-|example-|demo-|test-|sample-|placeholder|YOUR_|<)[a-z][a-z0-9-]{5,}"].join(""), "i"),
+            new RegExp(["-[0-9]{10,}\\.", "[a-z0-9-]+\\.run\\.app"].join("")),
+          ];
           let comments = 0;
           let nonEnglish = 0;
           let personal = 0;
           for (const f of walk(".")) {
-            if (f === ".github/workflows/ci.yml" || /\.(png|jpe?g|gif|webp|ico|db|gz)$/i.test(f)) continue;
+            if (/\.(png|jpe?g|gif|webp|ico|db|gz)$/i.test(f)) continue;
             const txt = fs.readFileSync(f, "utf8");
             if (f !== "README.zh-CN.md" && f !== "README.md" && !/^web\/i18n\/[a-z]{2}(?:-[A-Z]{2})?\.json$/.test(f) && /[\u4e00-\u9fff]/.test(txt)) {
               console.error("[NON-ENGLISH]", f);
               nonEnglish++;
             }
-            if (/gen-lang-client|440197207842|\/Users\/(?!YOUR_USERNAME)/.test(txt)) {
-              console.error("[PERSONAL]", f);
-              personal++;
+            for (const re of personalRes) {
+              if (re.test(txt)) {
+                console.error("[PERSONAL]", f, re.source);
+                personal++;
+              }
+            }
+            if (/\.(md|yml|yaml)$/.test(f) || f === ".env.example" || f === "Dockerfile") {
+              for (const re of publicLeakRes) {
+                if (re.test(txt)) {
+                  console.error("[INTERNAL-LEAK]", f, re.source);
+                  personal++;
+                }
+              }
             }
             if (f.endsWith(".ts") || f.endsWith(".js")) {
               const sf = ts.createSourceFile(f, txt, ts.ScriptTarget.ES2022, true);

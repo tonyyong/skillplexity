@@ -7,7 +7,6 @@ coverage
 dist
 tests
 docs
-deploy
 data/corpus/packages
 data/corpus/crawl-staging.db*
 data/corpus/skills-public-index.db*

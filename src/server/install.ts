@@ -4,7 +4,12 @@ import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { SlidingWindowRateLimiter } from "./rate-limit.js";
 import { deriveLegacyAuthTier, isV4CleanDb, parseV4Credentials } from "../core/schema-v4.js";
-import { BENCHMARK_MIRROR_RE, SUPPORTED_AGENTS, type TargetAgent } from "../core/skill-card.js";
+import {
+  BENCHMARK_MIRROR_RE,
+  expandSkillHubExclusionAliases,
+  SUPPORTED_AGENTS,
+  type TargetAgent,
+} from "../core/skill-card.js";
 import { extractFrontmatterSignals } from "../core/version-resolver.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -515,6 +520,9 @@ function isUrlExcluded(url: string, excludedUrls: ReadonlySet<string>): boolean 
   const norm = normalizeUrlForExclusion(url);
   if (!norm) return false;
   if (excludedUrls.has(norm)) return true;
+  for (const alias of expandSkillHubExclusionAliases(url)) {
+    if (excludedUrls.has(alias)) return true;
+  }
   for (const ex of excludedUrls) {
     if (ex && norm.startsWith(`${ex}/`)) return true;
   }
@@ -609,7 +617,10 @@ export class InstallResolver {
       .all() as { source_url: string }[];
     for (const r of dbRows) {
       const norm = normalizeUrlForExclusion(r.source_url);
-      if (norm) urls.add(norm);
+      if (norm) {
+        urls.add(norm);
+        for (const alias of expandSkillHubExclusionAliases(r.source_url)) urls.add(alias);
+      }
     }
     const fileOptOuts = this.loadOptOutFile();
     for (const u of fileOptOuts.urls) urls.add(u);
@@ -644,7 +655,10 @@ export class InstallResolver {
           if (item.objectId) objectIds.add(item.objectId);
           if (item.sourceUrl) {
             const norm = normalizeUrlForExclusion(item.sourceUrl);
-            if (norm) urls.add(norm);
+            if (norm) {
+              urls.add(norm);
+              for (const alias of expandSkillHubExclusionAliases(item.sourceUrl)) urls.add(alias);
+            }
           }
         }
       }

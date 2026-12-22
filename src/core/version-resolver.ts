@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import { compareVersionLabels } from "../identity/resolver/object.js";
 import type { PackageFile } from "../identity/types.js";
 import { dotInt8, type DecisionQuestion, type GeminiV3Client } from "./gemini-client.js";
+import { extractSkillHubPair } from "./skill-card.js";
 
 const PLATFORM_WRAPPER_BASENAMES = new Set([
   "_meta.json",
@@ -146,8 +147,49 @@ export function canonicalSourceKey(platform: string, rawUrl: string): string {
       return `clawhub:${parts[parts.length - 1].toLowerCase()}`;
     }
 
-    if (host.endsWith("skillhub.cn") && parts.length >= 1) {
-      return `skillhub:${parts[parts.length - 1].toLowerCase()}`;
+    if (host === "api.skillhub.cn" && parts.length === 2) {
+      const trimmedRaw = rawUrl.trim();
+      const apiMatch = /^https:\/\/api\.skillhub\.cn(\/[^?#]*)$/i.exec(trimmedRaw);
+      const rawSegs = apiMatch ? apiMatch[1].split("/").filter(Boolean) : [];
+      if (
+        !apiMatch ||
+        rawSegs.length !== 2 ||
+        rawSegs.some((seg) => seg === "." || seg === "..") ||
+        u.username ||
+        u.password ||
+        u.port ||
+        u.search ||
+        u.hash
+      ) {
+        return `${plat}:${trimmedRaw.toLowerCase()}`;
+      }
+      const ns = rawSegs[0].toLowerCase();
+      const baseNs = ns.startsWith("clawhub_") && ns.length > "clawhub_".length ? ns.slice("clawhub_".length) : ns;
+      return `skillhub:${baseNs}/${rawSegs[1].toLowerCase()}`;
+    }
+
+    if ((host === "skillhub.cn" || host === "www.skillhub.cn") && parts.length >= 1) {
+      const pair = extractSkillHubPair(rawUrl);
+      if (pair) {
+        return `skillhub:${pair.baseNs.toLowerCase()}/${pair.slug.toLowerCase()}`;
+      }
+      const trimmedRaw = rawUrl.trim();
+      const rawPage = /^https:\/\/(?:www\.)?skillhub\.cn(\/[^?#]*)$/i.exec(trimmedRaw);
+      const rawSegs = rawPage ? rawPage[1].split("/").filter(Boolean) : [];
+      if (
+        rawPage &&
+        rawSegs.length === 2 &&
+        rawSegs[0].toLowerCase() === "skills" &&
+        !rawSegs.some((seg) => seg === "." || seg === "..") &&
+        !u.username &&
+        !u.password &&
+        !u.port &&
+        !u.search &&
+        !u.hash
+      ) {
+        return `skillhub:${rawSegs[1].toLowerCase()}`;
+      }
+      return `${plat}:${trimmedRaw.toLowerCase()}`;
     }
 
     if (host.endsWith("modelscope.cn") && parts.length >= 3 && parts[0].toLowerCase() === "skills") {

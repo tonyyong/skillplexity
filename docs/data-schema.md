@@ -130,6 +130,22 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 - **`update_reports`**: Daily incremental refresh JSON reports (`run_date`, `generated_at`, `report_json`).
 - **`meta`**: Catalog-level metadata (`schema_version = "v4-clean"`, `distribution_mode`, etc.).
 
+### 2.5 Admission & Exclusion Reason Reference (`excluded_fingerprints.reason`)
+
+| Reason Code | Emitted By | Meaning & Criteria | Re-ingestion Behavior |
+| :--- | :--- | :--- | :--- |
+| `non_markdown_source_code_file` | `src/pipeline/process-v4.ts`, `src/pipeline/daily-refresh.ts` | Pre-LLM entry gate: primary entry path is an explicit raw source-code file (`.py`, `.js`, `.ts`, `.sh`, etc.), or the object has no Markdown entry file and all sources point strictly to raw source-code files. | Skipped in `daily-refresh.ts` and `process-v4.ts`. |
+| `empty-or-tiny-skill-md` | `src/pipeline/daily-refresh.ts` | Pre-LLM gate: primary `SKILL.md` is empty or below minimum character threshold. | Skipped in `daily-refresh.ts`. |
+| `pure-mcp-server-wrapper` | `src/pipeline/daily-refresh.ts` | Pre-LLM gate: package is purely an MCP server wrapper rather than a standalone agent skill. | Skipped in `daily-refresh.ts`. |
+| `gemini-prohibited-content` | `src/pipeline/daily-refresh.ts` | Gemini safety/prohibited-content refusal during extraction or embedding. | Skipped in `daily-refresh.ts`. |
+| `not_investment_singlepass` | `src/pipeline/process-v4.ts` (`--filter-admission`) | Single-Pass LLM returned `isInvestment = false` (unrelated to investing, trading, financial markets, portfolio/wealth, macro/crypto/DeFi, corporate finance/FP&A, unit economics, credit/debt, or M&A/IPO diligence). | Skipped in `daily-refresh.ts`; in `process-v4.ts`, skipped when `--filter-admission` is set. |
+| `not_substantive_singlepass` | `src/pipeline/process-v4.ts` (`--filter-admission`) | Single-Pass LLM returned `isSubstantive = false` (empty content, placeholder/TODO-only files, hardcoded mock/fake data, or paywall fluff with no actionable code, API/CLI/MCP calls, or structured financial methodology). | Skipped in `daily-refresh.ts`; in `process-v4.ts`, skipped when `--filter-admission` is set. |
+| `non-investment` | `src/pipeline/daily-refresh.ts` | Daily incremental refresh admission rejection when `isInvestment = false` (filtered from real-deleted counts in update report normalization). | Skipped in `daily-refresh.ts`. |
+| `non-substantive` | `src/pipeline/daily-refresh.ts` | Daily incremental refresh admission rejection when `isSubstantive = false` (same substantive criteria as `not_substantive_singlepass`; filtered from real-deleted counts in update report normalization). | Skipped in `daily-refresh.ts`. |
+| `takedown:<reason>` | `src/pipeline/takedown.ts` | Explicit author takedown or opt-out request. Never overwritten by automated admission or ingestion upserts. | Permanent (always skipped; never overwritten). |
+
+> Batch migration logs also report candidates skipped because they already matched an existing `excluded_fingerprints` entry; only `takedown:<reason>` rows are permanently immutable against non-takedown upserts.
+
 ---
 
 ## 3. Length & Truncation Contract

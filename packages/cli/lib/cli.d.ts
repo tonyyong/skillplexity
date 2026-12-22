@@ -17,13 +17,14 @@ export interface SourceInstallOption {
   label: string;
   publisher: string | null;
   pinned: boolean;
-  command: string;
+  command: string | null;
   sourceUrl: string;
 }
 
 export interface BuildInstallOptionsConfig {
   explicitVersion?: boolean;
   versionLabel?: string | null;
+  allSources?: SourceRecord[] | null;
 }
 
 export interface SearchCliOptions {

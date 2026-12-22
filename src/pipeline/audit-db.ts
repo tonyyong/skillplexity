@@ -307,12 +307,16 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
     if (o.language === "en" && CJK_RE.test(o.name || "")) {
       cjkEnNames.push({ object_id: o.object_id, name: o.name });
     }
-    const primSources = (sourcesByObj.get(o.object_id) ?? []).filter((s) => s.version_id === o.primary_version_id);
+    const objSources = sourcesByObj.get(o.object_id) ?? [];
+    const primSources = objSources.filter((s) => s.version_id === o.primary_version_id);
     const installOpts = buildSourceInstallOptions(
       primSources.map((s) => ({ platform: s.platform, url: s.url, publisher: s.author })),
       null,
+      {
+        allSources: objSources.map((s) => ({ platform: s.platform, url: s.url, publisher: s.author })),
+      },
     );
-    if (installOpts.length === 0) {
+    if (!installOpts.some((opt) => Boolean(opt.command))) {
       zeroInstallPrimary.push({ object_id: o.object_id, name: o.name, urls: primSources.map((s) => s.url) });
     }
     const labelCounts = new Map<string, number>();

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { computeCleanPackageSha256 } from "../core/version-resolver.js";
+import { expandSkillHubExclusionAliases } from "../core/skill-card.js";
 import type { CanonicalSkill } from "../identity/types.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -30,6 +31,9 @@ export function isUrlExcluded(rawUrl: string, excludedUrls: ReadonlySet<string>)
   const norm = normalizeExclusionUrl(rawUrl);
   if (!norm) return false;
   if (excludedUrls.has(norm)) return true;
+  for (const alias of expandSkillHubExclusionAliases(rawUrl)) {
+    if (excludedUrls.has(alias)) return true;
+  }
   const schemeIdx = norm.indexOf("://");
   const hostStart = schemeIdx >= 0 ? schemeIdx + 3 : 0;
   const firstPathSlash = norm.indexOf("/", hostStart);
@@ -59,7 +63,10 @@ export function loadExcludedCatalogLookup(
         for (const e of entries) {
           if (e.fingerprint) fingerprints.add(e.fingerprint);
           const u = normalizeExclusionUrl(e.sourceUrl);
-          if (u) urls.add(u);
+          if (u && e.sourceUrl) {
+            urls.add(u);
+            for (const alias of expandSkillHubExclusionAliases(e.sourceUrl)) urls.add(alias);
+          }
           if (e.objectId) objectIds.add(e.objectId);
         }
       }
@@ -85,7 +92,12 @@ export function loadExcludedCatalogLookup(
       for (const r of rows) {
         if (r.fingerprint) fingerprints.add(r.fingerprint);
         const u = normalizeExclusionUrl(r.source_url);
-        if (u) urls.add(u);
+        if (u) {
+          urls.add(u);
+          if (r.source_url) {
+            for (const alias of expandSkillHubExclusionAliases(r.source_url)) urls.add(alias);
+          }
+        }
         if (r.object_id && r.reason?.startsWith("takedown:")) {
           objectIds.add(r.object_id);
         }

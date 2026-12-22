@@ -15,7 +15,7 @@ import {
   SCHEMA_V4_VERSION,
   upsertV4FtsRow,
 } from "../core/schema-v4.js";
-import { filterUserFacingConfigEnvVars } from "../core/skill-card.js";
+import { expandSkillHubExclusionAliases, filterUserFacingConfigEnvVars } from "../core/skill-card.js";
 import {
   DEFAULT_GEMINI_SINGLE_PASS_MODEL,
   DEFAULT_GLM_MODEL,
@@ -751,11 +751,17 @@ export function mergeV4ShardDbs(params: {
       if (r.fingerprint) allExcludedFps.add(r.fingerprint);
       if (r.object_id) allExcludedObjIds.add(r.object_id);
       const nu = r.source_url ? normalizeUrl(r.source_url) : "";
-      if (nu) allExcludedUrls.add(nu);
+      if (nu) {
+        allExcludedUrls.add(nu);
+        for (const alias of expandSkillHubExclusionAliases(r.source_url)) allExcludedUrls.add(alias);
+      }
       if (/takedown|opt-out/i.test(r.reason)) {
         if (r.fingerprint) takedownFps.add(r.fingerprint);
         if (r.object_id) takedownObjIds.add(r.object_id);
-        if (nu) takedownUrls.add(nu);
+        if (nu) {
+          takedownUrls.add(nu);
+          for (const alias of expandSkillHubExclusionAliases(r.source_url)) takedownUrls.add(alias);
+        }
       }
     }
     if (fs.existsSync(optOutPath)) {
@@ -779,6 +785,10 @@ export function mergeV4ShardDbs(params: {
             if (nu) {
               takedownUrls.add(nu);
               allExcludedUrls.add(nu);
+              for (const alias of expandSkillHubExclusionAliases(e.sourceUrl ?? "")) {
+                takedownUrls.add(alias);
+                allExcludedUrls.add(alias);
+              }
             }
           }
         }
@@ -791,6 +801,9 @@ export function mergeV4ShardDbs(params: {
       const n = normalizeUrl(raw);
       if (!n) return false;
       if (exactSet.has(n)) return true;
+      for (const alias of expandSkillHubExclusionAliases(raw)) {
+        if (exactSet.has(alias)) return true;
+      }
       return list.some((ex) => n.startsWith(`${ex}/`));
     };
 

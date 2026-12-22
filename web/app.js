@@ -92,37 +92,49 @@ function md(text) {
   const lines = esc(text).replace(/\r\n?/g, "\n").split("\n");
   let html = "";
   let inCode = false;
-  let inUl = false;
-  let inOl = false;
+  const listStack = [];
   let inTable = false;
   let inQuote = false;
   let tableRows = [];
 
-  const closeLists = () => {
-    if (inUl) {
-      html += "</ul>";
-      inUl = false;
-    }
-    if (inOl) {
-      html += "</ol>";
-      inOl = false;
+  const closeListsTo = (targetDepth) => {
+    while (listStack.length > targetDepth) {
+      const top = listStack.pop();
+      html += `</${top.tag}>`;
+      if (listStack.length > 0) html += "</li>";
     }
   };
+  const closeLists = () => closeListsTo(0);
   const closeQuote = () => {
     if (inQuote) {
       html += "</blockquote>";
       inQuote = false;
     }
   };
-  const inline = (s) =>
-    s
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\\([*_])/g, "$1")
-      .replace(
-        /\[([^\]]+)\]\((https?:[^)]+)\)/g,
-        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
-      );
+  const inline = (s) => {
+    const codeTokens = [];
+    const linkTokens = [];
+    const formatText = (str) =>
+      str
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\\([*_])/g, "$1");
+    const withoutCode = s.replace(/`([^`]+)`/g, (_m, code) => {
+      const idx = codeTokens.push(`<code>${code}</code>`) - 1;
+      return `\u0000CODE${idx}\u0000`;
+    });
+    const withoutLinks = withoutCode.replace(
+      /\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
+      (_m, label, href) => {
+        const idx = linkTokens.push(
+          `<a href="${href}" target="_blank" rel="noopener noreferrer">${formatText(label)}</a>`,
+        ) - 1;
+        return `\u0000LINK${idx}\u0000`;
+      },
+    );
+    return formatText(withoutLinks)
+      .replace(/\u0000LINK(\d+)\u0000/g, (_m, idx) => linkTokens[Number(idx)] ?? "")
+      .replace(/\u0000CODE(\d+)\u0000/g, (_m, idx) => codeTokens[Number(idx)] ?? "");
+  };
   const closeTable = () => {
     if (!inTable) return;
     inTable = false;
@@ -189,24 +201,32 @@ function md(text) {
       html += "<hr>";
       continue;
     }
-    if (/^[-*]\s+/.test(line)) {
+    const listMatch = line.match(/^([ \t]*)([-*]|\d+\.)\s+(.*)$/);
+    if (listMatch) {
       closeTable();
       closeQuote();
-      if (!inUl) {
-        html += "<ul>";
-        inUl = true;
+      const indent = listMatch[1].replace(/\t/g, "  ").length;
+      const tag = listMatch[2].endsWith(".") ? "ol" : "ul";
+      const content = listMatch[3];
+      while (listStack.length > 0 && indent < listStack[listStack.length - 1].indent) {
+        const top = listStack.pop();
+        html += `</${top.tag}>`;
+        if (listStack.length > 0) html += "</li>";
       }
-      html += `<li>${inline(line.replace(/^[-*]\s+/, ""))}</li>`;
-      continue;
-    }
-    if (/^\d+\.\s+/.test(line)) {
-      closeTable();
-      closeQuote();
-      if (!inOl) {
-        html += "<ol>";
-        inOl = true;
+      if (listStack.length === 0) {
+        html += `<${tag}>`;
+        listStack.push({ tag, indent });
+      } else if (indent > listStack[listStack.length - 1].indent) {
+        if (html.endsWith("</li>")) html = html.slice(0, -5);
+        else html += "<li>";
+        html += `<${tag}>`;
+        listStack.push({ tag, indent });
+      } else if (listStack[listStack.length - 1].tag !== tag) {
+        const top = listStack.pop();
+        html += `</${top.tag}><${tag}>`;
+        listStack.push({ tag, indent });
       }
-      html += `<li>${inline(line.replace(/^\d+\.\s+/, ""))}</li>`;
+      html += `<li>${inline(content)}</li>`;
       continue;
     }
     if (/^&gt;\s?/.test(line)) {
@@ -266,7 +286,7 @@ const EN_DICT = {
   footerAttribution: "Attribution",
   footerRemoval: "Content Removal / Opt-Out",
   heroTitle: "Investor Skill Library",
-  heroMetaSuffix: "investment AI agent skills · 6 active crawlers (7 platforms) · 6 languages · Updated daily",
+  heroMetaSuffix: "open-source investment skills for AI agents · Updated daily",
   searchPlaceholder: "Search by investing task, indicator, strategy, or API…",
   searchBtn: "Search",
   clearSearch: "Clear search",
@@ -305,22 +325,20 @@ const EN_DICT = {
   loadingSkill: "Loading skill…",
   skillNotFound: "Skill not found.",
   installPanelTitle: "Install",
-  installMultiHint: "Multiple upstream mirrors are listed for this skill — choose the publisher you trust:",
   installNotes: {
-    githubUniversal: "Uses npx skills — automatically detects your installed AI agent (Codex, Claude Code, Antigravity, Cursor, Windsurf, Pi, OpenClaw, and 20+ more).",
-    githubUnpinned: "This GitHub source points to a mutable branch rather than a pinned commit. Review the repository before installing.",
-    skillhubNative: "Uses the official SkillHub CLI. See the SkillHub CLI guide to install the CLI and pass --dir for your agent.",
-    clawhubNative: "Uses the official OpenClaw / ClawHub CLI, or open the ClawHub page to inspect details.",
-    modelscopeNative: "Uses the official ModelScope CLI (modelscope skills add), or open the ModelScope page to inspect details.",
+    githubUniversal: "Auto-detects 20+ agents",
+    githubUnpinned: "Mutable branch — review source first",
+    skillhubNative: "Requires SkillHub CLI ↗",
+    modelscopeNative: "Requires ModelScope CLI ↗",
   },
   installPinnedBadge: "pinned commit",
   installUnpinnedBadge: "branch ref",
-  installCliDocs: "CLI guide ↗",
   installNoCli: "No native CLI command is available for this version. Inspect and install from the upstream source links below.",
   installCopyDisabled: "Copy disabled due to detected security risk.",
   viewUpstream: "View upstream source ↗",
   openUpstream: "Open Upstream Source ↗",
   publisherLabel: "publisher",
+  docTabCard: "Skill Card",
   packageFiles: "Package files",
   metadata: "Metadata",
   noMetadata: "No detailed metadata available.",
@@ -341,10 +359,10 @@ const EN_DICT = {
   pageNumAria: "Page number",
   selectSourceAria: "Select upstream source",
   types: {
-    "": "Any execution mode",
-    runnable_script: "Runnable script",
-    api_or_cli_guide: "API / CLI guide",
-    methodology_guide: "Methodology guide",
+    "": "All skill types",
+    runnable_script: "Bundled script",
+    api_or_cli_guide: "External tool setup",
+    methodology_guide: "Analysis framework only",
     tool: "Tools",
     knowledge: "Methodology",
     hybrid: "Hybrid",
@@ -354,7 +372,7 @@ const EN_DICT = {
     s1: "1. Capability & Fit",
     s2: "2. Trust & Safety",
     s3: "3. Requirements & Credentials",
-    s4: "4. Install & Quick Start",
+    s4: "4. Quick Start",
     type: "Type",
     dataInput: "Data input",
     scope: "Scope",
@@ -653,7 +671,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=110`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=111`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -1412,11 +1430,11 @@ function serverMethodsToInstallOptions(methods) {
       const platform = String(m.source || "github").toLowerCase();
       const noteKey =
         platform === "clawhub"
-          ? "clawhubNative"
+          ? null
           : platform === "skillhub"
-            ? "skillhubNative"
+            ? (m.command ? "skillhubNative" : null)
             : platform === "modelscope"
-              ? "modelscopeNative"
+              ? (m.command ? "modelscopeNative" : null)
               : m.pinned
                 ? "githubUniversal"
                 : "githubUnpinned";
@@ -1438,12 +1456,12 @@ function serverMethodsToInstallOptions(methods) {
         unpinnedGithub: platform === "github" && !m.pinned,
         sourceUrl: m.sourceUrl || null,
         docsUrl:
-          platform === "skillhub"
-            ? "https://skillhub.cn/install/skillhub.md"
-            : platform === "modelscope"
-              ? "https://modelscope.cn/skills"
-              : platform === "clawhub"
-                ? "https://clawhub.ai"
+          !m.command
+            ? null
+            : platform === "skillhub"
+              ? "https://skillhub.cn/install/skillhub.md"
+              : platform === "modelscope"
+                ? "https://modelscope.cn/skills"
                 : null,
         noteKey,
       };
@@ -1459,7 +1477,7 @@ function serverMethodsToInstallOptions(methods) {
   });
 }
 
-function renderSkillCardSection(card, d) {
+function buildSkillCardMarkdown(card, d) {
   if (!card) return "";
   const cl = d.card || EN_DICT.card;
   const purpose = card.purpose || {};
@@ -1504,68 +1522,57 @@ function renderSkillCardSection(card, d) {
   const hints = Array.isArray(install.quickStartHints) ? install.quickStartHints : [];
   const accessText = labelOf("accessTiers", rt.accessTier || "free");
   const warningText = warnings.map((w) => cl.warningLabels?.[w] || EN_DICT.card.warningLabels[w] || w).join("; ");
-  const hasQuickStart = hints.length > 0;
 
-  return `<section class="skill-card-panel" aria-label="${esc(cl.title)}">
-    <div class="skill-card-head">
-      <h2 class="skill-card-title">${esc(cl.title)}</h2>
-      <span class="badge-access-tier p-${esc(rt.accessTier || "free")}">${esc(accessText)}</span>
-    </div>
-    <div class="skill-card-grid">
-      <div class="skill-card-sec">
-        <h3>${esc(cl.s1)}</h3>
-        <div class="skill-card-dl">
-          <div><strong>${esc(cl.type)}:</strong> ${esc(modeLabel)}${dataInputLabel ? ` · ${esc(dataInputLabel)}` : ""} (${esc(scriptInfo)})</div>
-          ${marketText || assetText ? `<div><strong>${esc(cl.scope)}:</strong> ${esc([marketText, assetText].filter(Boolean).join(" · "))}</div>` : ""}
-          ${philText ? `<div><strong>${esc(cl.philosophy)}:</strong> ${esc(philText)}</div>` : ""}
-          ${dataSrcText ? `<div><strong>${esc(cl.dataSources)}:</strong> ${esc(dataSrcText)}</div>` : ""}
-          ${purpose.expectedInput ? `<div><strong>${esc(cl.expectedInput)}:</strong> ${esc(purpose.expectedInput)}</div>` : ""}
-          ${purpose.expectedOutput ? `<div><strong>${esc(cl.expectedOutput)}:</strong> ${esc(purpose.expectedOutput)}</div>` : ""}
-          ${caps.length ? `<div><strong>${esc(cl.capabilities)}:</strong><ul class="skill-card-list">${caps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
-          ${lims.length ? `<div><strong>${esc(cl.limitations)}:</strong><ul class="skill-card-list">${lims.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
-        </div>
-      </div>
-      <div class="skill-card-sec">
-        <h3>${esc(cl.s2)}</h3>
-        <div class="skill-card-dl">
-          <div><strong>${esc(cl.security)}:</strong> ${esc(secText)}${comp.securityNote ? ` — ${esc(comp.securityNote)}` : ""}</div>
-          <div><strong>${esc(cl.implementation)}:</strong> ${esc(implText)}${comp.docCodeDriftNote ? ` — ${esc(comp.docCodeDriftNote)}` : ""}</div>
-          ${scopeText ? `<div><strong>${esc(cl.analyzed)}:</strong> ${esc(scopeText)}</div>` : ""}
-          ${mutText ? `<div><strong>${esc(cl.mutation)}:</strong> ${esc(mutText)}</div>` : ""}
-          ${dom.liveTrading && dom.liveTrading !== "unverified" ? `<div><strong>${esc(cl.liveTrading)}:</strong> ${esc(liveText)}</div>` : ""}
-          ${warnings.length ? `<div><strong>${esc(cl.caveats)}:</strong> ${esc(warningText)}</div>` : ""}
-        </div>
-      </div>
-      <div class="skill-card-sec">
-        <h3>${esc(cl.s3)}</h3>
-        <div class="skill-card-dl">
-          <div><strong>${esc(cl.access)}:</strong> ${esc(accessText)}</div>
-          <div><strong>${esc(cl.credentials)}:</strong> ${
-            creds.length
-              ? creds
-                  .map((c) => `${esc(c.provider)} (${c.envVar ? `<code class="skill-card-code">${esc(c.envVar)}</code>` : esc(c.authMechanism)}, ${esc(c.required ? cl.required : cl.optional)}${c.rationale ? `, ${esc(c.rationale)}` : ""})`)
-                  .join("; ")
-              : esc(rt.accessTier === "free" ? cl.noneRequired : "—")
-          }</div>
-          ${cfgVars.length ? `<div><strong>${esc(cl.configEnv)}:</strong> ${cfgVars.map((v) => `<code class="skill-card-code">${esc(v)}</code>`).join(" ")}</div>` : ""}
-          ${extParts.length ? `<div><strong>${esc(cl.externalDeps)}:</strong> ${esc(extParts.join("; "))}</div>` : ""}
-          ${(rt.scriptRuntimes || []).length ? `<div><strong>${esc(cl.runtimes)}:</strong> ${esc(rt.scriptRuntimes.join(", "))}</div>` : ""}
-          ${pkgs.length ? `<div><strong>${esc(cl.packages)}:</strong> ${esc(pkgs.join(", "))}</div>` : ""}
-          ${sysReqs.length ? `<div><strong>${esc(cl.systemReqs)}:</strong> ${esc(sysReqs.join("; "))}</div>` : ""}
-        </div>
-      </div>
-      ${
-        hasQuickStart
-          ? `<div class="skill-card-sec">
-        <h3>${esc(cl.s4)}</h3>
-        <div class="skill-card-dl">
-          <div><strong>${esc(cl.quickStart)}:</strong><ul class="skill-card-list">${hints.map((h) => `<li><code class="skill-card-code">${esc(h)}</code></li>`).join("")}</ul></div>
-        </div>
-      </div>`
-          : ""
-      }
-    </div>
-  </section>`;
+  const mdText = (val) => String(val ?? "").replace(/[\r\n]+/g, " ").replace(/`/g, "'").replace(/\*\*/g, "\\*\\*").trim();
+  const mdCode = (val) => `\`${String(val ?? "").replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim()}\``;
+  const lines = [
+    `## ${mdText(cl.s1)}`,
+    `- **${mdText(cl.type)}**: ${mdText(modeLabel)}${dataInputLabel ? ` · ${mdText(dataInputLabel)}` : ""} (${mdText(scriptInfo)})`,
+  ];
+  const scopeVal = [marketText, assetText].filter(Boolean).join(" · ");
+  if (scopeVal) lines.push(`- **${mdText(cl.scope)}**: ${mdText(scopeVal)}`);
+  if (philText) lines.push(`- **${mdText(cl.philosophy)}**: ${mdText(philText)}`);
+  if (dataSrcText) lines.push(`- **${mdText(cl.dataSources)}**: ${mdText(dataSrcText)}`);
+  if (purpose.expectedInput) lines.push(`- **${mdText(cl.expectedInput)}**: ${mdText(purpose.expectedInput)}`);
+  if (purpose.expectedOutput) lines.push(`- **${mdText(cl.expectedOutput)}**: ${mdText(purpose.expectedOutput)}`);
+  if (caps.length) {
+    lines.push(`- **${mdText(cl.capabilities)}**:`);
+    for (const c of caps) lines.push(`  - ${mdText(c)}`);
+  }
+  if (lims.length) {
+    lines.push(`- **${mdText(cl.limitations)}**:`);
+    for (const l of lims) lines.push(`  - ${mdText(l)}`);
+  }
+
+  lines.push("", `## ${mdText(cl.s2)}`);
+  lines.push(`- **${mdText(cl.security)}**: ${mdText(secText)}${comp.securityNote ? ` — ${mdText(comp.securityNote)}` : ""}`);
+  lines.push(`- **${mdText(cl.implementation)}**: ${mdText(implText)}${comp.docCodeDriftNote ? ` — ${mdText(comp.docCodeDriftNote)}` : ""}`);
+  if (scopeText) lines.push(`- **${mdText(cl.analyzed)}**: ${mdText(scopeText)}`);
+  if (mutText) lines.push(`- **${mdText(cl.mutation)}**: ${mdText(mutText)}`);
+  if (dom.liveTrading && dom.liveTrading !== "unverified") lines.push(`- **${mdText(cl.liveTrading)}**: ${mdText(liveText)}`);
+  if (warnings.length) lines.push(`- **${mdText(cl.caveats)}**: ${mdText(warningText)}`);
+
+  const credLine = creds.length
+    ? creds
+        .map((c) => `${mdText(c.provider)} (${c.envVar ? mdCode(c.envVar) : mdText(c.authMechanism)}, ${mdText(c.required ? cl.required : cl.optional)}${c.rationale ? `, ${mdText(c.rationale)}` : ""})`)
+        .join("; ")
+    : rt.accessTier === "free"
+      ? mdText(cl.noneRequired)
+      : "—";
+  lines.push("", `## ${mdText(cl.s3)}`);
+  lines.push(`- **${mdText(cl.access)}**: ${mdText(accessText)}`);
+  lines.push(`- **${mdText(cl.credentials)}**: ${credLine}`);
+  if (cfgVars.length) lines.push(`- **${mdText(cl.configEnv)}**: ${cfgVars.map((v) => mdCode(v)).join(" ")}`);
+  if (extParts.length) lines.push(`- **${mdText(cl.externalDeps)}**: ${mdText(extParts.join("; "))}`);
+  if ((rt.scriptRuntimes || []).length) lines.push(`- **${mdText(cl.runtimes)}**: ${mdText(rt.scriptRuntimes.join(", "))}`);
+  if (pkgs.length) lines.push(`- **${mdText(cl.packages)}**: ${mdText(pkgs.join(", "))}`);
+  if (sysReqs.length) lines.push(`- **${mdText(cl.systemReqs)}**: ${mdText(sysReqs.join("; "))}`);
+
+  if (hints.length) {
+    lines.push("", `## ${mdText(cl.s4)}`);
+    for (const h of hints) lines.push(`- ${mdCode(h)}`);
+  }
+  return lines.join("\n");
 }
 
 function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = null) {
@@ -1697,8 +1704,20 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
     activeVersion && versions.length > 1
       ? `${d.sourcesForVersion.replace("{ver}", activeVersion.shortLabel)} (${activeSourcesCount})`
       : `${d.sourcesTitle} (${activeSourcesCount})`;
-  const primaryColumnHtml = `<div class="section"><h2>${esc(entryPath)}</h2><div id="md" class="mdview">${primarySkillId && showPrimaryDoc ? esc(d.loadingSkill) : primarySkillId ? `<p class="faint">${esc(d.primaryNotBundled)}</p>` : `<p class="faint">${esc(d.primaryNotStored)}</p>`}</div></div>
+  const hasCardTab = Boolean(embeddedCard);
+  const sourceDocHtml = `<div class="doc-file-bar"><span id="active-file-path">${esc(entryPath)}</span></div>
+        <div id="md" class="mdview">${primarySkillId && showPrimaryDoc ? esc(d.loadingSkill) : primarySkillId ? `<p class="faint">${esc(d.primaryNotBundled)}</p>` : `<p class="faint">${esc(d.primaryNotStored)}</p>`}</div>
         <div class="section"><h2>${esc(d.packageFiles)}</h2><div id="tree" class="tree"></div></div>`;
+  const primaryColumnHtml = hasCardTab
+    ? `<div class="detail-doc-tabs" role="tablist" aria-label="${esc(cl.title)}">
+        <button type="button" role="tab" aria-selected="true" aria-controls="doc-panel-card" class="doc-tab active" data-doc-tab="card">${esc(d.docTabCard || EN_DICT.docTabCard)}</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="doc-panel-source" class="doc-tab" data-doc-tab="source">${esc(entryPath)}</button>
+      </div>
+      <div id="doc-panel-card" class="doc-panel" role="tabpanel">
+        <div id="card-md" class="mdview skill-card-md">${md(buildSkillCardMarkdown(embeddedCard, d))}</div>
+      </div>
+      <div id="doc-panel-source" class="doc-panel" role="tabpanel" hidden>${sourceDocHtml}</div>`
+    : `<div class="section"><h2>${esc(entryPath)}</h2>${sourceDocHtml}</div>`;
 
   const objId = v?.objectId || o?.objectId;
   trackEvent("page_view", {
@@ -1755,7 +1774,6 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
             : ""
         }
       </div>
-      ${installOptions.length > 1 ? `<div class="install-hint" style="margin-bottom:8px">${esc(d.installMultiHint || EN_DICT.installMultiHint)}</div>` : ""}
       <div class="install-body" id="install-body">
         ${
           installOptions.length > 0
@@ -1792,7 +1810,6 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
     <div class="detail-desc">${esc(embeddedCard?.purpose?.summary || s?.classification?.aiSummary || s?.description || v?.description || "")}</div>
     ${tagsHtml}
     ${installPanelHtml}
-    ${renderSkillCardSection(embeddedCard, d)}
     <div class="detail-grid">
       <div>
         ${primaryColumnHtml}
@@ -1909,6 +1926,24 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
     }
   }
 
+  if (hasCardTab) {
+    bindTablistKeyboard($('.detail-doc-tabs[role="tablist"]'));
+    document.querySelectorAll(".doc-tab[data-doc-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.docTab;
+        document.querySelectorAll(".doc-tab[data-doc-tab]").forEach((b) => {
+          const isActive = b.dataset.docTab === target;
+          b.classList.toggle("active", isActive);
+          b.setAttribute("aria-selected", isActive ? "true" : "false");
+        });
+        const cardPanel = $("#doc-panel-card");
+        const srcPanel = $("#doc-panel-source");
+        if (cardPanel) cardPanel.hidden = target !== "card";
+        if (srcPanel) srcPanel.hidden = target !== "source";
+      });
+    });
+  }
+
   ++mdRequest;
   const treeFiles = (o?.files && o.files.length ? o.files : s?.package?.files && s.package.files.length ? s.package.files : first.files) ?? [];
   if (primarySkillId && showPrimaryDoc) {
@@ -1919,7 +1954,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
 
 function renderInstallOptionBody(opt, d, disabled = false) {
   const notes = d.installNotes || EN_DICT.installNotes;
-  const noteText = notes[opt.noteKey] || EN_DICT.installNotes[opt.noteKey] || "";
+  const noteText = opt.noteKey ? (notes[opt.noteKey] || EN_DICT.installNotes[opt.noteKey] || "") : "";
   const safeSrc = safeUrl(opt.sourceUrl);
   const safeDocs = safeUrl(opt.docsUrl);
   const pillHtml = opt.pinned
@@ -1927,6 +1962,15 @@ function renderInstallOptionBody(opt, d, disabled = false) {
     : opt.unpinnedGithub
       ? `<span class="pill warn">${esc(d.installUnpinnedBadge || "branch ref")}</span>`
       : `<span class="badge-src ${srcClass(opt.platform)}">${esc(opt.platform)}</span>`;
+  const inlineNoteHtml = disabled
+    ? `<span class="install-note-danger">${esc(d.installCopyDisabled || EN_DICT.installCopyDisabled)}</span>`
+    : safeDocs && noteText
+      ? `<a href="${esc(safeDocs)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="cli_docs" data-outbound-provider="${esc(opt.platform || "")}">${esc(noteText)}</a>`
+      : opt.unpinnedGithub && noteText
+        ? `<span class="install-inline-note warn">${esc(noteText)}</span>`
+        : noteText
+          ? `<span class="install-inline-note">${esc(noteText)}</span>`
+          : "";
   return `${
     opt.command
       ? `<div class="code-bar">
@@ -1944,15 +1988,16 @@ function renderInstallOptionBody(opt, d, disabled = false) {
       ${pillHtml}
       ${opt.publisher ? `<span>${esc(d.publisherLabel)}: @${esc(opt.publisher)}</span>` : ""}
       ${safeSrc ? `<a href="${esc(safeSrc)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="upstream" data-outbound-provider="${esc(opt.platform || "")}">${esc(d.viewUpstream)}</a>` : ""}
-      ${safeDocs ? `<a href="${esc(safeDocs)}" target="_blank" rel="noopener noreferrer" data-outbound-kind="cli_docs" data-outbound-provider="${esc(opt.platform || "")}">${esc(d.installCliDocs || "CLI guide ↗")}</a>` : ""}
-    </div>
-    ${disabled ? `<div class="connect-note">${esc(d.installCopyDisabled || EN_DICT.installCopyDisabled)}</div>` : noteText ? `<div class="connect-note">${esc(noteText)}</div>` : ""}`;
+      ${inlineNoteHtml}
+    </div>`;
 }
 
 async function renderSkillMd(id, filePath) {
   const mine = ++mdRequest;
   const expectedHash = location.hash;
   const d = L();
+  const initialEl = $("#md");
+  if (initialEl) initialEl.dataset.loading = "1";
   try {
     const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`, {
       headers: { "X-Skillplexity-Channel": "web" },
@@ -1964,14 +2009,20 @@ async function renderSkillMd(id, filePath) {
       const txt = await r.text();
       if (mine !== mdRequest || location.hash !== expectedHash) return;
       el.innerHTML = md(txt);
-      if (el.previousElementSibling) el.previousElementSibling.textContent = filePath;
+      const pathEl = $("#active-file-path");
+      if (pathEl) pathEl.textContent = filePath;
+      delete el.dataset.loading;
     } else {
       el.innerHTML = `<p class="faint">${esc(d.primaryNotStored)}</p>`;
+      delete el.dataset.loading;
     }
   } catch {
     if (mine !== mdRequest || location.hash !== expectedHash) return;
     const el = $("#md");
-    if (el) el.innerHTML = `<p class="faint">${esc(d.primaryNotStored)}</p>`;
+    if (el) {
+      delete el.dataset.loading;
+      el.innerHTML = `<p class="faint">${esc(d.primaryNotStored)}</p>`;
+    }
   }
 }
 
@@ -2023,6 +2074,10 @@ async function viewFile(id, filePath, rowEl, entryPath = "SKILL.md") {
   rowEl.classList.add("active");
   const mdEl = $("#md");
   if (!mdEl) return;
+  const d = L();
+  const initialPathEl = $("#active-file-path");
+  if (initialPathEl) initialPathEl.textContent = filePath;
+  mdEl.dataset.loading = "1";
   mdEl.innerHTML = esc(d.loading || EN_DICT.loading);
   try {
     const r = await fetch(`${API}/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`, {
@@ -2036,16 +2091,20 @@ async function viewFile(id, filePath, rowEl, entryPath = "SKILL.md") {
       if (mine !== mdRequest || location.hash !== expectedHash) return;
       const isMd = /\.md$/i.test(filePath) || isPrimaryTreeFile(filePath, entryPath);
       target.innerHTML = isMd ? md(txt) : `<pre><code>${esc(txt)}</code></pre>`;
-      if (target.previousElementSibling) target.previousElementSibling.textContent = filePath;
+      const pathEl = $("#active-file-path");
+      if (pathEl) pathEl.textContent = filePath;
+      delete target.dataset.loading;
     } else {
-      const d = L();
       target.innerHTML = `<p class="faint">${esc((d.fileUnavailable || EN_DICT.fileUnavailable).replace("{file}", filePath))}</p>`;
+      delete target.dataset.loading;
     }
   } catch {
     if (mine !== mdRequest || location.hash !== expectedHash) return;
-    const d = L();
     const target = $("#md");
-    if (target) target.innerHTML = `<p class="faint">${esc((d.fileLoadFailed || EN_DICT.fileLoadFailed).replace("{file}", filePath))}</p>`;
+    if (target) {
+      delete target.dataset.loading;
+      target.innerHTML = `<p class="faint">${esc((d.fileLoadFailed || EN_DICT.fileLoadFailed).replace("{file}", filePath))}</p>`;
+    }
   }
 }
 

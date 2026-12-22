@@ -8,6 +8,7 @@ import type {
 } from "../types.js";
 import { computeFuzzySimilarity } from "../fingerprint/structural.js";
 import { extractCleanSkillTitle } from "../../parser/formats/generic.js";
+import { extractSkillHubPair } from "../../core/skill-card.js";
 
 const FUZZY_DEDUP_THRESHOLD = 0.9;
 const VERSION_DETECTION_MIN = 0.7;
@@ -221,9 +222,58 @@ function createCanonicalSkill(
   });
 
   const provenanceSources: ProvenanceSource[] = [];
+  const sourceDownloads: number[] = [];
   const srcSeen = new Set<string>();
+  const shByPairIdx = new Map<string, number>();
+  const parseTs = (v: unknown): number => {
+    if (v instanceof Date) {
+      const t = v.getTime();
+      return Number.isFinite(t) ? t : 0;
+    }
+    if (typeof v === "string" || typeof v === "number") {
+      const parsed = Date.parse(String(v));
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    return 0;
+  };
   for (const fp of [representative, ...aliases]) {
     const r = fp.raw;
+    const dl = (r.metadata.downloads as number) || 0;
+    if (r.platform.toLowerCase() === "skillhub") {
+      const pair = extractSkillHubPair(r.url);
+      if (pair) {
+        const pairKey = `${pair.baseNs.toLowerCase()}/${pair.slug.toLowerCase()}`;
+        const prevIdx = shByPairIdx.get(pairKey);
+        if (prevIdx !== undefined) {
+          const prev = provenanceSources[prevIdx];
+          const prevPair = extractSkillHubPair(prev.url);
+          const preferIncoming = Boolean(pair.isClawhubPrefixed && prevPair && !prevPair.isClawhubPrefixed);
+          const chosenUrl = preferIncoming ? pair.canonicalUrl : (prevPair?.canonicalUrl ?? prev.url);
+          provenanceSources[prevIdx] = {
+            ...prev,
+            url: chosenUrl,
+            repo: prev.repo ?? ((r.metadata.repo as string) || null),
+            crawledAt: parseTs(r.crawledAt) > parseTs(prev.crawledAt) ? r.crawledAt : prev.crawledAt,
+          };
+          sourceDownloads[prevIdx] = Math.max(sourceDownloads[prevIdx] ?? 0, dl);
+          srcSeen.add(`${r.platform}:${chosenUrl}`);
+          srcSeen.add(`${r.platform}:${r.url}`);
+          continue;
+        }
+        shByPairIdx.set(pairKey, provenanceSources.length);
+        provenanceSources.push({
+          platform: r.platform,
+          url: pair.canonicalUrl,
+          repo: (r.metadata.repo as string) || null,
+          path: (r.metadata.path as string) || r.url,
+          crawledAt: r.crawledAt,
+        });
+        sourceDownloads.push(dl);
+        srcSeen.add(`${r.platform}:${pair.canonicalUrl}`);
+        srcSeen.add(`${r.platform}:${r.url}`);
+        continue;
+      }
+    }
     const key = `${r.platform}:${r.url}`;
     if (srcSeen.has(key)) continue;
     srcSeen.add(key);
@@ -234,9 +284,10 @@ function createCanonicalSkill(
       path: (r.metadata.path as string) || r.url,
       crawledAt: r.crawledAt,
     });
+    sourceDownloads.push(dl);
   }
   const allFp = [representative, ...aliases];
-  const totalDownloads = allFp.reduce((n, fp) => n + ((fp.raw.metadata.downloads as number) || 0), 0);
+  const totalDownloads = sourceDownloads.reduce((n, d) => n + (d > 0 ? d : 0), 0);
   const firstSeen = allFp
     .map((fp) => (fp.raw.crawledAt instanceof Date ? fp.raw.crawledAt.getTime() : Date.parse(String(fp.raw.crawledAt))))
     .reduce((min, t) => (Number.isFinite(t) && t < min ? t : min), Date.parse(String(raw.crawledAt)));

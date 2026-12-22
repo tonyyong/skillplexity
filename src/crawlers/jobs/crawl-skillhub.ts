@@ -12,7 +12,41 @@ import {
   enrichSkillHub,
   applySkillHubEnrichment,
 } from "../enrich.js";
+import { extractSkillHubPair, parseIsoTimestampMs } from "../../core/skill-card.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill, GitHubMeta, ProvenanceSource } from "../../identity/types.js";
+
+function extractRawSkillhubNs(rawUrl: string): { ns: string | null; baseNs: string | null; legacyUnnamespaced: boolean } {
+  const trimmed = rawUrl.trim();
+  const pageMatch = /^https:\/\/(?:www\.)?skillhub\.cn(\/[^?#]*)$/i.exec(trimmed);
+  if (pageMatch) {
+    const parts = pageMatch[1].split("/").filter(Boolean);
+    if (parts.some((seg) => seg === "." || seg === "..")) {
+      return { ns: null, baseNs: null, legacyUnnamespaced: false };
+    }
+    if (parts.length === 2 && parts[0].toLowerCase() === "skills") {
+      return { ns: null, baseNs: null, legacyUnnamespaced: true };
+    }
+    if (parts.length === 3 && parts[0].toLowerCase() === "skills") {
+      const ns = parts[1];
+      const isPrefixed = /^clawhub_/i.test(ns) && ns.length > "clawhub_".length;
+      return { ns, baseNs: isPrefixed ? ns.slice("clawhub_".length) : ns, legacyUnnamespaced: false };
+    }
+    return { ns: null, baseNs: null, legacyUnnamespaced: false };
+  }
+  const apiMatch = /^https:\/\/api\.skillhub\.cn(\/[^?#]*)$/i.exec(trimmed);
+  if (apiMatch) {
+    const parts = apiMatch[1].split("/").filter(Boolean);
+    if (parts.length === 2 && !parts.some((seg) => seg === "." || seg === "..")) {
+      const ns = parts[0];
+      const nsLower = ns.toLowerCase();
+      if (nsLower !== "api" && nsLower !== "skills") {
+        const isPrefixed = /^clawhub_/i.test(ns) && ns.length > "clawhub_".length;
+        return { ns, baseNs: isPrefixed ? ns.slice("clawhub_".length) : ns, legacyUnnamespaced: false };
+      }
+    }
+  }
+  return { ns: null, baseNs: null, legacyUnnamespaced: false };
+}
 
 const BASE = "https://api.skillhub.cn";
 const PAGE_SIZE = 100;
@@ -197,17 +231,21 @@ async function main() {
   const known = getExistingUrls(existing);
 
   const shByUrl = new Map<string, { skill: CanonicalSkill; src: ProvenanceSource }>();
-  const shBySlug = new Map<string, { skill: CanonicalSkill; src: ProvenanceSource }>();
+  const shBySlug = new Map<string, { skill: CanonicalSkill; src: ProvenanceSource }[]>();
   for (const skill of existing) {
     for (const src of skill.provenance?.sources ?? []) {
       if (src.platform === "skillhub" && src.url) {
         shByUrl.set(src.url, { skill, src });
         const slug = extractSkillhubSlugFromSource(src);
-        if (slug && !shBySlug.has(slug)) shBySlug.set(slug, { skill, src });
+        if (slug) {
+          const list = shBySlug.get(slug) ?? [];
+          list.push({ skill, src });
+          shBySlug.set(slug, list);
+        }
       }
     }
   }
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const candidates: SHItem[] = [];
   const categories = resolveSkillhubCategories();
   const keywords = loadDiscoveryQueries().skillhubKeywords;
@@ -215,10 +253,43 @@ async function main() {
   const collectItems = (items: SHItem[]): void => {
     for (const it of items) {
       const id = itemId(it);
-      if (!id || seen.has(id)) continue;
+      if (!id) continue;
+      const itNs = extractSkillhubNamespace(it);
+      const isPrefixed = Boolean(itNs && /^clawhub_/i.test(itNs) && itNs.length > "clawhub_".length);
+      const baseNs = itNs && isPrefixed ? itNs.slice("clawhub_".length) : itNs;
+      const dedupKey = `${(baseNs ?? "").toLowerCase()}/${id.toLowerCase()}`;
+      const existingIdx = seen.get(dedupKey);
+      if (existingIdx !== undefined) {
+        const prev = candidates[existingIdx];
+        const prevNs = extractSkillhubNamespace(prev);
+        const prevPrefixed = Boolean(prevNs && /^clawhub_/i.test(prevNs) && prevNs.length > "clawhub_".length);
+        const maxNum = (a: unknown, b: unknown): number | null => {
+          const na = typeof a === "number" && Number.isFinite(a) ? a : null;
+          const nb = typeof b === "number" && Number.isFinite(b) ? b : null;
+          if (na === null) return nb;
+          if (nb === null) return na;
+          return Math.max(na, nb);
+        };
+        const base = isPrefixed && !prevPrefixed ? it : prev;
+        const maxTimestampVal = (a: unknown, b: unknown): unknown => {
+          const ta = parseIsoTimestampMs(epochMsToIso(a) ?? a);
+          const tb = parseIsoTimestampMs(epochMsToIso(b) ?? b);
+          if (tb > ta) return b;
+          if (ta > tb) return a;
+          return base.updated_at;
+        };
+        candidates[existingIdx] = {
+          ...base,
+          downloads: maxNum(prev.downloads, it.downloads) ?? base.downloads,
+          installs: maxNum(prev.installs, it.installs) ?? base.installs,
+          stars: maxNum(prev.stars, it.stars) ?? base.stars,
+          updated_at: maxTimestampVal(prev.updated_at, it.updated_at),
+        };
+        continue;
+      }
       const text = `${itemName(it)} ${it.description_zh || ""} ${it.description || ""}`;
       if (!isInvestmentRelevant(text)) continue;
-      seen.add(id);
+      seen.set(dedupKey, candidates.length);
       candidates.push(it);
     }
   };
@@ -251,6 +322,11 @@ async function main() {
   }
   console.log(`\n\n   ${candidates.length} unique investment candidates from SkillHub`);
 
+  const incomingSlugCounts = new Map<string, number>();
+  for (const it of candidates) {
+    const slugLower = itemId(it).toLowerCase();
+    if (slugLower) incomingSlugCounts.set(slugLower, (incomingSlugCounts.get(slugLower) ?? 0) + 1);
+  }
   const rawSkills: RawSkill[] = [];
   const refreshedSkills = new Map<string, CanonicalSkill>();
   let refreshed = 0;
@@ -258,7 +334,24 @@ async function main() {
     const id = itemId(it);
     const ns = extractSkillhubNamespace(it);
     const url = canonicalSkillhubPageUrl(id, ns);
-    const found = shByUrl.get(url) ?? shBySlug.get(id.toLowerCase());
+    const incomingNsInfo = extractRawSkillhubNs(url);
+    const slugMatches = shBySlug.get(id.toLowerCase()) ?? [];
+    const found =
+      shByUrl.get(url) ??
+      (incomingNsInfo.baseNs
+        ? slugMatches.find((entry) => {
+            const entryNsInfo = extractRawSkillhubNs(entry.src.url);
+            return Boolean(
+              entryNsInfo.baseNs &&
+                entryNsInfo.baseNs.toLowerCase() === incomingNsInfo.baseNs?.toLowerCase(),
+            );
+          })
+        : undefined) ??
+      (slugMatches.length === 1 &&
+      (incomingSlugCounts.get(id.toLowerCase()) ?? 0) === 1 &&
+      extractRawSkillhubNs(slugMatches[0].src.url).legacyUnnamespaced
+        ? slugMatches[0]
+        : undefined);
     if (found) {
       let urlChanged = false;
       const shouldUpdateUrl = shouldReplaceSkillhubUrl(found.src.url, url, id, Boolean(ns));
@@ -333,12 +426,20 @@ async function main() {
   }));
 
   const deduped = deduplicate(fingerprinted);
+  const metaByUrl = new Map<string, Record<string, unknown>>();
+  for (const r of rawSkills) {
+    metaByUrl.set(r.url, r.metadata);
+    const pair = extractSkillHubPair(r.url);
+    if (pair) metaByUrl.set(pair.canonicalUrl, r.metadata);
+  }
   const metaByContent = new Map(
     rawSkills.map((r) => [computeStructuralFingerprint(r).contentHash, r.metadata]),
   );
   await mapWithConcurrency(deduped.canonicalSkills, 4, async (s) => {
     const ch = s.versions[0]?.contentHash;
-    const md: Record<string, unknown> = (ch && metaByContent.get(ch)) || {};
+    const src = s.provenance.sources[0];
+    const md: Record<string, unknown> =
+      (src && metaByUrl.get(src.url)) || (ch && metaByContent.get(ch)) || {};
     const rawContent = s.versions[0]?.content || "";
     const parsed = parseGenericSkill({
       url: s.aliases[0]?.url || "",
@@ -353,24 +454,26 @@ async function main() {
     s.domain = "investment";
     s.author = null;
     s.currentVersion = (md.version as string) || s.currentVersion;
-    const src = s.provenance.sources[0];
-    if (src) {
-      src.githubMeta = {
-        stars: (md.stars as number) ?? 0,
+    for (const ps of s.provenance.sources) {
+      if (ps.platform !== "skillhub") continue;
+      const srcMd = metaByUrl.get(ps.url) ?? md;
+      ps.githubMeta = {
+        stars: (srcMd.stars as number) ?? 0,
         forks: 0,
         watchers: 0,
         openIssues: 0,
-        downloads: (md.downloads as number) ?? null,
-        createdAt: epochMsToIso(md.createdAt),
-        pushedAt: epochMsToIso(md.updatedAt),
-        updatedAt: epochMsToIso(md.updatedAt),
+        downloads: (srcMd.downloads as number) ?? null,
+        installs: (srcMd.installs as number) ?? null,
+        createdAt: epochMsToIso(srcMd.createdAt),
+        pushedAt: epochMsToIso(srcMd.updatedAt),
+        updatedAt: epochMsToIso(srcMd.updatedAt),
         license: null,
         language: null,
         sizeKb: 0,
         defaultBranch: null,
-        releaseCount: md.version ? 1 : 0,
-        latestReleaseTag: (md.version as string) || null,
-        latestReleaseAt: epochMsToIso(md.updatedAt),
+        releaseCount: srcMd.version ? 1 : 0,
+        latestReleaseTag: (srcMd.version as string) || null,
+        latestReleaseAt: epochMsToIso(srcMd.updatedAt),
         fetchedAt: new Date().toISOString(),
       } as GitHubMeta;
     }

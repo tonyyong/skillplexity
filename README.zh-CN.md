@@ -111,7 +111,7 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
 
 * **10,000+ 精选可信投资 Skill**：每日自动从 6 大活跃抓取源（GitHub、SkillHub、ClawHub、AgentSkill.sh、ModelScope、Skills.sh；含历史 SkillsMP 共 7 个已索引平台）并行增量更新，自动剔除非投资噪声、空壳与不可用占位包。
 * **7 大投资维度精准筛选**：
-  * **执行模式**：`可执行脚本（Runnable script）` · `API / CLI 指南` · `方法论指南`
+  * **Skill 类型**（`executionMode`）：`自带脚本` · `外接工具配置` · `纯分析框架`
   * **市场**：`A 股（CN_A）` · `港股（HK）` · `美股（US）` · `日本（JP）` · `欧洲（EU）` · `英国（UK）` · `加拿大（CA）` · `全球（Global）`
   * **资产类别**：`股票` · `基金 / ETF` · `REIT` · `债券` · `期权` · `期货` · `大宗商品` · `加密货币` · `外汇` · `宏观（Macro）`
   * **投资流派**：`价值` · `成长` · `指数` · `量化（Quantitative）` · `套利` · `择时` · `技术图表` · `信息驱动` · `另类投资` · `Neutral`
@@ -119,7 +119,7 @@ AI Agent 正在深刻改变个人投资者、研究员与量化开发者的投�
   * **语言**：`English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
   * **更新时间**：`24 小时内` · `7 天内` · `30 天内` · `3 个月内`
 * **6 语言高精度混合搜索（中 / 英 / 日 / 韩 / 西 / 法）**：同时理解跨语种金融语义与精确 API/代码标识符，并自动拦截跨资产类别的无关噪声；Web 端提供完整中英双语界面并按浏览器语言自动适配。
-* **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install` / `npx -y clawhub@latest install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
+* **按来源透明展示原生安装命令**：每个 Skill 详情页直接按上游平台展示原生 CLI 安装命令（GitHub `npx skills add`、ClawHub `openclaw skills install` / `npx -y clawhub@latest install`、SkillHub `skillhub install`、ModelScope `modelscope skills add`）及多镜像切换标签，把安装器选择权交还给用户；SkillHub 的 `clawhub_<handle>` / `<handle>` 同源别名会自动合并为单一来源，多个发布者共用同一 SkillHub slug 时会在卡片与 CLI 中降级为仅链接模式（不再生成有歧义的纯 slug 安装命令）。同时保留 `/api/objects/:objectId/install` 供自动化 Agent 核验调用。
 * **主文档预览与目录结构检查**：在网页端直接预览每个 Skill 的主入口文档（`SKILL.md` 或自定义主文件）及完整目录结构，并直达上游原作者出处。
 * **跨平台去重与版本追踪**：将同一 Skill 在不同平台的镜像与新旧版本归并成单一对象，完整保留版本脉络与原作者归属。
 * **详情页一键报错与结构化访问日志**：每个 Skill 详情页内置中英双语**「反馈问题」**面板（覆盖失效链接、安装报错、元数据/使用门槛误差与作者下架申请）并自动预填 GitHub Issue；服务端同时提供零数据库、隐私脱敏的 Cloud Logging 结构化访问日志（全覆盖 Web、CLI、REST 与 MCP）。

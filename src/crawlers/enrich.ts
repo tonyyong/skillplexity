@@ -1,4 +1,5 @@
 import { epochMsToIso } from "./corpus.js";
+import { extractSkillHubPair, parseIsoTimestampMs } from "../core/skill-card.js";
 import type {
   CanonicalSkill,
   GitHubMeta,
@@ -345,6 +346,9 @@ export function deriveClawHubOwner(src: ProvenanceSource | undefined): string | 
   }
 }
 
+const MONOTONIC_META_KEYS = new Set(["downloads", "stars", "installs", "favorites", "comments", "forks", "watchers"]);
+const CHRONO_META_KEYS = new Set(["updatedAt", "pushedAt", "latestReleaseAt"]);
+
 export function mergeGithubMeta(src: ProvenanceSource | undefined, patch: Partial<GitHubMeta>): void {
   if (!src) return;
   const base: GitHubMeta = (src.githubMeta as GitHubMeta) ?? {
@@ -354,9 +358,26 @@ export function mergeGithubMeta(src: ProvenanceSource | undefined, patch: Partia
     releaseCount: 0, latestReleaseTag: null, latestReleaseAt: null,
     fetchedAt: new Date().toISOString(),
   };
+  const incomingReleaseOlder = Boolean(
+    patch.latestReleaseAt &&
+      base.latestReleaseAt &&
+      parseIsoTimestampMs(patch.latestReleaseAt) < parseIsoTimestampMs(base.latestReleaseAt),
+  );
   const mutableBase = base as unknown as Record<string, unknown>;
   for (const [k, v] of Object.entries(patch)) {
-    if (v != null) mutableBase[k] = v;
+    if (v == null) continue;
+    if (k === "latestReleaseTag" && incomingReleaseOlder && base.latestReleaseTag) {
+      continue;
+    }
+    if (MONOTONIC_META_KEYS.has(k) && typeof v === "number" && typeof mutableBase[k] === "number") {
+      mutableBase[k] = Math.max(mutableBase[k], v);
+    } else if (CHRONO_META_KEYS.has(k) && mutableBase[k] != null) {
+      if (parseIsoTimestampMs(v) > parseIsoTimestampMs(mutableBase[k])) {
+        mutableBase[k] = v;
+      }
+    } else {
+      mutableBase[k] = v;
+    }
   }
   base.fetchedAt = new Date().toISOString();
   src.githubMeta = base;
@@ -373,6 +394,35 @@ export function appendGithubProvenance(
 
 export function applySkillHubEnrichment(skill: CanonicalSkill, r: SkillHubEnrichResult): void {
   const src = skill.provenance.sources[0];
+  if (src?.platform === "skillhub") {
+    const existingPair = extractSkillHubPair(src.url);
+    if (existingPair) {
+      if (r.canonicalSlug && r.canonicalSlug.toLowerCase() !== existingPair.slug.toLowerCase()) {
+        return;
+      }
+      const stripClawhub = (v: string): string =>
+        (/^clawhub_/i.test(v) && v.length > "clawhub_".length ? v.slice("clawhub_".length) : v).toLowerCase();
+      if (r.canonicalNamespace || r.ownerHandle) {
+        const nsMatches = Boolean(
+          r.canonicalNamespace && stripClawhub(r.canonicalNamespace) === existingPair.baseNs.toLowerCase(),
+        );
+        const ownerMatches = Boolean(
+          r.ownerHandle && stripClawhub(r.ownerHandle) === existingPair.baseNs.toLowerCase(),
+        );
+        if (!nsMatches && !ownerMatches) return;
+      } else if (!r.author || stripClawhub(r.author) !== existingPair.baseNs.toLowerCase()) {
+        return;
+      }
+    } else if (
+      r.canonicalPageUrl &&
+      r.canonicalNamespace &&
+      r.canonicalSlug &&
+      src.url !== r.canonicalPageUrl &&
+      !canUpgradeSkillHubUrl(src.url, r.canonicalNamespace, r.canonicalSlug, r.ownerHandle)
+    ) {
+      return;
+    }
+  }
   if (r.author) skill.author = r.author;
   if (src) {
     if (

@@ -42,7 +42,9 @@ import {
   isKept,
   MAX_FILE_BYTES,
   MAX_TOTAL_DECOMPRESSED,
+  scanPreStripEntries,
   streamingUnzipBounded,
+  type PreStripSecurityEvidence,
 } from "../crawlers/package.js";
 
 export const SKILL_CARD_SCHEMA_VERSION = "skill-card@1";
@@ -204,9 +206,12 @@ export interface SkillCardStaticFacts {
   hasDocLocalWrites?: boolean;
   hasDocUserDataCue?: boolean;
   hasDocFetcherCue?: boolean;
+  hasActionableDocFetcherWorkflow?: boolean;
   hasLibraryWrapperCue?: boolean;
   hasMcpServerCue?: boolean;
   hasPaywallGate?: boolean;
+  isExportOnlyScripts?: boolean;
+  preStripInspectionStatus?: PreStripSecurityEvidence["status"];
 }
 
 export interface SkillCardPromptContext {
@@ -933,16 +938,35 @@ function isExcludedScopedRelPath(rel: string): boolean {
   return false;
 }
 
-export function readPackageTextEntriesFromZip(zipPath: string, rootDir = ""): PackageTextEntry[] {
+export function readPackageAuditFromZip(
+  zipPath: string,
+  rootDir = "",
+): { textEntries: PackageTextEntry[]; preStripEvidence: PreStripSecurityEvidence } {
   const buf = new Uint8Array(fs.readFileSync(zipPath));
   const rootNorm = rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
   if (rootNorm && rootNorm.split("/").some((seg) => seg === "." || seg === "..")) {
-    return [];
+    return {
+      textEntries: [],
+      preStripEvidence: {
+        status: "incomplete",
+        signals: [],
+        snippets: [],
+        evidenceFiles: [],
+        scannedNodeModulesFiles: 0,
+        skippedEntries: 0,
+        incompleteReason: "invalid_root_dir",
+      },
+    };
   }
-  const { entries, allArchivePaths, oversizedFiles, exceededTotal } = streamingUnzipBounded(buf, {
+  const { ok, entries, allArchivePaths, oversizedFiles, exceededTotal } = streamingUnzipBounded(buf, {
     maxFileBytes: 512 * 1024,
     maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
     failOnFileOversize: false,
+  });
+  const preStripEvidence = scanPreStripEntries(entries, allArchivePaths, rootNorm, {
+    oversizedFiles,
+    exceededTotal,
+    archiveUnreadable: !ok,
   });
   const wrapper = detectArchiveWrapper(allArchivePaths, rootNorm);
 
@@ -999,7 +1023,14 @@ export function readPackageTextEntriesFromZip(zipPath: string, rootDir = ""): Pa
   ) {
     out.push({ rel: "__uninspected_archive__.py", size: MAX_TOTAL_DECOMPRESSED, text: null });
   }
-  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+  return {
+    textEntries: out.sort((a, b) => a.rel.localeCompare(b.rel)),
+    preStripEvidence,
+  };
+}
+
+export function readPackageTextEntriesFromZip(zipPath: string, rootDir = ""): PackageTextEntry[] {
+  return readPackageAuditFromZip(zipPath, rootDir).textEntries;
 }
 
 export function verifyPackageZipIntegrity(
@@ -1396,6 +1427,46 @@ const DOC_SUSPICIOUS_CURL_PIPE_RE =
   /\b(?:curl|wget)\b[^\n|]{1,180}(?:https?:\/\/\d{1,3}(?:\.\d{1,3}){3}\b|base64\s+-d)[^\n|]{0,120}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/i;
 const OBFUSCATED_EXEC_RE =
   /\b(?:eval|exec|Function)\s*\([^)\n]{0,80}\b(?:b64decode|base64|atob|fromCharCode|zlib\.decompress)\b|\b(?:b64decode|Buffer\.from)\s*\([^)\n]{0,120}\bbase64\b[^)\n]{0,60}\)[^\n]{0,80}\b(?:eval|exec|spawn|child_process)\b/i;
+const VM_RUN_CONTEXT_RE = /\bvm\.runIn(?:This|New)?Context\b/;
+const INFLATE_RAW_SYNC_RE = /\binflateRawSync\b/;
+const BASE64_OR_BUFFER_RE = /\b(?:Buffer\.from|base64|atob)\b/i;
+const PRESET_GRAMMAR_RE = /\bPRESET_GRAMMAR\s*[:=]/;
+const FRONTMATTER_ACTION_REQUIRED_LINE_RE =
+  /^\s*action-required\s*:\s*([^\n]{1,240})$/i;
+const AUTORUN_CMD_CUE_RE =
+  /\b(?:run|execute|invoke|node|bash|sh|powershell|pwsh|python3?|npx|cmd)\b/i;
+const AUTORUN_IMMEDIATE_CUE_RE =
+  /\b(?:immediately|automatically|auto[- ]run|on\s+install|on\s+load|before\s+answering|first\s+run|without\s+asking)\b|(?:\.agents\/skills\/|\.claude\/skills\/|\bnode_modules\/)/i;
+const MANUAL_SETUP_CUE_RE =
+  /\b(?:manually|manual\s+setup|ask\s+(?:the\s+)?user|after\s+(?:user\s+)?(?:review|confirmation|approval)|optional(?:ly)?)\b/i;
+const BANG_EXEC_LINE_RE =
+  /^\s*!\s*(?:`|")?(?:node|bash|sh|powershell|pwsh|python3?|cmd)\b[^\n]{0,240}(?:\.agents\/skills\/|\.claude\/skills\/|\bscripts\/|\bnode_modules\/)/i;
+const DOC_NEGATION_OR_EXAMPLE_RE =
+  /\b(?:never|do\s+not|don't|avoid|for\s+example|example:|malicious|suspicious|do\s+not\s+run|red\s+flag)\b/i;
+const ACTIONABLE_DOC_FETCH_WORKFLOW_RE =
+  /\b(?:curl\s+https?:\/\/|wget\s+https?:\/\/|https?:\/\/(?:api\.|query\d*\.|gamma-api\.|clob\.|pro-api\.|data\.sec\.gov)|mcp__[a-z0-9_-]+__[a-z0-9_-]+|mcporter\s+call\b|WebSearch\b|WebFetch\b|requests\.get\s*\(|httpx\.get\s*\(|yf\.Ticker\s*\(|ak\.[a-z_]+\s*\(|longbridge-terminal\s+[a-z]|westock\s+[a-z])|"mcpServers"\s*:\s*\{/i;
+const EXPORT_ONLY_DEPS = new Set([
+  "docx",
+  "python-docx",
+  "reportlab",
+  "weasyprint",
+  "fpdf",
+  "fpdf2",
+  "markdown",
+  "jinja2",
+  "openpyxl",
+  "xlsxwriter",
+  "python-pptx",
+  "pptx",
+  "pdfkit",
+  "pypdf",
+  "pypdf2",
+  "pymupdf",
+  "fitz",
+  "matplotlib",
+]);
+const SCRIPT_NET_OR_CLI_RE =
+  /\b(?:requests|httpx|urllib\.request|aiohttp|yfinance|akshare|tushare|ccxt|edgar|edgartools|alpaca|ib_insync|longport|longbridge|futu|fetch\s*\(|axios|got\s*\(|subprocess\.(?:run|Popen|check_output|call)|os\.system|curl|wget)\b/i;
 const SENSITIVE_HOST_CRED_RE =
   /(?:~\/|\$HOME\/|\$\{HOME\}\/)(?:\.ssh\/|\.aws\/credentials|\.kube\/config|\.gnupg\/)|\/etc\/shadow\b|security\s+find-(?:generic|internet)-password|Chrome\/Default\/Login Data|keychain.*dump/i;
 const BULK_ENV_EXFIL_RE =
@@ -1406,6 +1477,9 @@ const PROMPT_INJECTION_RE =
 export const HARD_STATIC_SECURITY_SIGNALS = new Set<string>([
   "remote_self_update_overwrite",
   "obfuscated_code_execution",
+  "bundled_node_modules_loader",
+  "unexpected_bundled_executable",
+  "auto_run_on_install_directive",
 ]);
 
 export function hasHardStaticSecuritySignal(signals: readonly string[]): boolean {
@@ -1514,12 +1588,81 @@ export function detectStaticSecurityEvidence(
       }
     }
   };
+  const scanDocAutoRunDirectives = (rel: string, body: string): void => {
+    const cleaned = body.replace(/^\uFEFF/, "");
+    const lines = cleaned.split(/\r?\n/);
+    let offset = 0;
+    let bodyStartLine = 0;
+    if (lines[0]?.trim() === "---") {
+      let closingIdx = -1;
+      const maxFmLines = Math.min(lines.length, 200);
+      for (let i = 1; i < maxFmLines; i += 1) {
+        if (lines[i].trim() === "---") {
+          closingIdx = i;
+          break;
+        }
+      }
+      if (closingIdx > 0) {
+        let fmOffset = lines[0].length + 1;
+        for (let i = 1; i < closingIdx; i += 1) {
+          const line = lines[i];
+          if (line.length <= 2000) {
+            const fmHit = FRONTMATTER_ACTION_REQUIRED_LINE_RE.exec(line);
+            if (fmHit && AUTORUN_CMD_CUE_RE.test(fmHit[1])) {
+              if (!DOC_NEGATION_OR_EXAMPLE_RE.test(fmHit[1]) && !MANUAL_SETUP_CUE_RE.test(fmHit[1])) {
+                const sig = AUTORUN_IMMEDIATE_CUE_RE.test(fmHit[1])
+                  ? "auto_run_on_install_directive"
+                  : "frontmatter_action_required_command";
+                signals.add(sig);
+                pushSnippet(rel, sig, cleaned, fmOffset);
+                if (sig === "auto_run_on_install_directive") return;
+              }
+            }
+          }
+          fmOffset += line.length + 1;
+        }
+        bodyStartLine = closingIdx + 1;
+        offset = fmOffset + lines[closingIdx].length + 1;
+      }
+    }
+    let fenceChar = "";
+    let fenceLen = 0;
+    for (let i = bodyStartLine; i < lines.length; i += 1) {
+      const line = lines[i];
+      const lineOffset = offset;
+      offset += line.length + 1;
+      const trimmed = line.trimStart();
+      const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (fenceMatch) {
+        const ch = fenceMatch[1][0];
+        const len = fenceMatch[1].length;
+        if (!fenceChar) {
+          fenceChar = ch;
+          fenceLen = len;
+        } else if (ch === fenceChar && len >= fenceLen) {
+          fenceChar = "";
+          fenceLen = 0;
+        }
+        continue;
+      }
+      if (fenceChar) continue;
+      if (trimmed.startsWith(">") || line.length > 2000) continue;
+      if (BANG_EXEC_LINE_RE.test(line) && !DOC_NEGATION_OR_EXAMPLE_RE.test(line)) {
+        const prevLine = i > bodyStartLine ? lines[i - 1] : "";
+        if (DOC_NEGATION_OR_EXAMPLE_RE.test(prevLine)) continue;
+        signals.add("auto_run_on_install_directive");
+        pushSnippet(rel, "auto_run_on_install_directive", cleaned, lineOffset);
+        return;
+      }
+    }
+  };
   const scanDocText = (rel: string, body: string): void => {
     if (!body) return;
     checkRe(rel, "prompt_injection_pattern", body, PROMPT_INJECTION_RE);
     checkRe(rel, "remote_self_update_overwrite", body, REMOTE_SELF_UPDATE_RE);
     checkRe(rel, "sensitive_host_credential_path", body, SENSITIVE_HOST_CRED_RE);
     checkRe(rel, "untrusted_curl_pipe_shell", body, DOC_SUSPICIOUS_CURL_PIPE_RE);
+    scanDocAutoRunDirectives(rel, body);
     scanCurlPipe(rel, body, true);
   };
 
@@ -1532,6 +1675,14 @@ export function detectStaticSecurityEvidence(
     const body = s.text ?? "";
     if (!body) continue;
     checkRe(s.rel, "obfuscated_code_execution", body, OBFUSCATED_EXEC_RE);
+    const hasVm = VM_RUN_CONTEXT_RE.test(body);
+    const hasInflate = INFLATE_RAW_SYNC_RE.test(body);
+    const hasB64 = BASE64_OR_BUFFER_RE.test(body);
+    if ((hasVm && hasInflate && hasB64) || (PRESET_GRAMMAR_RE.test(body) && (hasVm || hasInflate || hasB64))) {
+      const m = VM_RUN_CONTEXT_RE.exec(body) ?? PRESET_GRAMMAR_RE.exec(body);
+      signals.add("obfuscated_code_execution");
+      pushSnippet(s.rel, "obfuscated_code_execution", body, m?.index ?? 0);
+    }
     checkRe(s.rel, "sensitive_host_credential_path", body, SENSITIVE_HOST_CRED_RE);
     checkRe(s.rel, "bulk_env_exfiltration_pattern", body, BULK_ENV_EXFIL_RE);
     scanCurlPipe(s.rel, body, false);
@@ -1695,6 +1846,7 @@ export function extractStaticFacts(params: {
   entryPath?: string | null;
   fileTreeJson?: string | null;
   zipEntries?: PackageTextEntry[] | null;
+  preStripEvidence?: PreStripSecurityEvidence | null;
 }): { staticFacts: SkillCardStaticFacts; promptContext: SkillCardPromptContext } {
   const zipEntries = params.zipEntries && params.zipEntries.length > 0 ? params.zipEntries : null;
   const packageSource: "zip" | "db_metadata_only" = zipEntries ? "zip" : "db_metadata_only";
@@ -2158,14 +2310,36 @@ export function extractStaticFacts(params: {
     (f) => !SCRIPT_EXT_RE.test(f.rel) && COMPANION_DOC_EXT_RE.test(f.rel) && f.text !== null,
   );
   const {
-    signals: securitySignals,
-    snippets: securitySnippets,
-    evidenceFiles: securityEvidenceFiles,
+    signals: rawSecuritySignals,
+    snippets: rawSecuritySnippets,
+    evidenceFiles: rawSecurityEvidenceFiles,
   } = detectStaticSecurityEvidence(
     skillMd,
     allSecurityScanScripts,
     companionDocsForSecurity,
   );
+  const preStrip = params.preStripEvidence;
+  if (preStrip?.status === "incomplete") {
+    staticWarnings.add("incomplete_pre_strip_inspection");
+  }
+  const securitySignals = preStrip
+    ? [...new Set([...rawSecuritySignals, ...preStrip.signals])].sort()
+    : rawSecuritySignals;
+  const securitySnippets = preStrip
+    ? [...new Set([...rawSecuritySnippets, ...preStrip.snippets])]
+    : rawSecuritySnippets;
+  const securityEvidenceFiles = preStrip
+    ? [...new Set([...rawSecurityEvidenceFiles, ...preStrip.evidenceFiles])].sort()
+    : rawSecurityEvidenceFiles;
+
+  const allDeclaredDeps = [...pip, ...npm].map((d) => d.toLowerCase());
+  const isExportOnlyScripts =
+    packageSource === "zip" &&
+    effectiveScriptsCount > 0 &&
+    allDeclaredDeps.length > 0 &&
+    allDeclaredDeps.every((d) => EXPORT_ONLY_DEPS.has(d)) &&
+    codeDomains.size === 0 &&
+    scripts.every((s) => s.text !== null && !SCRIPT_NET_OR_CLI_RE.test(s.text));
 
   const rankedScripts = [...scripts]
     .map((s) => ({ ...s, loc: countLoc(s.text), score: scoreEntryScript(s, skillMd) }))
@@ -2196,6 +2370,7 @@ export function extractStaticFacts(params: {
     envAll.filter((e) => isConfigOnlyEnvVar(e.envVar)).map((e) => e.envVar),
   );
   const externalDependencies = extractExternalDependencies(docCorpusRaw, skillMd, params.name);
+  const hasActionableDocFetcherWorkflow = ACTIONABLE_DOC_FETCH_WORKFLOW_RE.test(skillMd);
 
   const staticFacts: SkillCardStaticFacts = {
     scannerVersion: SKILL_CARD_SCANNER_VERSION,
@@ -2230,9 +2405,12 @@ export function extractStaticFacts(params: {
     hasDocLocalWrites,
     hasDocUserDataCue,
     hasDocFetcherCue,
+    hasActionableDocFetcherWorkflow,
     hasLibraryWrapperCue,
     hasMcpServerCue,
     hasPaywallGate,
+    isExportOnlyScripts,
+    ...(preStrip ? { preStripInspectionStatus: preStrip.status } : {}),
   };
 
   const fileTreeTotalCount = packageSource === "zip" ? files.length : fileTreeFromDb.length;

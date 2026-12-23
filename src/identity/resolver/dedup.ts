@@ -192,8 +192,8 @@ function createCanonicalSkill(
 ): CanonicalSkill {
   const raw = representative.raw;
   const repo = (raw.metadata.repo as string) || null;
-  const path = (raw.metadata.path as string) || raw.url;
-  const name = extractName(raw.content, path);
+  const entryPath = (raw.metadata.path as string) || null;
+  const name = extractName(raw.content, entryPath, raw.url);
   const domain = (raw.metadata.domain as string) || "general";
   const capabilities = (raw.metadata.capabilities as string[]) || [];
 
@@ -206,7 +206,7 @@ function createCanonicalSkill(
   const skillAliases: SkillAlias[] = aliases.map((a) => ({
     skillId: a.raw.url,
     source: a.raw.platform,
-    name: extractName(a.raw.content, (a.raw.metadata.path as string) || a.raw.url),
+    name: extractName(a.raw.content, (a.raw.metadata.path as string) || null, a.raw.url),
     url: a.raw.url,
     fingerprint: a.fingerprint.structural,
     crawledAt: a.raw.crawledAt,
@@ -325,10 +325,10 @@ function createCanonicalSkill(
   };
 }
 
-function extractName(content: string, path: string): string {
-  const filename = path.split("/").pop() || "unnamed";
-  const fallback = filename.replace(/\.md$/i, "").replace(/[-_]/g, " ");
-  return extractCleanSkillTitle(content, fallback) ?? fallback;
+function extractName(content: string, entryPath: string | null, sourceUrl?: string | null): string {
+  const filename = (entryPath || "").split("/").pop() || "";
+  const fallback = filename ? filename.replace(/\.md$/i, "").replace(/[-_]/g, " ") : "";
+  return extractCleanSkillTitle(content, fallback || null, entryPath, sourceUrl) ?? (fallback || "Unnamed Skill");
 }
 
 function extractDescription(content: string): string {

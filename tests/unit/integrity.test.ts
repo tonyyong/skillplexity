@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { openV3Db } from "../../src/core/db.js";
+import { browseV3Objects, countVisibleV4Objects, getV3Facets, openV3Db } from "../../src/core/db.js";
 import { auditV3Db } from "../../src/pipeline/audit-db.js";
 import { probeUpstreamUrl, runCanaryLinks } from "../../src/pipeline/canary-links.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
@@ -413,5 +413,50 @@ describe("canary link probe and corpus verification matrix", () => {
     expect(matrix.failures).toEqual([]);
     expect(matrix.sampledObjects).toBeGreaterThan(0);
     expect(matrix.endpointChecksPassed).toBeGreaterThan(20);
+  });
+
+  it("flags placeholder object names and exact package-plus-skill-md duplicates without flagging multi-skill repos", () => {
+    const { dir, dbPath } = createTempDbPath();
+    try {
+      const db = openV3Db(dbPath);
+      seedObject(db, { objectId: "obj:ph1", name: "SKILL", primaryVersionId: "ver:ph1" });
+      seedVersion(db, { versionId: "ver:ph1", objectId: "obj:ph1", skillId: "s:ph1", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:ph1", versionId: "ver:ph1", platform: "github", url: "https://github.com/a/b/blob/main/SKILL.md" });
+
+      seedObject(db, { objectId: "obj:dup1", name: "Alpha Tool", primaryVersionId: "ver:dup1" });
+      seedVersion(db, { versionId: "ver:dup1", objectId: "obj:dup1", skillId: "s:d1", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:dup1", versionId: "ver:dup1", platform: "github", url: "https://github.com/a/d1/blob/main/SKILL.md" });
+
+      seedObject(db, { objectId: "obj:dup2", name: "Alpha Tool Copy", primaryVersionId: "ver:dup2" });
+      seedVersion(db, { versionId: "ver:dup2", objectId: "obj:dup2", skillId: "s:d2", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:dup2", versionId: "ver:dup2", platform: "github", url: "https://github.com/a/d2/blob/main/SKILL.md" });
+
+      seedObject(db, { objectId: "obj:multi", name: "Beta Subskill", primaryVersionId: "ver:multi" });
+      seedVersion(db, { versionId: "ver:multi", objectId: "obj:multi", skillId: "s:m", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:multi", versionId: "ver:multi", platform: "github", url: "https://github.com/a/d1/blob/main/sub/SKILL.md" });
+
+      db.prepare("UPDATE object_versions SET clean_package_sha256 = 'abc123', skill_md = '# Same Doc' WHERE version_id IN ('ver:dup1', 'ver:dup2')").run();
+      db.prepare("UPDATE object_versions SET clean_package_sha256 = 'abc123', skill_md = '# Different Subskill' WHERE version_id = 'ver:multi'").run();
+
+      const report = auditV3Db(db);
+      const countOf = (id: string): number => report.checks.find((c) => c.id === id)?.count ?? -1;
+      expect(countOf("placeholder_object_name")).toBe(1);
+      expect(countOf("duplicate_exact_package_entry")).toBe(1);
+      const dupSample = report.checks.find((c) => c.id === "duplicate_exact_package_entry")?.samples[0] ?? {};
+      expect("skill_md_head" in dupSample).toBe(false);
+      expect(JSON.stringify(dupSample)).not.toContain("# Same Doc");
+
+      expect(countVisibleV4Objects(db)).toBe(4);
+      expect(getV3Facets(db).total).toBe(4);
+      expect(browseV3Objects(db, {}, 1, 24).total).toBe(4);
+      db.prepare("UPDATE object_versions SET security_status = 'suspicious' WHERE version_id = 'ver:dup2'").run();
+      db.prepare("UPDATE object_versions SET implementation_quality = 'stub_or_mock' WHERE version_id = 'ver:multi'").run();
+      expect(countVisibleV4Objects(db)).toBe(2);
+      expect(getV3Facets(db).total).toBe(2);
+      expect(browseV3Objects(db, {}, 1, 24).total).toBe(2);
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

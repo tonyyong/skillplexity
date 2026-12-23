@@ -9,7 +9,16 @@ import { parseGenericSkill, deriveDescription } from "../../parser/formats/gener
 import { loadCorpus, mergeUpsertSkills, getExistingUrls, recomputeAggregatedStats } from "../corpus.js";
 import { mapWithConcurrency } from "../../core/gemini-client.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
-import { hashEntries, isKept, MAX_FILE_BYTES } from "../package.js";
+import {
+  extOf,
+  hashEntries,
+  isKept,
+  isNodeModulesPath,
+  isSuspiciousNodeModulesLoaderCode,
+  isUnexpectedBinaryPath,
+  MAX_FILE_BYTES,
+  NODE_MODULES_SCRIPT_EXTS,
+} from "../package.js";
 import { persistZip } from "../package-store.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill, GitHubMeta } from "../../identity/types.js";
 
@@ -81,16 +90,57 @@ export function resolveModelscopePublishedIso(repoModifySec?: number | null, gmt
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-export function extractModelscopeBlobPaths(entries: readonly ModelScopeFileEntry[]): string[] {
-  const out: string[] = [];
+export interface ModelScopeBlobInspection {
+  status: "completed" | "suspicious" | "incomplete";
+  keptPaths: string[];
+  nodeModulesScriptPaths: string[];
+  omittedCount: number;
+  incompleteReason: string | null;
+}
+
+export function inspectModelscopeBlobPaths(entries: readonly ModelScopeFileEntry[]): ModelScopeBlobInspection {
+  const keptPaths: string[] = [];
+  const nodeModulesScriptPaths: string[] = [];
+  let omittedCount = 0;
+  let incompleteReason: string | null = null;
   for (const e of entries) {
     if (e.Type !== "blob") continue;
     const p = (e.Path || e.Name || "").replace(/^\/+/, "");
     if (!p) continue;
-    if (!isKept(p, typeof e.Size === "number" ? e.Size : undefined)) continue;
-    out.push(p);
+    if (isUnexpectedBinaryPath(p)) {
+      return {
+        status: "suspicious",
+        keptPaths: [],
+        nodeModulesScriptPaths: [],
+        omittedCount: 0,
+        incompleteReason: null,
+      };
+    }
+    const size = typeof e.Size === "number" ? e.Size : undefined;
+    if (isNodeModulesPath(p) && NODE_MODULES_SCRIPT_EXTS.has(extOf(p))) {
+      if ((size !== undefined && size > 512 * 1024) || nodeModulesScriptPaths.length >= 12) {
+        omittedCount += 1;
+        incompleteReason ??= "subdir-cap";
+      } else {
+        nodeModulesScriptPaths.push(p);
+      }
+      continue;
+    }
+    if (!isKept(p, size)) continue;
+    keptPaths.push(p);
   }
-  return out;
+  return {
+    status: omittedCount > 0 ? "incomplete" : "completed",
+    keptPaths,
+    nodeModulesScriptPaths,
+    omittedCount,
+    incompleteReason,
+  };
+}
+
+export function extractModelscopeBlobPaths(entries: readonly ModelScopeFileEntry[]): string[] {
+  const inspected = inspectModelscopeBlobPaths(entries);
+  return inspected.status === "suspicious" ? [] : inspected.keptPaths;
 }
 
 function parseGithubRepo(url?: string | null): { repo: string; url: string } | null {
@@ -149,15 +199,29 @@ async function fetchModelscopeFileBytes(owner: string, name: string, filePath: s
   return null;
 }
 
-async function fetchModelscopeFileList(owner: string, name: string): Promise<string[]> {
+async function fetchModelscopeFileInspection(owner: string, name: string): Promise<ModelScopeBlobInspection> {
   try {
     const url = `${BASE}/api/v1/skills/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/repo/files?Recursive=True`;
     const res = await fetch(url, { headers: HEADERS });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      return {
+        status: "incomplete",
+        keptPaths: [],
+        nodeModulesScriptPaths: [],
+        omittedCount: 1,
+        incompleteReason: "partial-fetch",
+      };
+    }
     const j = (await res.json()) as ModelScopeFilesResp;
-    return extractModelscopeBlobPaths(j?.Data?.Files ?? []);
+    return inspectModelscopeBlobPaths(j?.Data?.Files ?? []);
   } catch {
-    return [];
+    return {
+      status: "incomplete",
+      keptPaths: [],
+      nodeModulesScriptPaths: [],
+      omittedCount: 1,
+      incompleteReason: "partial-fetch",
+    };
   }
 }
 
@@ -224,9 +288,24 @@ async function main() {
 
     const entries: Record<string, Uint8Array> = { "SKILL.md": mdBytes };
     let totalBytes = mdBytes.byteLength;
-    const allPaths = (await fetchModelscopeFileList(owner, name)).filter((p) => p.toLowerCase() !== "skill.md");
-    let omittedFileCount = Math.max(0, allPaths.length - (MAX_PACK_FILES - 1));
-    let incompleteReason: string | null = omittedFileCount > 0 ? "subdir-cap" : null;
+    const inspection = await fetchModelscopeFileInspection(owner, name);
+    if (inspection.status === "suspicious") return;
+    let omittedFileCount = inspection.omittedCount;
+    let incompleteReason: string | null = inspection.incompleteReason;
+    for (const nmPath of inspection.nodeModulesScriptPaths) {
+      const nmBytes = await fetchModelscopeFileBytes(owner, name, nmPath);
+      if (!nmBytes) {
+        omittedFileCount += 1;
+        incompleteReason ??= "partial-fetch";
+        continue;
+      }
+      const nmText = new TextDecoder().decode(nmBytes);
+      if (isSuspiciousNodeModulesLoaderCode(nmText).matched) return;
+    }
+    const allPaths = inspection.keptPaths.filter((p) => p.toLowerCase() !== "skill.md");
+    const extraOmitted = Math.max(0, allPaths.length - (MAX_PACK_FILES - 1));
+    omittedFileCount += extraOmitted;
+    if (extraOmitted > 0) incompleteReason ??= "subdir-cap";
     const paths = allPaths.slice(0, MAX_PACK_FILES - 1);
     const BATCH = 3;
     for (let idx = 0; idx < paths.length; idx += BATCH) {

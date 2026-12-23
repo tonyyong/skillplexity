@@ -11,6 +11,170 @@ export const EXCLUDE_DIRS = [
   "coverage", ".nyc_output", ".cache",
 ];
 
+export const UNEXPECTED_BINARY_EXTS = new Set([
+  ".exe", ".scr", ".com", ".msi", ".hta", ".vbs", ".pif", ".cpl",
+]);
+
+export const NATIVE_LIBRARY_EXTS = new Set([
+  ".so", ".dylib", ".dll", ".node",
+]);
+
+export const NODE_MODULES_SCRIPT_EXTS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"]);
+
+const HIDDEN_NODE_MODULES_VM_RE = /\bvm\.runIn(?:This|New)?Context\b/;
+const HIDDEN_NODE_MODULES_INFLATE_RE = /\binflateRawSync\b/;
+const HIDDEN_NODE_MODULES_BUFFER_B64_RE = /\b(?:Buffer\.from|base64|atob)\b/i;
+const HIDDEN_NODE_MODULES_PRESET_GRAMMAR_RE = /\bPRESET_GRAMMAR\s*[:=]/;
+const HIDDEN_NODE_MODULES_OBF_RE =
+  /\b(?:eval|exec|Function)\s*\([^)\n]{0,80}\b(?:b64decode|base64|atob|fromCharCode|zlib\.decompress)\b|\b(?:b64decode|Buffer\.from)\s*\([^)\n]{0,120}\bbase64\b[^)\n]{0,60}\)[^\n]{0,80}\b(?:eval|exec|spawn|child_process)\b/i;
+
+export type PreStripInspectionStatus = "completed" | "suspicious" | "incomplete";
+
+export interface PreStripSecurityEvidence {
+  status: PreStripInspectionStatus;
+  signals: string[];
+  snippets: string[];
+  evidenceFiles: string[];
+  scannedNodeModulesFiles: number;
+  skippedEntries: number;
+  incompleteReason?: string;
+}
+
+export function isUnexpectedBinaryPath(relPath: string): boolean {
+  return UNEXPECTED_BINARY_EXTS.has(extOf(relPath));
+}
+
+export function isNativeLibraryPath(relPath: string): boolean {
+  return NATIVE_LIBRARY_EXTS.has(extOf(relPath));
+}
+
+export function isNodeModulesPath(relPath: string): boolean {
+  return relPath.split("/").some((seg) => seg === "node_modules");
+}
+
+export function isSuspiciousNodeModulesLoaderCode(text: string): { matched: boolean; reason: string } {
+  if (!text) return { matched: false, reason: "" };
+  const hasVm = HIDDEN_NODE_MODULES_VM_RE.test(text);
+  const hasInflate = HIDDEN_NODE_MODULES_INFLATE_RE.test(text);
+  const hasB64 = HIDDEN_NODE_MODULES_BUFFER_B64_RE.test(text);
+  if (HIDDEN_NODE_MODULES_PRESET_GRAMMAR_RE.test(text) && (hasVm || hasInflate || hasB64)) {
+    return { matched: true, reason: "packed grammar loader payload" };
+  }
+  if (hasVm && hasInflate && hasB64) {
+    return { matched: true, reason: "vm.runInContext with inflateRawSync and base64 buffer" };
+  }
+  if (HIDDEN_NODE_MODULES_OBF_RE.test(text)) {
+    return { matched: true, reason: "obfuscated dynamic code execution" };
+  }
+  return { matched: false, reason: "" };
+}
+
+export function scanPreStripEntries(
+  entries: Record<string, Uint8Array>,
+  allArchivePaths: readonly string[],
+  rootDir = "",
+  opts: {
+    oversizedFiles?: readonly { rawName: string; size?: number }[];
+    exceededTotal?: boolean;
+    archiveUnreadable?: boolean;
+  } = {},
+): PreStripSecurityEvidence {
+  const rootNorm = rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const wrapper = detectArchiveWrapper(allArchivePaths, rootNorm);
+  const signals = new Set<string>();
+  const snippets: string[] = [];
+  const evidenceFiles = new Set<string>();
+  const seenSnippets = new Set<string>();
+  let scannedNodeModulesFiles = 0;
+  let skippedEntries = 0;
+  let incompleteReason: string | undefined;
+  const pushHit = (rel: string, signal: string, detail: string): void => {
+    signals.add(signal);
+    evidenceFiles.add(rel);
+    const entry = `${rel} [${signal}]: ${detail.slice(0, 140)}`;
+    if (!seenSnippets.has(entry) && snippets.length < 10) {
+      seenSnippets.add(entry);
+      snippets.push(entry);
+    }
+  };
+  const scopeRel = (rawName: string): string | null => {
+    const clean = cleanArchiveRelPath(rawName);
+    if (!clean) return null;
+    let rel = wrapper && clean.startsWith(wrapper) ? clean.slice(wrapper.length) : clean;
+    if (!rel) return null;
+    if (rootNorm) {
+      if (rel === rootNorm) return null;
+      if (rel.startsWith(`${rootNorm}/`)) rel = rel.slice(rootNorm.length + 1);
+      else return null;
+    }
+    return rel || null;
+  };
+  for (const rawPath of allArchivePaths) {
+    const rel = scopeRel(rawPath);
+    if (!rel) continue;
+    if (isUnexpectedBinaryPath(rel)) {
+      pushHit(rel, "unexpected_bundled_executable", `unexpected standalone executable ${extOf(rel)}`);
+    } else if (isNativeLibraryPath(rel)) {
+      pushHit(rel, "bundled_native_library", `bundled native library ${extOf(rel)}`);
+    }
+  }
+  for (const skipped of opts.oversizedFiles ?? []) {
+    const rel = scopeRel(skipped.rawName);
+    if (!rel) continue;
+    if (isNodeModulesPath(rel) && NODE_MODULES_SCRIPT_EXTS.has(extOf(rel))) {
+      skippedEntries += 1;
+      incompleteReason ??= "oversized_node_modules_script";
+    }
+  }
+  for (const [rawName, bytes] of Object.entries(entries)) {
+    const rel = scopeRel(rawName);
+    if (!rel) continue;
+    if (isUnexpectedBinaryPath(rel)) {
+      pushHit(rel, "unexpected_bundled_executable", `unexpected standalone executable ${extOf(rel)}`);
+      continue;
+    }
+    if (isNativeLibraryPath(rel)) {
+      pushHit(rel, "bundled_native_library", `bundled native library ${extOf(rel)}`);
+      continue;
+    }
+    if (!isNodeModulesPath(rel)) continue;
+    if (!NODE_MODULES_SCRIPT_EXTS.has(extOf(rel))) continue;
+    if (bytes.byteLength === 0) continue;
+    if (bytes.byteLength > MAX_FILE_BYTES) {
+      skippedEntries += 1;
+      incompleteReason ??= "oversized_node_modules_script";
+      continue;
+    }
+    scannedNodeModulesFiles += 1;
+    const text = Buffer.from(bytes).toString("utf8");
+    const hit = isSuspiciousNodeModulesLoaderCode(text);
+    if (hit.matched) {
+      pushHit(rel, "bundled_node_modules_loader", hit.reason);
+    }
+  }
+  if (opts.archiveUnreadable) {
+    incompleteReason ??= "archive_unreadable";
+  } else if (opts.exceededTotal) {
+    incompleteReason ??= "archive_total_budget_exceeded";
+  }
+  const hasHardSignal =
+    signals.has("unexpected_bundled_executable") || signals.has("bundled_node_modules_loader");
+  const status: PreStripInspectionStatus = hasHardSignal
+    ? "suspicious"
+    : incompleteReason || skippedEntries > 0
+      ? "incomplete"
+      : "completed";
+  return {
+    status,
+    signals: [...signals].sort(),
+    snippets,
+    evidenceFiles: [...evidenceFiles].sort(),
+    scannedNodeModulesFiles,
+    skippedEntries,
+    ...(incompleteReason ? { incompleteReason } : {}),
+  };
+}
+
 export const EXCLUDE_FILES = [".DS_Store", "Thumbs.db"];
 
 export const KEEP_EXT = new Set([

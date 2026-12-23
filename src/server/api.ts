@@ -9,6 +9,7 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import {
   browseV3Objects,
+  countVisibleV4Objects,
   getV3Facets,
   hydrateV3CardsByIds,
   loadV3SearchDocuments,
@@ -788,15 +789,7 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/health", (c) => {
-    const verCols = getV4TableColumns(db, "object_versions");
-    const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
-    const count = (
-      db
-        .prepare(
-          `SELECT count(*) AS c FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock'`,
-        )
-        .get() as { c: number }
-    ).c;
+    const count = countVisibleV4Objects(db);
     return c.json({
       ok: true,
       engine: "skill-library-v4",

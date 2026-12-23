@@ -213,6 +213,99 @@ const ENTITY_MATCH_BOOST = 0.06;
 export const QUERY_LANGUAGE_BOOST = 0.02;
 export const MAX_STARS_BOOST = 0.02;
 export const STARS_LOG_HALF_POINT = 2.5;
+export const DUPLICATE_SEARCH_COSINE_FLOOR = 0.96;
+
+export function cosineInt8(a: Uint8Array, b: Uint8Array): number {
+  if (a.byteLength <= 4 || a.byteLength !== b.byteLength) return 0;
+  const va = new DataView(a.buffer, a.byteOffset, a.byteLength);
+  const vb = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 4; i < a.byteLength; i += 1) {
+    const x = va.getInt8(i);
+    const y = vb.getInt8(i);
+    dot += x * y;
+    normA += x * x;
+    normB += y * y;
+  }
+  const denom = Math.sqrt(normA * normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+export function foldSkillNameForDedup(name: string): string {
+  return name
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s\-_./:+()[\]{}'"`]+/g, "")
+    .trim();
+}
+
+function areDocsCompatibleForDedup(
+  a: SearchDocumentSummary,
+  b: SearchDocumentSummary,
+): boolean {
+  const modeA = (a.cardMode || a.executionMode || "").trim();
+  const modeB = (b.cardMode || b.executionMode || "").trim();
+  if (modeA && modeB && modeA !== modeB) return false;
+  if (a.cardDataInput && b.cardDataInput && a.cardDataInput !== b.cardDataInput) return false;
+  if (a.accessTier && b.accessTier && a.accessTier !== b.accessTier) return false;
+  const ltA = (a.liveTrading || "").trim();
+  const ltB = (b.liveTrading || "").trim();
+  if (ltA && ltB && ltA !== ltB) return false;
+  const mkA = a.markets;
+  const mkB = b.markets;
+  if (mkA.length > 0 && mkB.length > 0) {
+    const setA = new Set(mkA);
+    if (!mkB.some((m) => setA.has(m))) return false;
+  }
+  const acA = a.assetClasses;
+  const acB = b.assetClasses;
+  if (acA.length > 0 && acB.length > 0) {
+    const setA = new Set(acA);
+    if (!acB.some((c) => setA.has(c))) return false;
+  }
+  const dpA = a.dataProviders ?? [];
+  const dpB = b.dataProviders ?? [];
+  if (dpA.length > 0 && dpB.length > 0) {
+    const setA = new Set(dpA);
+    if (!dpB.some((p) => setA.has(p))) return false;
+  }
+  return true;
+}
+
+export function deduplicateSearchHits(
+  hits: readonly SearchHit[],
+  docsById: ReadonlyMap<string, SearchDocumentSummary>,
+): SearchHit[] {
+  const kept: SearchHit[] = [];
+  for (const h of hits) {
+    const docB = docsById.get(h.objectId);
+    if (!docB) {
+      kept.push(h);
+      continue;
+    }
+    const nameB = foldSkillNameForDedup(docB.name);
+    let isDup = false;
+    for (const k of kept) {
+      const docA = docsById.get(k.objectId);
+      if (!docA) continue;
+      if (!areDocsCompatibleForDedup(docA, docB)) continue;
+      const nameA = foldSkillNameForDedup(docA.name);
+      const minLen = Math.min(nameA.length, nameB.length);
+      const nameMatch =
+        Boolean(nameA && nameB) &&
+        (nameA === nameB || (minLen >= 6 && (nameA.includes(nameB) || nameB.includes(nameA))));
+      if (!nameMatch) continue;
+      if (cosineInt8(docA.embedding, docB.embedding) >= DUPLICATE_SEARCH_COSINE_FLOOR) {
+        isDup = true;
+        break;
+      }
+    }
+    if (!isDup) kept.push(h);
+  }
+  return kept;
+}
 
 const QUERY_HANGUL_RE = /[\uac00-\ud7af]/gu;
 const QUERY_KANA_RE = /[\u3041-\u3096\u30a1-\u30fa]/gu;
@@ -840,6 +933,10 @@ export class HybridSearchEngine {
           const tail = activeSession.verified.slice(activeSession.servedCount);
           tail.sort((a, b) => this.compareHits(a, b, activeSession.queryLang));
           activeSession.verified.splice(activeSession.servedCount, tail.length, ...tail);
+        }
+        const deduped = deduplicateSearchHits(activeSession.verified, this.docsById);
+        if (deduped.length !== activeSession.verified.length) {
+          activeSession.verified.splice(0, activeSession.verified.length, ...deduped);
         }
         if (activeSession.nextWindowOffset >= activeSession.pool.length) {
           activeSession.tailExhausted = true;

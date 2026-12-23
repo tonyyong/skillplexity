@@ -91,6 +91,14 @@ export interface FacetCounts {
   assetClasses: { value: string; count: number }[];
 }
 
+export function visibleV4ObjectWhere(db: DatabaseSync): string {
+  const verCols = getV4TableColumns(db, "object_versions");
+  const secClause = verCols.has("security_status")
+    ? "COALESCE(v.security_status, 'clean') != 'suspicious' AND "
+    : "";
+  return `${secClause}COALESCE(v.implementation_quality, '') != 'stub_or_mock'`;
+}
+
 function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V3ObjectCard[] {
   if (orderedIds.length === 0) return [];
   const verCols = getV4TableColumns(db, "object_versions");
@@ -98,7 +106,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
   const hasStars = objCols.has("stars");
   const starsExpr = hasStars ? "o.stars" : "0 AS stars";
   const philExpr = verCols.has("investment_philosophy") ? "v.investment_philosophy" : `'["Neutral"]'`;
-  const secGuard = verCols.has("security_status") ? "AND v.security_status != 'suspicious'" : "";
+  const visibleWhere = visibleV4ObjectWhere(db);
   const secCol = verCols.has("security_status") ? "v.security_status" : "'clean' AS security_status";
   const liveCol = verCols.has("live_trading") ? "v.live_trading" : "'none' AS live_trading";
   const srcCols = new Set(
@@ -152,8 +160,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
          FROM objects o
          JOIN object_versions v ON v.version_id = o.primary_version_id
          WHERE o.object_id IN (${placeholders})
-           ${secGuard}
-           AND v.implementation_quality != 'stub_or_mock'`,
+           AND ${visibleWhere}`,
       )
       .all(...chunk) as typeof rows;
     rows.push(...chunkRows);
@@ -233,9 +240,8 @@ export function browseV3Objects(
   const safeSize = Math.max(1, Math.min(100, pageSize));
   const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
   const objCols = getV4TableColumns(db, "objects");
-  const verCols = getV4TableColumns(db, "object_versions");
   const hasStars = objCols.has("stars");
-  const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
+  const visibleWhere = visibleV4ObjectWhere(db);
   const popularityOrder = hasStars
     ? "ORDER BY o.downloads DESC, o.stars DESC, o.installs DESC, o.object_id ASC"
     : "ORDER BY o.downloads DESC, o.installs DESC, o.object_id ASC";
@@ -244,15 +250,15 @@ export function browseV3Objects(
       ? db
           .prepare(
             filters.sort === "recent"
-              ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${secClause}v.implementation_quality != 'stub_or_mock' ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
-              : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${secClause}v.implementation_quality != 'stub_or_mock' ${popularityOrder}`,
+              ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${visibleWhere} ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
+              : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${visibleWhere} ${popularityOrder}`,
           )
           .all(cutoffIso)
       : db
           .prepare(
             filters.sort === "recent"
-              ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock' ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
-              : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock' ${popularityOrder}`,
+              ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${visibleWhere} ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
+              : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${visibleWhere} ${popularityOrder}`,
           )
           .all()
   ) as { object_id: string }[];
@@ -283,17 +289,30 @@ export function browseV3Objects(
   };
 }
 
+export function countVisibleV4Objects(db: DatabaseSync): number {
+  const visibleWhere = visibleV4ObjectWhere(db);
+  return (
+    db
+      .prepare(
+        `SELECT count(*) AS c
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE ${visibleWhere}`,
+      )
+      .get() as { c: number }
+  ).c;
+}
+
 export function hydrateV3CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V3ObjectCard[] {
   return hydrateV4CardsByIds(db, orderedIds);
 }
 
 export function getV3Facets(db: DatabaseSync): FacetCounts {
-  const verCols = getV4TableColumns(db, "object_versions");
-  const secClause = verCols.has("security_status") ? "v.security_status != 'suspicious' AND " : "";
+  const visibleWhere = visibleV4ObjectWhere(db);
   const allIds = (
     db
       .prepare(
-        `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${secClause}v.implementation_quality != 'stub_or_mock'`,
+        `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${visibleWhere}`,
       )
       .all() as { object_id: string }[]
   ).map((r) => r.object_id);

@@ -514,9 +514,9 @@ Downstream catalog and integration endpoints serving the Clean-Slate v4 schema:
 
 ## 6. Daily Refresh Reports
 
-* `GET /update-reports` — Returns `{ total, data: [...] }` listing the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `newCount`, `updatedCount`, `addedCount`, `deletedCount`, `removedRealCount`, `churnedCount`, `deploy`, `summaryOnly`).
-* `GET /update-report` — Returns the full JSON of the latest daily refresh report (with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
-* `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key (with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
+* `GET /update-reports` — Returns `{ total, data: [...] }` listing the 90 most recent daily refresh summaries (`id`, `runAt`, `corpusBefore`, `corpusAfter`, `netDelta`, `newCount`, `updatedCount`, `addedCount`, `deletedCount`, `removedRealCount`, `churnedCount`, `deploy`, `summaryOnly`), where new `daily-refresh-v4` reports track publicly visible catalog objects (excluding `suspicious` and `stub_or_mock`, matching `/health`, `/stats`, and the homepage count; historical reports created before this definition retain their originally recorded counts).
+* `GET /update-report` — Returns the full JSON of the latest daily refresh report (including `rawCorpusAfter` and `hiddenCount` on `v4-singlepass@2.5+` runs, with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
+* `GET /update-reports/:id` — Returns the full JSON of a specific report by `run_date` key (including `rawCorpusAfter` and `hiddenCount` when present, with `daily-refresh-v3` and `daily-refresh-v4` gate rejections excluded from `deleted` / `deletedCount`).
 
 ---
 

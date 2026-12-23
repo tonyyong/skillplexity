@@ -1324,4 +1324,15 @@ describe("structured access telemetry and event logging", () => {
       db.close();
     }
   });
+
+  it("classifies PowerShell, Google-Agent, and MCP Google user agents accurately", () => {
+    expect(
+      classifyClient("Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.26100.9711"),
+    ).toEqual({ client: "other" });
+    expect(
+      classifyClient("Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/)"),
+    ).toEqual({ client: "mcp-client" });
+    expect(classifyClient("Google", "mcp")).toEqual({ client: "mcp-client" });
+    expect(classifyClient("Google", "api")).toEqual({ client: "other" });
+  });
 });

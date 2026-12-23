@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { resolveV3DbPath } from "../core/db.js";
 import { hasTable } from "../core/schema-v4.js";
 import { canonicalGithubTargetKey } from "../core/skill-card.js";
+import { isPlaceholderSkillName } from "../parser/formats/generic.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 
 export type AuditSeverity = "error" | "warn";
@@ -256,6 +257,7 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
 
   const invalidEnums: Record<string, unknown>[] = [];
   const missingNames: Record<string, unknown>[] = [];
+  const placeholderNames: Record<string, unknown>[] = [];
   const emptySummaries: Record<string, unknown>[] = [];
   const cjkEnNames: Record<string, unknown>[] = [];
   const dupInstallLabels: Record<string, unknown>[] = [];
@@ -280,6 +282,8 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
     }
     if (!o.name || !o.name.trim()) {
       missingNames.push({ object_id: o.object_id });
+    } else if (o.security_status !== "suspicious" && isPlaceholderSkillName(o.name)) {
+      placeholderNames.push({ object_id: o.object_id, name: o.name, language: o.language });
     }
     if (!o.summary || !o.summary.trim()) {
       emptySummaries.push({ object_id: o.object_id, name: o.name });
@@ -343,6 +347,28 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
   pushCheck("duplicate_install_tab_labels", "error", dupInstallLabels);
 
   pushCheck("empty_summary", "warn", emptySummaries);
+  pushCheck("placeholder_object_name", "warn", placeholderNames);
+  if (!isPublicMetadataIndex && v4VerCols.has("clean_package_sha256")) {
+    pushCheck(
+      "duplicate_exact_package_entry",
+      "warn",
+      queryRows(`
+        SELECT v.clean_package_sha256,
+               length(v.skill_md) AS skill_md_len,
+               count(DISTINCT v.object_id) AS cnt,
+               group_concat(DISTINCT v.object_id) AS object_ids
+        FROM object_versions v
+        WHERE v.is_primary = 1
+          AND v.clean_package_sha256 IS NOT NULL
+          AND v.clean_package_sha256 != ''
+          AND v.skill_md IS NOT NULL
+          AND trim(v.skill_md) != ''
+          AND COALESCE(v.security_status, 'clean') != 'suspicious'
+        GROUP BY v.clean_package_sha256, length(v.skill_md), v.skill_md
+        HAVING count(DISTINCT v.object_id) > 1
+      `),
+    );
+  }
   pushCheck("legacy_clawhub_slug_urls", "warn", legacyClawhub);
   pushCheck("primary_zero_install_commands", "warn", zeroInstallPrimary);
   pushCheck("cjk_name_tagged_en", "warn", cjkEnNames);

@@ -953,6 +953,9 @@ export function projectSkillCardFromV4(
     warnings,
   });
 
+  const primarySourceUrl =
+    sources.find((s) => s.version_id === ver.version_id)?.url ?? sources.at(0)?.url ?? null;
+  const resolvedName = repairCorruptedSkillName(obj.name, ver.skill_md, null, ver.entry_path, primarySourceUrl);
   const installSummary = deriveInstallSummaryFromSources(
     sources.map((s) => ({
       versionId: s.version_id,
@@ -965,7 +968,7 @@ export function projectSkillCardFromV4(
     })),
     ver.version_id,
     agent,
-    repairCorruptedSkillName(obj.name, ver.skill_md),
+    resolvedName,
   );
 
   const upstreamUpdatedAt = resolveUpstreamUpdatedAt(
@@ -999,7 +1002,7 @@ export function projectSkillCardFromV4(
     schemaVersion: SKILL_CARD_SCHEMA_VERSION,
     objectId: obj.object_id,
     versionId: ver.version_id,
-    name: repairCorruptedSkillName(obj.name, ver.skill_md),
+    name: resolvedName,
     language: obj.language || "en",
     upstreamUpdatedAt,
     indexedAt,
@@ -1523,7 +1526,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
               ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
               ${philExpr} AS investment_philosophy,
               v.data_providers, ${expectedInputExpr} AS expected_input, v.capabilities, v.limitations, v.credentials, v.config_env_vars,
-              v.skill_md
+              v.skill_md, v.entry_path
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id`,
     )
@@ -1554,6 +1557,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       credentials: string;
       config_env_vars: string;
       skill_md: string;
+      entry_path: string;
     }[];
 
   const srcRows = db
@@ -1597,11 +1601,14 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
   return rows.map((r) => {
     const creds = parseV4Credentials(r.credentials);
     const objSources = sourcesByObj.get(r.object_id) ?? [];
+    const primarySourceUrl =
+      objSources.find((s) => s.versionId === r.primary_version_id)?.url ?? objSources.at(0)?.url ?? null;
+    const resolvedName = repairCorruptedSkillName(r.name, r.skill_md, null, r.entry_path, primarySourceUrl);
     const installSummary = deriveInstallSummaryFromSources(
       objSources,
       r.primary_version_id,
       null,
-      repairCorruptedSkillName(r.name, r.skill_md),
+      resolvedName,
     );
     const resolvedStars =
       typeof r.stars === "number" && Number.isFinite(r.stars) && r.stars > 0
@@ -1615,7 +1622,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
     ];
     return {
       objectId: r.object_id,
-      name: repairCorruptedSkillName(r.name, r.skill_md),
+      name: resolvedName,
       summary: r.summary,
       executionMode: r.execution_mode,
       accessTier: r.access_tier,

@@ -595,10 +595,16 @@ interface QuerySearchExecution {
   hasMore: boolean;
   abstained: boolean;
   searchEngine: "hybrid" | "fts5";
+  cacheHit?: boolean;
+  queryLang?: string | null;
+  fallbackReason?: string;
+  ftsEmptyTokens?: boolean;
   reason?: string;
   poolSize?: number;
   stage1Ms?: number;
   stage2Ms?: number;
+  decisionCalls?: number;
+  decisionInputTokens?: number;
 }
 
 const ALLOWED_INSTALL_QUERY_KEYS = new Set(["versionId", "agent"]);
@@ -885,11 +891,14 @@ export function createV3App(opts: V3AppOptions = {}): {
   ): Promise<QuerySearchExecution> => {
     const q = rawQuery.trim().slice(0, MAX_SEARCH_QUERY_CHARS);
     const page = Math.max(1, Math.min(MAX_SEARCH_PAGE, rawPage));
-    const canUseHybrid =
+    let fallbackReason: string | undefined;
+    const budgetAllowed =
       searchEngine !== null &&
       (searchEngine.hasCachedPage(q, filters, { page, pageSize: limit }) ||
         geminiBudgetLimiter.check("global").allowed);
-    if (canUseHybrid) {
+    if (!searchEngine) fallbackReason = "no_search_engine";
+    else if (!budgetAllowed) fallbackReason = "budget_limited";
+    if (searchEngine !== null && budgetAllowed) {
       try {
         const sr = await searchEngine.search(q, filters, { page, pageSize: limit });
         const cards = hydrateV3CardsByIds(
@@ -945,12 +954,17 @@ export function createV3App(opts: V3AppOptions = {}): {
           hasMore: sr.hasMore,
           abstained: sr.abstained,
           searchEngine: "hybrid",
+          cacheHit: sr.cacheHit,
+          queryLang: sr.queryLang,
           reason: sr.abstained ? `No highly relevant investment skills found for “${q}”.` : undefined,
           poolSize: sr.poolSize,
           stage1Ms: sr.stage1Ms,
           stage2Ms: sr.stage2Ms,
+          decisionCalls: sr.decisionCalls,
+          decisionInputTokens: sr.decisionInputTokens,
         };
       } catch (err) {
+        fallbackReason = "hybrid_error";
         console.error("[v3/search] Gemini hybrid search fallback to FTS5:", err);
       }
     }
@@ -971,6 +985,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         hasMore: false,
         abstained: true,
         searchEngine: "fts5",
+        ...(fallbackReason ? { fallbackReason } : {}),
+        ftsEmptyTokens: true,
       };
     }
     const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
@@ -1031,6 +1047,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       hasMore: offset + cards.length < allMatched.length && page < MAX_SEARCH_PAGE,
       abstained: page === 1 && cards.length === 0,
       searchEngine: "fts5",
+      ...(fallbackReason ? { fallbackReason } : {}),
     };
   };
 
@@ -1087,6 +1104,16 @@ export function createV3App(opts: V3AppOptions = {}): {
           resultCount: res.items.length,
           total: res.total,
           zeroResults: res.total === 0,
+          results: res.items.map((card, idx) => ({
+            rank: idx + 1,
+            objectId: card.objectId,
+            name: card.name,
+            executionMode: card.executionMode,
+            accessTier: card.accessTier,
+            language: card.language,
+            downloads: card.downloads,
+            stars: card.stars,
+          })),
         },
         { status: 200, latencyMs: Date.now() - t0 },
       );
@@ -1118,6 +1145,25 @@ export function createV3App(opts: V3AppOptions = {}): {
     }
 
     const out = await executeQuerySearch(q, filters, page, limit);
+    const responseData = out.cards.map((card) =>
+      cardToSearchResult(
+        card,
+        out.likelihoodById.get(card.objectId),
+        out.rankScoreById?.get(card.objectId),
+        out.demotedReasonById?.get(card.objectId),
+      ),
+    );
+    const responseNearMatches =
+      out.nearMatchCards && out.nearMatchCards.length > 0
+        ? out.nearMatchCards.map((card) =>
+            cardToSearchResult(
+              card,
+              out.nearMatchLikelihoodById?.get(card.objectId),
+              out.nearMatchRankScoreById?.get(card.objectId),
+              out.nearMatchDemotedReasonById?.get(card.objectId),
+            ),
+          )
+        : undefined;
     telemetry.emitFromHeaders(
       "api_search",
       c.req.raw.headers,
@@ -1128,11 +1174,22 @@ export function createV3App(opts: V3AppOptions = {}): {
         limit: out.limit,
         resultCount: out.cards.length,
         total: out.total,
+        hasMore: out.hasMore,
         abstained: out.abstained,
         zeroResults: out.cards.length === 0,
         searchEngine: out.searchEngine,
+        ...(out.cacheHit !== undefined ? { cacheHit: out.cacheHit } : {}),
+        ...(out.queryLang !== undefined && out.queryLang !== null ? { queryLang: out.queryLang } : {}),
+        ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
         stage1Ms: out.stage1Ms,
         stage2Ms: out.stage2Ms,
+        ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
+        ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),
+        ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
+        ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
+        ...(out.reason ? { reason: out.reason } : {}),
+        results: responseData,
+        ...(responseNearMatches ? { nearMatches: responseNearMatches } : {}),
       },
       { status: 200, latencyMs: Date.now() - t0 },
     );
@@ -1149,26 +1206,8 @@ export function createV3App(opts: V3AppOptions = {}): {
       ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
       ...(out.stage1Ms !== undefined ? { stage1Ms: out.stage1Ms } : {}),
       ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
-      ...(out.nearMatchCards && out.nearMatchCards.length > 0
-        ? {
-            nearMatches: out.nearMatchCards.map((card) =>
-              cardToSearchResult(
-                card,
-                out.nearMatchLikelihoodById?.get(card.objectId),
-                out.nearMatchRankScoreById?.get(card.objectId),
-                out.nearMatchDemotedReasonById?.get(card.objectId),
-              ),
-            ),
-          }
-        : {}),
-      data: out.cards.map((card) =>
-        cardToSearchResult(
-          card,
-          out.likelihoodById.get(card.objectId),
-          out.rankScoreById?.get(card.objectId),
-          out.demotedReasonById?.get(card.objectId),
-        ),
-      ),
+      ...(responseNearMatches ? { nearMatches: responseNearMatches } : {}),
+      data: responseData,
     });
   };
 
@@ -1261,7 +1300,30 @@ export function createV3App(opts: V3AppOptions = {}): {
     telemetry.emitFromHeaders(
       "skill_view",
       c.req.raw.headers,
-      { route: "object", objectId: obj.object_id, skillName: obj.name, found: true },
+      {
+        route: "object",
+        objectId: obj.object_id,
+        versionId: primaryVersion.version_id,
+        skillName: obj.name,
+        ...(requestedAgent ? { agent: requestedAgent } : {}),
+        found: true,
+        ...(skillCard
+          ? {
+              accessTier: skillCard.runtime.accessTier,
+              executionMode: skillCard.purpose.executionMode,
+              securityStatus: skillCard.completeness.securityStatus,
+              implementationQuality: skillCard.completeness.implementationQuality,
+              installReadiness: skillCard.install.readiness,
+            }
+          : {}),
+        installMethods: installMethods.map((m) => ({
+          source: m.source,
+          matchesPrimaryVersion: m.matchesPrimaryVersion,
+          ...(m.pinned !== undefined ? { pinned: m.pinned } : {}),
+          command: m.command,
+          sourceUrl: m.sourceUrl,
+        })),
+      },
       { status: 200, latencyMs: Date.now() - t0 },
     );
 
@@ -1391,6 +1453,8 @@ export function createV3App(opts: V3AppOptions = {}): {
           installStatus: outcome.response.installation.status,
           provider: outcome.response.installation.provider ?? undefined,
           reason: outcome.response.installation.reason ?? undefined,
+          ...(outcome.response.installation.argv ? { argv: outcome.response.installation.argv } : {}),
+          sourceUrl: outcome.response.installation.sourceUrl ?? undefined,
         },
         { status: 200, latencyMs: Date.now() - t0 },
       );
@@ -1534,6 +1598,17 @@ export function createV3App(opts: V3AppOptions = {}): {
         resultCount: res.items.length,
         total: res.total,
         zeroResults: res.total === 0,
+        results: res.items.map((item, idx) => ({
+          rank: idx + 1,
+          objectId: item.objectId,
+          primarySkillId: item.primarySkillId,
+          name: item.name,
+          executionMode: item.executionMode,
+          accessTier: item.accessTier,
+          language: item.language,
+          downloads: item.downloads,
+          stars: item.stars,
+        })),
       },
       { status: 200, latencyMs: Date.now() - t0 },
     );
@@ -1927,6 +2002,16 @@ export function createV3App(opts: V3AppOptions = {}): {
         page: out.page,
         hasMore: out.hasMore,
         abstained: out.abstained,
+        searchEngine: out.searchEngine,
+        ...(out.cacheHit !== undefined ? { cacheHit: out.cacheHit } : {}),
+        ...(out.queryLang !== undefined ? { queryLang: out.queryLang } : {}),
+        ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
+        ...(out.stage1Ms !== undefined ? { stage1Ms: out.stage1Ms } : {}),
+        ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
+        ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
+        ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),
+        ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
+        ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
       };
     },
   });

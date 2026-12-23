@@ -128,23 +128,161 @@ function cleanHeadingCandidate(raw: string): string | null {
   return unbannered;
 }
 
-export function extractCleanSkillTitle(content: string, fallback?: string | null): string | null {
+const PLACEHOLDER_SKILL_NAMES = new Set([
+  "skill",
+  "skill.md",
+  "readme",
+  "readme.md",
+  "index",
+  "index.md",
+  "main",
+  "default",
+  "untitled",
+  "unnamed skill",
+  "agent",
+  "agents",
+  "helper",
+  "tool",
+  "tools",
+  "scripts",
+  "plugin",
+  "test",
+  "\u6280\u80fd\u8bf4\u660e",
+  "\u672a\u547d\u540d",
+  "\u8bf4\u660e",
+  "\u6587\u6863",
+  "\u6280\u80fd",
+]);
+
+const GENERIC_DIR_SEGMENTS = new Set([
+  "skills",
+  "skill",
+  "specs",
+  "src",
+  "agents",
+  ".agents",
+  ".claude",
+  "plugins",
+  "plugin",
+  "engines",
+  "references",
+  "scripts",
+  "docs",
+  "main",
+  "default",
+]);
+
+export function isPlaceholderSkillName(name: string | null | undefined): boolean {
+  if (!name) return true;
+  const norm = name.trim().toLowerCase();
+  if (!norm) return true;
+  return PLACEHOLDER_SKILL_NAMES.has(norm);
+}
+
+function deriveFallbackNameFromSegments(parts: readonly string[]): string | null {
+  if (parts.length === 0) return null;
+  const last = parts[parts.length - 1];
+  const isMd = /\.(?:md|markdown)$/i.test(last);
+  if (isMd) {
+    const stem = last.replace(/\.(?:md|markdown)$/i, "").trim();
+    if (stem && !GENERIC_DIR_SEGMENTS.has(stem.toLowerCase()) && !isPlaceholderSkillName(stem)) {
+      return stem;
+    }
+  }
+  const dirParts = isMd ? parts.slice(0, -1) : parts;
+  for (let i = dirParts.length - 1; i >= 0; i -= 1) {
+    const seg = dirParts[i].trim();
+    if (!seg || seg === "." || seg === "..") continue;
+    const lower = seg.toLowerCase();
+    if (GENERIC_DIR_SEGMENTS.has(lower) || isPlaceholderSkillName(seg)) continue;
+    return seg;
+  }
+  return null;
+}
+
+function deriveFallbackNameFromSourceUrl(sourceUrl?: string | null): string | null {
+  if (!sourceUrl) return null;
+  try {
+    const u = new URL(sourceUrl);
+    const segs = u.pathname
+      .split("/")
+      .filter(Boolean)
+      .map((s) => {
+        try {
+          return decodeURIComponent(s);
+        } catch {
+          return s;
+        }
+      });
+    const host = u.hostname.toLowerCase();
+    if ((host === "github.com" || host === "www.github.com") && segs.length >= 2) {
+      const repo = segs[1].replace(/\.git$/i, "");
+      if (segs.length >= 5 && (segs[2] === "blob" || segs[2] === "tree")) {
+        const inner = deriveFallbackNameFromSegments(segs.slice(4));
+        if (inner) return inner;
+      }
+      if (repo && !GENERIC_DIR_SEGMENTS.has(repo.toLowerCase()) && !isPlaceholderSkillName(repo)) {
+        return repo;
+      }
+      return null;
+    }
+    return deriveFallbackNameFromSegments(segs);
+  } catch {
+    return null;
+  }
+}
+
+export function deriveFallbackNameFromEntryPath(
+  entryPath?: string | null,
+  sourceUrl?: string | null,
+): string | null {
+  if (entryPath) {
+    const trimmed = entryPath.trim();
+    if (/^https?:\/\//i.test(trimmed)) {
+      const fromUrl = deriveFallbackNameFromSourceUrl(trimmed);
+      if (fromUrl) return fromUrl;
+    } else {
+      const clean = trimmed.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      const parts = clean.split("/").filter(Boolean);
+      const fromEntry = deriveFallbackNameFromSegments(parts);
+      if (fromEntry) return fromEntry;
+    }
+  }
+  return deriveFallbackNameFromSourceUrl(sourceUrl);
+}
+
+export function extractCleanSkillTitle(
+  content: string,
+  fallback?: string | null,
+  entryPath?: string | null,
+  sourceUrl?: string | null,
+): string | null {
+  const fmMatch = content.replace(/^\uFEFF/, "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const fmBlock = fmMatch?.[1] ?? "";
   const stripped = stripFrontmatterAndFences(content);
   for (const match of stripped.matchAll(/^#\s+(.+)$/gm)) {
     const candidate = cleanHeadingCandidate(match[1]);
-    if (candidate) return candidate;
+    if (!candidate) continue;
+    if (!isPlaceholderSkillName(candidate)) return candidate;
+    break;
   }
-  const fmMatch = content.replace(/^\uFEFF/, "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (fmMatch?.[1]) {
-    const fmName = extractFrontmatterField(fmMatch[1], "name");
-    if (fmName) {
-      const cleaned = cleanHeadingCandidate(fmName);
-      if (cleaned) return cleaned;
+  if (fmBlock) {
+    for (const key of ["title", "name", "display_name", "displayName", "id"]) {
+      const fmVal = extractFrontmatterField(fmBlock, key);
+      if (fmVal) {
+        const cleaned = cleanHeadingCandidate(fmVal);
+        if (cleaned && !isPlaceholderSkillName(cleaned)) return cleaned;
+      }
     }
   }
   if (fallback) {
     const cleaned = cleanHeadingCandidate(fallback);
-    if (cleaned) return cleaned;
+    if (cleaned && !isPlaceholderSkillName(cleaned)) return cleaned;
+  }
+  const dirFallback = deriveFallbackNameFromEntryPath(entryPath, sourceUrl);
+  if (dirFallback) {
+    const cleaned = cleanHeadingCandidate(dirFallback);
+    if (cleaned && !isPlaceholderSkillName(cleaned)) return cleaned;
   }
   return null;
 }
@@ -153,6 +291,8 @@ export function repairCorruptedSkillName(
   currentName: string,
   skillMd: string,
   frontmatterName?: string | null,
+  entryPath?: string | null,
+  sourceUrl?: string | null,
 ): string {
   const decodedCurrent = decodeEscapedUnicode(currentName).trim();
   const rawBase = decodedCurrent || currentName.trim();
@@ -161,14 +301,20 @@ export function repairCorruptedSkillName(
     : isBannerWrapped(rawBase)
       ? stripDecorativeBanners(rawBase) || rawBase
       : rawBase;
-  if (!skillMd) return baseName;
-  if (/^(?:skill|readme|index|unnamed skill)$/i.test(baseName) || DECORATIVE_HEADING_RE.test(baseName)) {
+  if (!skillMd) {
+    if (isPlaceholderSkillName(baseName)) {
+      const dirFallback = deriveFallbackNameFromEntryPath(entryPath, sourceUrl);
+      if (dirFallback) return dirFallback;
+    }
+    return baseName;
+  }
+  if (isPlaceholderSkillName(baseName) || DECORATIVE_HEADING_RE.test(baseName)) {
     const cleanFm = frontmatterName ? cleanHeadingCandidate(frontmatterName) : null;
-    const extracted = extractCleanSkillTitle(skillMd, cleanFm);
-    if (extracted && !/^(?:skill|readme|index|unnamed skill)$/i.test(extracted) && !DECORATIVE_HEADING_RE.test(extracted)) {
+    const extracted = extractCleanSkillTitle(skillMd, cleanFm, entryPath, sourceUrl);
+    if (extracted && !isPlaceholderSkillName(extracted) && !DECORATIVE_HEADING_RE.test(extracted)) {
       return extracted;
     }
-    if (cleanFm && !/^(?:skill|readme|index|unnamed skill)$/i.test(cleanFm) && !DECORATIVE_HEADING_RE.test(cleanFm)) {
+    if (cleanFm && !isPlaceholderSkillName(cleanFm) && !DECORATIVE_HEADING_RE.test(cleanFm)) {
       return cleanFm;
     }
   }
@@ -183,18 +329,17 @@ export function repairCorruptedSkillName(
   let firstCleanHeading: string | null = null;
   for (const m of stripped.matchAll(/^#\s+(.+)$/gm)) {
     const c = cleanHeadingCandidate(m[1]);
-    if (c) {
-      firstCleanHeading = c;
-      break;
-    }
+    if (!c) continue;
+    if (!isPlaceholderSkillName(c)) firstCleanHeading = c;
+    break;
   }
   if (firstCleanHeading === baseName && !DECORATIVE_HEADING_RE.test(baseName)) {
     return baseName;
   }
   if (firstCleanHeading) return firstCleanHeading;
   const cleanFm = frontmatterName ? cleanHeadingCandidate(frontmatterName) : null;
-  if (cleanFm) return cleanFm;
-  const extracted = extractCleanSkillTitle(skillMd, null);
+  if (cleanFm && !isPlaceholderSkillName(cleanFm)) return cleanFm;
+  const extracted = extractCleanSkillTitle(skillMd, null, entryPath, sourceUrl);
   return extracted ?? baseName;
 }
 

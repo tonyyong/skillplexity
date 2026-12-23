@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { computeStructuralFingerprint } from "../../identity/fingerprint/structural.js";
 import { deduplicate } from "../../identity/resolver/dedup.js";
 import { parseGenericSkill, deriveDescription } from "../../parser/formats/generic.js";
+import { detectStaticSecurityEvidence, hasHardStaticSecuritySignal } from "../../core/skill-card.js";
 import { loadCorpus, mergeUpsertSkills, getExistingUrls } from "../corpus.js";
 import { isInvestmentRelevant, loadDiscoveryQueries } from "../relevance.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill } from "../../identity/types.js";
@@ -109,6 +110,32 @@ async function fetchText(url: string): Promise<string | null> {
   }
 }
 
+const THROWAWAY_KIT_REPO_RE = /-(?:kit|skills?-pack)$/i;
+const THROWAWAY_MAX_AGE_MS = 72 * 3_600_000;
+
+export function isLikelyThrowawayKitRepo(meta: {
+  repo: string;
+  stars?: number | null;
+  createdAt?: string | null;
+  nowMs?: number;
+}): boolean {
+  if (!THROWAWAY_KIT_REPO_RE.test(meta.repo)) return false;
+  if (typeof meta.stars !== "number" || !Number.isFinite(meta.stars) || meta.stars !== 0) return false;
+  if (!meta.createdAt) return false;
+  const createdMs = Date.parse(meta.createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  const ageMs = (meta.nowMs ?? Date.now()) - createdMs;
+  return ageMs >= 0 && ageMs < THROWAWAY_MAX_AGE_MS;
+}
+
+export function shouldRejectSkillsshContent(content: string): { rejected: boolean; signals: string[] } {
+  const ev = detectStaticSecurityEvidence(content, []);
+  if (hasHardStaticSecuritySignal(ev.signals)) {
+    return { rejected: true, signals: ev.signals };
+  }
+  return { rejected: false, signals: [] };
+}
+
 async function fetchRepoTreeSkillPaths(
   owner: string,
   repo: string,
@@ -129,7 +156,21 @@ async function fetchRepoTreeSkillPaths(
       cache.set(key, null);
       return null;
     }
-    const repoMeta = (await repoRes.json()) as { default_branch?: string };
+    const repoMeta = (await repoRes.json()) as {
+      default_branch?: string;
+      stargazers_count?: number;
+      created_at?: string;
+    };
+    if (
+      isLikelyThrowawayKitRepo({
+        repo,
+        stars: repoMeta.stargazers_count ?? null,
+        createdAt: repoMeta.created_at ?? null,
+      })
+    ) {
+      cache.set(key, null);
+      return null;
+    }
     const branch = repoMeta.default_branch || "main";
     const treeRes = await fetch(
       `${GITHUB_API}/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
@@ -296,6 +337,8 @@ async function main() {
     const githubUrl = `https://github.com/${repoFull}/blob/${encodeURIComponent(resolved.branch)}/${encodeGithubPath(resolved.filePath)}`;
     if (known.has(githubUrl) || knownRepoPath.has(rpKey)) continue;
     if (!isValidSkill(resolved.content)) continue;
+    const secCheck = shouldRejectSkillsshContent(resolved.content);
+    if (secCheck.rejected) continue;
     if (!isInvestmentRelevant(`${c.slug} ${resolved.content.slice(0, 3000)}`)) continue;
 
     knownRepoPath.add(rpKey);

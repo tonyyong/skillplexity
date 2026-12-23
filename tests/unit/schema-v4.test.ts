@@ -2890,13 +2890,180 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       emptyStg.close();
       process.env.SKILLS_DB_PATH = olderV4Path;
       process.env.CRAWL_STAGING_DB_PATH = emptyStgPath;
-      await syncIncrementalObjects({ skipCrawl: true });
+      const noopRes = await syncIncrementalObjects({ skipCrawl: true });
       const migratedCheck = new DatabaseSync(olderV4Path, { readOnly: true });
       expect(isV4CleanDb(migratedCheck)).toBe(true);
       const migRow = migratedCheck.prepare("SELECT investment_philosophy, live_trading FROM object_versions WHERE version_id = 'ver:mig1'").get() as { investment_philosophy: string; live_trading: string };
       expect(migRow.investment_philosophy).toBe('["macro"]');
       expect(migRow.live_trading).toBe("live_broker_order");
+      const noopReportRow = migratedCheck
+        .prepare("SELECT report_json FROM update_reports WHERE run_date = ?")
+        .get(noopRes.reportId) as { report_json: string } | undefined;
+      const noopReport = JSON.parse(noopReportRow?.report_json ?? "{}") as {
+        corpusAfter?: number;
+        rawCorpusAfter?: number;
+        hiddenCount?: number;
+      };
+      expect(noopReport.corpusAfter).toBe(1);
+      expect(noopReport.rawCorpusAfter).toBe(1);
+      expect(noopReport.hiddenCount).toBe(0);
       migratedCheck.close();
+
+      const partialTargetPath = path.join(deferDir, "partial-target.db");
+      const partialTargetDb = openV4Db(partialTargetPath, false);
+      partialTargetDb.close();
+      const partialMd = "# Partial Prestrip Finance Skill\nAnalyzes quarterly US equity earnings trends and valuation multiples for investors.\n";
+      const partialEntryBytes = { "SKILL.md": strToU8(partialMd) };
+      const partialZipBytes = zipSync(partialEntryBytes);
+      const partialZipName = "partial-prestrip.zip";
+      fs.writeFileSync(path.join(pkgDir, partialZipName), partialZipBytes);
+      const partialHashed = hashEntries(partialEntryBytes, "", "SKILL.md");
+      const partialMdSha = partialHashed.skillMdSha256;
+      const partialStgPath = path.join(deferDir, "partial-staging.db");
+      const partialStg = new DatabaseSync(partialStgPath);
+      partialStg.exec("CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);");
+      partialStg.prepare("INSERT INTO skills VALUES (?, ?)").run(
+        "skill:partial-1",
+        JSON.stringify({
+          id: "skill:partial-1",
+          name: "Partial Prestrip Finance Skill",
+          author: "tester",
+          description: partialMd,
+          provenance: {
+            sources: [
+              {
+                platform: "github",
+                url: "https://github.com/example/partial-skill/blob/main/SKILL.md",
+                repo: "example/partial-skill",
+                path: "SKILL.md",
+                crawledAt: "2026-12-22T00:00:00.000Z",
+                skillMdSha256: partialMdSha,
+              },
+            ],
+          },
+          stats: { firstSeen: "2026-12-22T00:00:00.000Z", lastUpdated: "2026-12-22T00:00:00.000Z", totalDownloads: 5, totalInstalls: 0 },
+          package: {
+            rootDir: "",
+            files: [{ path: "SKILL.md", size: Buffer.byteLength(partialMd, "utf8") }],
+            zipPath: `packages/${partialZipName}`,
+            completeness: "partial",
+            incompleteReason: "partial-fetch",
+            omittedFileCount: 1,
+          },
+        }),
+      );
+      partialStg.prepare("INSERT INTO skill_objects VALUES (?, ?)").run(
+        "obj:partial-1",
+        JSON.stringify({
+          objectId: "obj:partial-1",
+          name: "Partial Prestrip Finance Skill",
+          groupKind: "single",
+          primaryVersionId: "ver:partial-1",
+          legacySkillIds: ["skill:partial-1"],
+          versions: [
+            {
+              versionId: "ver:partial-1",
+              objectId: "obj:partial-1",
+              legacySkillIds: ["skill:partial-1"],
+              versionLabel: "1.0.0",
+              labelSource: "none",
+              platformVersion: "1.0.0",
+              publishedAt: "2026-12-22T00:00:00.000Z",
+              selectionReason: "sole-version",
+              downloads: 5,
+              isPrimary: true,
+              skillMdSha256: partialMdSha,
+              packageSha256: null,
+              bodySha256: null,
+              current: true,
+            },
+          ],
+          sources: [],
+          links: [],
+          downloads: 5,
+          installs: 0,
+        }),
+      );
+      partialStg.close();
+
+      const origFetch = globalThis.fetch;
+      const fakeVec = Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0));
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = String(input);
+        if (u.includes("/messages")) {
+          return new Response(
+            JSON.stringify({
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    isInvestment: true,
+                    isSubstantive: true,
+                    executionMode: "methodology_guide",
+                    dataInput: "none",
+                    credentialRequirement: "none",
+                    serviceTier: "free",
+                    securityStatus: "clean",
+                    securityNote: "",
+                    implementationQuality: "no_code",
+                    docCodeDriftNote: "",
+                    mutationScope: "read_only",
+                    liveTrading: "none",
+                    markets: ["US"],
+                    assetClasses: ["stock"],
+                    investmentPhilosophy: ["value"],
+                    summary: "Analyzes US equity earnings trends and valuation multiples.",
+                    expectedInput: "Ticker symbol",
+                    expectedOutput: "Valuation memo",
+                    capabilities: ["Quarterly earnings valuation review"],
+                    limitations: [],
+                    credentials: [],
+                    quickStartHints: [],
+                  }),
+                },
+              ],
+              usage: { input_tokens: 100, output_tokens: 50 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (u.includes(":batchEmbedContents")) {
+          return new Response(JSON.stringify({ embeddings: [{ values: fakeVec }] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (u.includes(":embedContent")) {
+          return new Response(JSON.stringify({ embedding: { values: fakeVec } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof globalThis.fetch;
+      const prevGcsBucket = process.env.GCS_PACKAGES_BUCKET;
+      const prevSkillPackagesBucket = process.env.SKILL_PACKAGES_BUCKET;
+      process.env.GCS_PACKAGES_BUCKET = "";
+      process.env.SKILL_PACKAGES_BUCKET = "";
+      try {
+        process.env.SKILLS_DB_PATH = partialTargetPath;
+        process.env.CRAWL_STAGING_DB_PATH = partialStgPath;
+        const partialRes = await syncIncrementalObjects({ skipCrawl: true });
+        expect(partialRes.admitted).toBe(1);
+        const partialVerifyDb = new DatabaseSync(partialTargetPath, { readOnly: true });
+        const persistedVer = partialVerifyDb
+          .prepare("SELECT security_status, warnings FROM object_versions WHERE object_id = 'obj:partial-1'")
+          .get() as { security_status: string; warnings: string } | undefined;
+        expect(persistedVer?.security_status).toBe("uninspected");
+        expect(JSON.parse(persistedVer?.warnings ?? "[]")).toContain("incomplete_pre_strip_inspection");
+        partialVerifyDb.close();
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevGcsBucket === undefined) delete process.env.GCS_PACKAGES_BUCKET;
+        else process.env.GCS_PACKAGES_BUCKET = prevGcsBucket;
+        if (prevSkillPackagesBucket === undefined) delete process.env.SKILL_PACKAGES_BUCKET;
+        else process.env.SKILL_PACKAGES_BUCKET = prevSkillPackagesBucket;
+      }
 
       const checkDb = new DatabaseSync(targetDbPath, { readOnly: true });
       expect(checkDb.prepare("SELECT count(*) AS c FROM objects").get()).toEqual({ c: 1 });

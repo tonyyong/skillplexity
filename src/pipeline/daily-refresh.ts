@@ -46,7 +46,7 @@ import {
   isLowTrustMirrorUrl,
   MAX_SUMMARY_CHARS,
   mergeNullableStars,
-  readPackageTextEntriesFromZip,
+  readPackageAuditFromZip,
   resolvePackageZipFile,
   sanitizeCardText,
   SCRIPT_EXT_RE,
@@ -54,7 +54,7 @@ import {
   verifyPackageZipIntegrity,
   type SkillCardAnalysisScope,
 } from "../core/skill-card.js";
-import { DEFAULT_V3_DB_PATH, DEMO_DB_PATH } from "../core/db.js";
+import { countVisibleV4Objects, DEFAULT_V3_DB_PATH, DEMO_DB_PATH } from "../core/db.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
 import { canonicalizeGitHubUrlPath, extractSkillHubPair, repairV3Sources } from "./repair-sources.js";
@@ -581,7 +581,7 @@ export function loadExistingV4Views(db: DatabaseSync): {
   const objRows = db
     .prepare(
       `SELECT o.object_id, o.name, o.downloads, o.stars, o.primary_version_id, o.embedding,
-              v.version_label, v.published_at, v.skill_md, v.file_tree, v.clean_package_sha256
+              v.version_label, v.published_at, v.entry_path, v.skill_md, v.file_tree, v.clean_package_sha256
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id`,
     )
@@ -594,6 +594,7 @@ export function loadExistingV4Views(db: DatabaseSync): {
       embedding: Uint8Array;
       version_label: string;
       published_at: string;
+      entry_path: string | null;
       skill_md: string;
       file_tree: string;
       clean_package_sha256: string | null;
@@ -671,6 +672,7 @@ export function loadExistingV4Views(db: DatabaseSync): {
       cleanPackageSha256: r.clean_package_sha256,
       frontmatterName: fm.name,
       homepageUrl: fm.homepage,
+      entryPath: r.entry_path ?? null,
       files,
       skillMd: r.skill_md,
       embedding: r.embedding,
@@ -769,7 +771,7 @@ export async function syncIncrementalObjects(opts: {
     db.close();
     throw new Error(`Target database ${dbPath} is not in v4-clean schema.`);
   }
-  const corpusBefore = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
+  const corpusBefore = countVisibleV4Objects(db);
   const { views: existingViews, byObjectId, knownCleanShasByObj, knownMdShasByObj } =
     loadExistingV4Views(db);
 
@@ -884,7 +886,13 @@ export async function syncIncrementalObjects(opts: {
       ),
     ];
 
-    obj.name = repairCorruptedSkillName(obj.name, primaryVer.ext.skillMd, primaryVer.frontmatterName);
+    obj.name = repairCorruptedSkillName(
+      obj.name,
+      primaryVer.ext.skillMd,
+      primaryVer.frontmatterName,
+      primaryVer.ext.entryPath,
+      upstreamUrls[0] ?? null,
+    );
 
     const incomingStars = computeObjectStars(
       versions.flatMap((v) =>
@@ -910,6 +918,7 @@ export async function syncIncrementalObjects(opts: {
       cleanPackageSha256: primaryVer.cleanPackageSha256,
       frontmatterName: primaryVer.frontmatterName,
       homepageUrl: primaryVer.homepageUrl,
+      entryPath: primaryVer.ext.entryPath,
       files: primaryVer.ext.files,
       skillMd: primaryVer.ext.skillMd,
     };
@@ -963,6 +972,8 @@ export async function syncIncrementalObjects(opts: {
           detMatch.target.name,
           detMatch.target.skillMd,
           detMatch.target.frontmatterName,
+          detMatch.target.entryPath ?? null,
+          detMatch.target.upstreamUrls[0] ?? null,
         );
         const nameNeedsRepair = repairedExistingName !== detMatch.target.name;
         const versionBindings = versionMatches.map(({ v, matchedVersionId }) => ({
@@ -1309,6 +1320,9 @@ export async function syncIncrementalObjects(opts: {
   if (candidates.length === 0) {
     const integrityRepair = repairV3Sources(db);
     const integrityAudit = auditV3Db(db);
+    const corpusAfter = countVisibleV4Objects(db);
+    const rawCorpusAfter = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
+    const hiddenCount = Math.max(0, rawCorpusAfter - corpusAfter);
     const nowIso = new Date().toISOString();
     const reportId = nowIso.replace(/[:.]/g, "-");
     db.prepare("INSERT OR REPLACE INTO update_reports VALUES (?, ?, ?)").run(
@@ -1321,8 +1335,10 @@ export async function syncIncrementalObjects(opts: {
         pipeline: "daily-refresh-v4",
         promptVersion: SINGLE_PASS_SEMANTICS_VERSION,
         corpusBefore,
-        corpusAfter: corpusBefore,
-        netDelta: 0,
+        corpusAfter,
+        rawCorpusAfter,
+        hiddenCount,
+        netDelta: corpusAfter - corpusBefore,
         integrity: {
           ok: integrityAudit.ok,
           errorCount: integrityAudit.errorCount,
@@ -1597,11 +1613,15 @@ export async function syncIncrementalObjects(opts: {
 
       const localZip = resolvePackageZipFile(pv.ext.zipPath, pkgDir);
       let rawEntries = null;
+      let preStripEvidence = null;
       if (localZip) {
         try {
-          rawEntries = readPackageTextEntriesFromZip(localZip, pv.skill.package?.rootDir ?? "");
+          const audit = readPackageAuditFromZip(localZip, pv.skill.package?.rootDir ?? "");
+          rawEntries = audit.textEntries;
+          preStripEvidence = audit.preStripEvidence;
         } catch {
           rawEntries = null;
+          preStripEvidence = null;
         }
       }
       if (!rawEntries || rawEntries.length === 0) {
@@ -1645,6 +1665,18 @@ export async function syncIncrementalObjects(opts: {
         return;
       }
 
+      const effectivePreStripEvidence =
+        preStripEvidence &&
+        pv.ext.packageCompleteness !== "complete" &&
+        preStripEvidence.status === "completed"
+          ? {
+              ...preStripEvidence,
+              status: "incomplete" as const,
+              incompleteReason:
+                pv.skill.package?.incompleteReason ?? `package_${pv.ext.packageCompleteness}`,
+            }
+          : preStripEvidence;
+
       const detLang = detectSkillLanguage(c.obj.name, pv.ext.skillMd);
       const { staticFacts, promptContext } = extractStaticFacts({
         name: c.obj.name,
@@ -1653,6 +1685,7 @@ export async function syncIncrementalObjects(opts: {
         entryPath: pv.ext.entryPath,
         zipEntries,
         fileTreeJson: JSON.stringify(pv.ext.files),
+        preStripEvidence: effectivePreStripEvidence,
       });
 
       const packed = packFullPackageForLlm({
@@ -2037,10 +2070,15 @@ export async function syncIncrementalObjects(opts: {
           resetPrimaryVer.run(targetObjectId);
         }
 
+        const hasIncompletePreStrip =
+          staticFacts.preStripInspectionStatus === "incomplete" ||
+          staticFacts.staticWarnings.includes("incomplete_pre_strip_inspection");
         const finalSecurityStatus: V4SecurityStatus =
           extracted.securityStatus === "suspicious"
             ? "suspicious"
-            : omittedDocsCount > 0 || (staticFacts.scriptsCount > 0 && !hasInspectedScripts)
+            : omittedDocsCount > 0 ||
+                (staticFacts.scriptsCount > 0 && !hasInspectedScripts) ||
+                hasIncompletePreStrip
               ? "uninspected"
               : extracted.securityStatus;
 
@@ -2349,12 +2387,43 @@ export async function syncIncrementalObjects(opts: {
           });
         }
 
-        allAddedEntries.push({
-          name: cleanName,
-          source: c.primaryVer.skill.provenance.sources.at(0)?.platform ?? "unknown",
-          assetClass: extracted.assetClasses.at(0) ?? null,
-          updated: isCrossPlatformMerge || c.deterministicTargetId !== null,
-        });
+        const settledPrimary = db
+          .prepare(
+            `SELECT o.name, v.security_status, v.implementation_quality, v.asset_classes
+             FROM objects o
+             JOIN object_versions v ON v.version_id = o.primary_version_id
+             WHERE o.object_id = ?`,
+          )
+          .get(targetObjectId) as
+          | {
+              name: string;
+              security_status: string | null;
+              implementation_quality: string | null;
+              asset_classes: string | null;
+            }
+          | undefined;
+        if (
+          settledPrimary &&
+          (settledPrimary.security_status ?? "clean") !== "suspicious" &&
+          (settledPrimary.implementation_quality ?? "") !== "stub_or_mock"
+        ) {
+          let settledAssetClass: string | null = extracted.assetClasses.at(0) ?? null;
+          if (settledPrimary.asset_classes) {
+            try {
+              const parsed = JSON.parse(settledPrimary.asset_classes) as unknown;
+              if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+                settledAssetClass = parsed[0];
+              }
+            } catch {
+            }
+          }
+          allAddedEntries.push({
+            name: settledPrimary.name || cleanName,
+            source: c.primaryVer.skill.provenance.sources.at(0)?.platform ?? "unknown",
+            assetClass: settledAssetClass,
+            updated: isCrossPlatformMerge || c.deterministicTargetId !== null,
+          });
+        }
       }
 
       for (const p of batchPurged) {
@@ -2424,7 +2493,9 @@ export async function syncIncrementalObjects(opts: {
     );
   }
 
-  const corpusAfter = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
+  const corpusAfter = countVisibleV4Objects(db);
+  const rawCorpusAfter = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
+  const hiddenCount = Math.max(0, rawCorpusAfter - corpusAfter);
   const netDelta = corpusAfter - corpusBefore;
   const reportId = nowIso.replace(/[:.]/g, "-");
   const newCount = allAddedEntries.filter((e) => !e.updated).length;
@@ -2438,6 +2509,8 @@ export async function syncIncrementalObjects(opts: {
     promptVersion: SINGLE_PASS_SEMANTICS_VERSION,
     corpusBefore,
     corpusAfter,
+    rawCorpusAfter,
+    hiddenCount,
     netDelta,
     classifiedNew: totalEvaluated,
     newCount,

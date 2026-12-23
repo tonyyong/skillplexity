@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { DEMO_DB_PATH, loadV3SearchDocuments } from "../../src/core/db.js";
 import { isInvestmentRelevant } from "../../src/crawlers/relevance.js";
 import { extractEnvVarNames } from "../../src/core/package-extract.js";
 import {
@@ -12,9 +13,12 @@ import {
   type DecisionAnswer,
 } from "../../src/core/gemini-client.js";
 import {
+  cosineInt8,
+  deduplicateSearchHits,
   DEFAULT_SEARCH_CONFIG,
   extractDocEntityTerms,
   extractExactIdentifiers,
+  foldSkillNameForDedup,
   formatVerifyCandidateLine,
   HybridSearchEngine,
   matchesDocEntity,
@@ -400,6 +404,112 @@ describe("cross-platform version resolution", () => {
     expect(matchesDocEntity("\u4e1c\u65b9\u8d22\u5bcc\u884c\u60c5\u63a5\u53e3", akTerms)).toBe(true);
     expect(matchesDocEntity("window sector analysis", akTerms)).toBe(false);
     expect(matchesDocEntity("\u7f8e\u80a1\u671f\u6743\u5b9e\u65f6\u884c\u60c5\u7b56\u7565\u5206\u6790", akTerms)).toBe(false);
+    db.close();
+  });
+
+  it("folds compatible high-cosine same-name duplicates without suppressing distinct implementations across windows", async () => {
+    expect(foldSkillNameForDedup("Longbridge Derivatives")).toBe("longbridgederivatives");
+    expect(foldSkillNameForDedup("longbridge-derivatives")).toBe("longbridgederivatives");
+
+    const vBase = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.sin(i * 0.11)));
+    const vNear = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.sin(i * 0.11 + 0.02)));
+    const vDiff = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.cos(i * 0.29)));
+    const qBase = quantizeInt8(vBase);
+    const qNear = quantizeInt8(vNear);
+    const qDiff = quantizeInt8(vDiff);
+    expect(cosineInt8(qBase, qNear)).toBeGreaterThan(0.96);
+    expect(cosineInt8(qBase, qDiff)).toBeLessThan(0.5);
+
+    const mkDoc = (
+      objectId: string,
+      name: string,
+      embedding: Uint8Array,
+      overrides: Partial<ReturnType<typeof loadV3SearchDocuments>[number]> = {},
+    ) => ({
+      objectId,
+      name,
+      summary: "s",
+      executionMode: "api_or_cli_guide",
+      accessTier: "free",
+      cardDataInput: "built_in_fetcher" as const,
+      liveTrading: "none",
+      markets: ["US"],
+      assetClasses: ["stock"],
+      tags: [],
+      envVars: [],
+      downloads: 0,
+      skillMdHead: "",
+      embedding,
+      ...overrides,
+    });
+    const docsMap = new Map([
+      ["obj:a", mkDoc("obj:a", "Longbridge Derivatives", qBase, { dataProviders: ["Longbridge"] })],
+      ["obj:b", mkDoc("obj:b", "longbridge-derivatives", qNear, { dataProviders: ["Longbridge"] })],
+      ["obj:b-diff-mode", mkDoc("obj:b-diff-mode", "longbridge-derivatives", qNear, { executionMode: "runnable_script" })],
+      ["obj:b-diff-asset", mkDoc("obj:b-diff-asset", "longbridge-derivatives", qNear, { assetClasses: ["option"] })],
+      ["obj:b-diff-provider", mkDoc("obj:b-diff-provider", "longbridge-derivatives", qNear, { dataProviders: ["IBKR"] })],
+      ["obj:c", mkDoc("obj:c", "Estimate Analysis", qBase)],
+      ["obj:d", mkDoc("obj:d", "Stock Options Pro", qDiff)],
+    ]);
+    const folded = deduplicateSearchHits(
+      [
+        { objectId: "obj:a", name: "Longbridge Derivatives", likelihood: 0.99, rankScore: 0.99, cosine: 0.9, ftsRank: null, rrfScore: 0.9 },
+        { objectId: "obj:b", name: "longbridge-derivatives", likelihood: 0.98, rankScore: 0.98, cosine: 0.89, ftsRank: null, rrfScore: 0.89 },
+        { objectId: "obj:b-diff-mode", name: "longbridge-derivatives", likelihood: 0.975, rankScore: 0.975, cosine: 0.89, ftsRank: null, rrfScore: 0.89 },
+        { objectId: "obj:b-diff-asset", name: "longbridge-derivatives", likelihood: 0.974, rankScore: 0.974, cosine: 0.89, ftsRank: null, rrfScore: 0.89 },
+        { objectId: "obj:b-diff-provider", name: "longbridge-derivatives", likelihood: 0.973, rankScore: 0.973, cosine: 0.89, ftsRank: null, rrfScore: 0.89 },
+        { objectId: "obj:c", name: "Estimate Analysis", likelihood: 0.97, rankScore: 0.97, cosine: 0.88, ftsRank: null, rrfScore: 0.88 },
+        { objectId: "obj:d", name: "Stock Options Pro", likelihood: 0.96, rankScore: 0.96, cosine: 0.87, ftsRank: null, rrfScore: 0.87 },
+      ],
+      docsMap,
+    );
+    expect(folded.map((h) => h.objectId)).toEqual(["obj:a", "obj:b-diff-mode", "obj:b-diff-asset", "obj:b-diff-provider", "obj:c", "obj:d"]);
+
+    const db = new DatabaseSync(DEMO_DB_PATH, { readOnly: true });
+    const baseDocs = loadV3SearchDocuments(db);
+    const templateIds = baseDocs.slice(0, 5).map((d) => d.objectId);
+    const vMid = l2Normalize(Array.from(vBase, (x, i) => x * 0.75 + vDiff[i] * 0.66));
+    const vLow = l2Normalize(Array.from(vBase, (x, i) => x * 0.65 + vDiff[i] * 0.76));
+    const qMid = quantizeInt8(vMid);
+    const qLow = quantizeInt8(vLow);
+    const engineDocs = [
+      { ...baseDocs[0], objectId: templateIds[0], name: "Longbridge Derivatives", executionMode: "api_or_cli_guide", accessTier: "free", cardDataInput: "built_in_fetcher" as const, markets: ["HK"], embedding: qBase },
+      { ...baseDocs[1], objectId: templateIds[1], name: "longbridge-derivatives", executionMode: "api_or_cli_guide", accessTier: "free", cardDataInput: "built_in_fetcher" as const, markets: ["HK"], embedding: qNear },
+      { ...baseDocs[2], objectId: templateIds[2], name: "Options Skew Monitor", executionMode: "runnable_script", accessTier: "free", cardDataInput: "built_in_fetcher" as const, markets: ["HK"], embedding: qMid },
+      { ...baseDocs[3], objectId: templateIds[3], name: "HK Volatility Surface", executionMode: "runnable_script", accessTier: "free", cardDataInput: "built_in_fetcher" as const, markets: ["HK"], embedding: qMid },
+      { ...baseDocs[4], objectId: templateIds[4], name: "Late Window Specialist", executionMode: "runnable_script", accessTier: "free", cardDataInput: "built_in_fetcher" as const, markets: ["HK"], embedding: qLow },
+    ];
+    const scoreByName: Record<string, number> = {
+      "Longbridge Derivatives": 0.9,
+      "longbridge-derivatives": 0.88,
+      "Options Skew Monitor": 0.85,
+      "HK Volatility Surface": 0.96,
+      "Late Window Specialist": 0.99,
+    };
+    const mockClient = {
+      embedText: () => Promise.resolve(vBase),
+      decide: (prompt: string, questions: Record<string, unknown>) => {
+        const lines = prompt.split("\n");
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(questions)) {
+          const idx = Number(k.slice(1));
+          const line = lines.find((l) => l.startsWith(`[#${idx}] `)) ?? "";
+          let score = 0.2;
+          for (const [label, val] of Object.entries(scoreByName)) {
+            if (line.includes(label)) score = val;
+          }
+          answers[k] = { type: "noul", noul: score, confidence: 0.9 };
+        }
+        return Promise.resolve({ answers, latencyMs: 1, usage: { total_input_tokens: 10, total_output_tokens: 5 } });
+      },
+    } as unknown as GeminiV3Client;
+    const eng = new HybridSearchEngine(db, mockClient, engineDocs, { windowSize: 2, maxDecisionCallsPerSearch: 3 });
+    const p1 = await eng.search("options derivatives", {}, { page: 1, pageSize: 2 });
+    expect(p1.items.map((x) => x.objectId)).toEqual([templateIds[3], templateIds[0]]);
+    const p2 = await eng.search("options derivatives", {}, { page: 2, pageSize: 2 });
+    expect(p2.items.map((x) => x.objectId)).toEqual([templateIds[4], templateIds[2]]);
+    const p1Again = await eng.search("options derivatives", {}, { page: 1, pageSize: 2 });
+    expect(p1Again.items.map((x) => x.objectId)).toEqual(p1.items.map((x) => x.objectId));
     db.close();
   });
 });

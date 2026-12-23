@@ -1,10 +1,15 @@
 import { zipSync } from "fflate";
 import {
+  extOf,
   fetchZipBuffer,
   safeUnzipWithReason,
   hashEntries,
   isKept,
+  isNodeModulesPath,
+  isSuspiciousNodeModulesLoaderCode,
+  isUnexpectedBinaryPath,
   MAX_FILE_BYTES,
+  NODE_MODULES_SCRIPT_EXTS,
   normalizeForChecksum,
   sha256Hex,
 } from "./package.js";
@@ -189,6 +194,8 @@ export async function fetchGithubSubdirPackage(
     ...headers,
   };
   const filesToFetch: { relPath: string; downloadUrl: string; size: number; isEntry: boolean }[] = [];
+  const nodeModulesToScan: { relPath: string; downloadUrl: string; size: number }[] = [];
+  let preStripThreatDetected = false;
   let omittedFileCount = 0;
   let incompleteReason: string | null = null;
   let rootFailure: { status: number; permanent: boolean } | null = null;
@@ -231,6 +238,22 @@ export async function fetchGithubSubdirPackage(
         }
         if (raw.type !== "file") continue;
         const size = typeof raw.size === "number" ? raw.size : 0;
+        if (isUnexpectedBinaryPath(relPath)) {
+          preStripThreatDetected = true;
+          return;
+        }
+        if (isNodeModulesPath(relPath) && NODE_MODULES_SCRIPT_EXTS.has(extOf(relPath)) && size > 0) {
+          if (size > 512 * 1024 || nodeModulesToScan.length >= 12) {
+            omittedFileCount++;
+            incompleteReason ??= "subdir-cap";
+            continue;
+          }
+          const scanUrl =
+            raw.download_url ||
+            `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(decodedSha || "HEAD")}/${encodeGithubPath(itemPath)}`;
+          nodeModulesToScan.push({ relPath, downloadUrl: scanUrl, size });
+          continue;
+        }
         if (!isKept(relPath, undefined)) continue;
         if (size > MAX_FILE_BYTES) {
           omittedFileCount++;
@@ -265,9 +288,39 @@ export async function fetchGithubSubdirPackage(
   };
 
   await listDir(normalizedRoot, 0);
+  if (preStripThreatDetected) {
+    return { kind: "failed", status: 403, permanent: true };
+  }
   if (rootFailure) {
     const fail: { status: number; permanent: boolean } = rootFailure;
     return { kind: "failed", status: fail.status, permanent: fail.permanent };
+  }
+  if (nodeModulesToScan.length > 0) {
+    for (const nm of nodeModulesToScan) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), SUBDIR_FETCH_TIMEOUT_MS);
+      try {
+        const reqHeaders: Record<string, string> = { "User-Agent": "Skillplexity/1.0" };
+        if (headers.Authorization && isTrustedGithubHost(nm.downloadUrl)) {
+          reqHeaders.Authorization = headers.Authorization;
+        }
+        const res = await fetch(nm.downloadUrl, { headers: reqHeaders, signal: ctrl.signal });
+        if (!res.ok) {
+          omittedFileCount++;
+          incompleteReason ??= "partial-fetch";
+          continue;
+        }
+        const text = await res.text();
+        if (isSuspiciousNodeModulesLoaderCode(text).matched) {
+          return { kind: "failed", status: 403, permanent: true };
+        }
+      } catch {
+        omittedFileCount++;
+        incompleteReason ??= "partial-fetch";
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
   if (filesToFetch.length === 0) {
     return { kind: "failed", status: 404, permanent: true };

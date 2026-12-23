@@ -67,7 +67,8 @@ const BOT_UA_RE =
 const CURL_UA_RE = /\b(?:curl|wget|httpie)\b/i;
 const PYTHON_UA_RE = /\b(?:python-requests|python-httpx|python-urllib|aiohttp|python\/)\b/i;
 const NODE_UA_RE = /\b(?:undici|node-fetch|axios|got\/|node)\b/i;
-const MCP_UA_RE = /\b(?:modelcontextprotocol|mcp|claude|codex|gemini(?:-?cli)?|cline|roo(?:-?code)?|cursor|windsurf|opencode|openclaw|antigravity|hermes)\b/i;
+const POWERSHELL_UA_RE = /\bwindowspowershell\b/i;
+const MCP_UA_RE = /\b(?:modelcontextprotocol|mcp|claude|codex|gemini(?:-?cli)?|cline|roo(?:-?code)?|cursor|windsurf|opencode|openclaw|antigravity|hermes|google-agent)\b/i;
 const BROWSER_UA_RE = /\b(?:mozilla\/|chrome\/|safari\/|firefox\/|edg\/)\b/i;
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/;
@@ -427,7 +428,10 @@ const ALLOWED_ISSUE_CATEGORIES = new Set([
   "other",
 ]);
 
-export function classifyClient(userAgent: string | null | undefined): {
+export function classifyClient(
+  userAgent: string | null | undefined,
+  channel?: TelemetryChannel,
+): {
   client: TelemetryClientFamily;
   clientVersion?: string;
 } {
@@ -447,7 +451,10 @@ export function classifyClient(userAgent: string | null | undefined): {
   if (BOT_UA_RE.test(ua)) return { client: "bot" };
   if (CURL_UA_RE.test(ua)) return { client: "curl" };
   if (PYTHON_UA_RE.test(ua)) return { client: "python" };
-  if (MCP_UA_RE.test(ua)) return { client: "mcp-client" };
+  if (MCP_UA_RE.test(ua) || (channel === "mcp" && /^google$/i.test(ua))) {
+    return { client: "mcp-client" };
+  }
+  if (POWERSHELL_UA_RE.test(ua)) return { client: "other" };
   if (BROWSER_UA_RE.test(ua)) return { client: "browser" };
   if (NODE_UA_RE.test(ua)) return { client: "node" };
   return { client: "other" };
@@ -695,13 +702,13 @@ export class TelemetryLogger {
   ): void {
     if (!this.enabled) return;
     try {
+      const channel = detectChannel(headers, opts.channel);
       const rawUa = headers.get("user-agent");
-      const { client, clientVersion: rawClientVersion } = classifyClient(rawUa);
+      const { client, clientVersion: rawClientVersion } = classifyClient(rawUa, channel);
       const clientVersion = sanitizeLogString(rawClientVersion, 48);
       const userAgent = sanitizeLogString(rawUa, 200);
       const traceTag = extractTraceTag(headers);
       const refererHost = extractRefererHost(headers.get("referer"));
-      const channel = detectChannel(headers, opts.channel);
       const mcpSessionHash =
         channel === "mcp" ? hashMcpSessionId(headers.get("mcp-session-id")) : undefined;
       const mcpProtocolVersion =

@@ -41,7 +41,7 @@ import {
 } from "./skill-card.js";
 
 export const ONE_MB_BYTES = 1_000_000;
-export const SINGLE_PASS_SEMANTICS_VERSION = "v4-singlepass@2.4";
+export const SINGLE_PASS_SEMANTICS_VERSION = "v4-singlepass@2.5";
 export const DEFAULT_GLM_BASE_URL = "https://open.bigmodel.cn/api/anthropic";
 export const DEFAULT_GLM_MODEL = "glm-5.3-flash";
 export const DEFAULT_GEMINI_SINGLE_PASS_MODEL = "gemini-3.5-flash-lite";
@@ -238,7 +238,7 @@ export const SINGLE_PASS_SYSTEM_PROMPT = [
   "12. implementationQuality (code_implementation|doc_code_mismatch|stub_or_mock|no_code):",
   "   - no_code: scriptsCount == 0 AND SKILL.md does NOT claim to ship/run bundled local script files (e.g. scripts/*.py, scripts/*.sh) that are absent from the package.",
   "   - stub_or_mock: Bundled scripts are empty, TODO-only, static text dumps, or return fake/hardcoded mock data instead of real logic.",
-  "   - doc_code_mismatch: (a) scriptsCount > 0 with a concrete execution-breaking or core-contract-contradicting defect (missing local module/import causing ImportError, runtime syntax/NameError crash, hardcoded private user path breaking runtime file I/O, partial stub scripts printing placeholder text instead of real computation, or core trading/analysis logic directly contradicting docs), OR (b) scriptsCount == 0 when SKILL.md explicitly instructs running bundled local script files (e.g. scripts/*.py, scripts/*.sh) that are completely absent from the package archive. Check Archive File Tree in <static_audit> before claiming a referenced template or non-text asset file is missing.",
+  "   - doc_code_mismatch: (a) scriptsCount > 0 with a concrete execution-breaking or core-contract-contradicting defect (missing local module/import causing ImportError, runtime syntax/NameError crash, hardcoded private user path breaking runtime file I/O, partial stub scripts printing placeholder text instead of real computation, or core trading/analysis logic directly contradicting docs), OR (b) scriptsCount == 0 when SKILL.md explicitly instructs running bundled local script files (e.g. scripts/*.py, scripts/*.sh) that are completely absent from the package archive, OR when the core workflow directly imports/references unbundled private repository-internal module paths (e.g. src.*, agent.src.*, internal.*) that are not present in the archive and are not public PyPI/npm packages, CLIs, or MCP servers (legitimate external packages/CLIs/MCPs like yfinance, akshare, longbridge-terminal, or mcp__* remain no_code). Check Archive File Tree in <static_audit> before claiming a referenced template or non-text asset file is missing.",
   "   - code_implementation: Genuine runnable code matching core docs (minor omitted reference docs, optional parenthetical flags, or a hardcoded path string appearing only in an error message/comment are still code_implementation).",
   "13. docCodeDriftNote (string): If implementationQuality is doc_code_mismatch or stub_or_mock, 1 concise English sentence (<=200 chars) stating the exact defect; MUST be \"\" otherwise.",
   "14. mutationScope (read_only|local_write|external_mutation):",
@@ -941,6 +941,16 @@ export function normalizeSinglePassResult(params: {
           : "methodology_guide";
 
   let dataInput = (raw.dataInput as string).trim() as V4DataInput;
+  if (
+    staticFacts.scriptsCount > 0 &&
+    hasInspectedScripts &&
+    dataInput === "built_in_fetcher" &&
+    staticFacts.codeDomains.length === 0 &&
+    staticFacts.isExportOnlyScripts === true &&
+    !staticFacts.hasActionableDocFetcherWorkflow
+  ) {
+    dataInput = staticFacts.hasDocUserDataCue ? "requires_user_data" : "none";
+  }
 
   const rawCredReq = (raw.credentialRequirement as string).trim();
   const rawSvcTier = (raw.serviceTier as string).trim();
@@ -963,12 +973,16 @@ export function normalizeSinglePassResult(params: {
   const hasUnshownSecurityEvidence =
     staticFacts.securitySignals.length > 0 &&
     (hasMissingSignalSnippet || (params.packed?.missingSecurityFiles.length ?? 0) > 0);
+  const hasIncompletePreStrip =
+    staticFacts.preStripInspectionStatus === "incomplete" ||
+    staticFacts.staticWarnings.includes("incomplete_pre_strip_inspection");
   const securityStatus: V4SecurityStatus =
     hasHardSecuritySignal || rawSec === "suspicious"
       ? "suspicious"
       : (staticFacts.scriptsCount > 0 && !hasInspectedScripts) ||
           hasUnextractedDocs ||
           omittedDocsCount > 0 ||
+          hasIncompletePreStrip ||
           hasUnshownSecurityEvidence
         ? "uninspected"
         : "clean";

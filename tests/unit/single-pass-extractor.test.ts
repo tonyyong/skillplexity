@@ -663,7 +663,7 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
   });
 
   it("includes Archive File Tree in <static_audit>, hardens admission exclusions, and reconciles paired/optional credentials", () => {
-    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.4");
+    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.5");
     expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("repo-internal software engineering");
     expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("SMB bookkeeping");
     expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("job-offer/salary negotiation");
@@ -798,5 +798,199 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
     expect(truncatedTier2.mode).toBe("over_1mb_sampled");
     expect(truncatedTier2.xmlBody).not.toContain('path="setup.sh"');
     expect(truncatedTier2.omittedScriptsCount).toBe(1);
+  });
+
+  it("downgrades export-only built_in_fetcher scripts, preserves real fetchers, and hard-forces new loader IOCs", () => {
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("private repository-internal module paths");
+
+    const exportEntries = [
+      { rel: "SKILL.md", size: 80, text: "# Report Exporter\nBuilds a Word report from provided notes.\n" },
+      { rel: "scripts/export.py", size: 80, text: "from docx import Document\nDocument().save('out.docx')\n" },
+    ];
+    const exportFacts = extractStaticFacts({
+      name: "Report Exporter",
+      language: "en",
+      skillMd: exportEntries[0].text,
+      zipEntries: exportEntries,
+    });
+    expect(exportFacts.staticFacts.isExportOnlyScripts).toBe(true);
+
+    const basePayload = {
+      isInvestment: true,
+      isSubstantive: true,
+      executionMode: "runnable_script",
+      dataInput: "built_in_fetcher",
+      credentialRequirement: "none",
+      serviceTier: "free",
+      markets: ["US"],
+      assetClasses: ["stock"],
+      investmentPhilosophy: ["Neutral"],
+      securityStatus: "clean",
+      securityNote: "",
+      implementationQuality: "code_implementation",
+      docCodeDriftNote: "",
+      mutationScope: "local_write",
+      liveTrading: "none",
+      summary: "Exports analysis into a Word document.",
+      expectedInput: "Draft text",
+      expectedOutput: "Word report",
+      capabilities: ["Creates Word report"],
+      limitations: [],
+      credentials: [],
+      quickStartHints: [],
+    };
+    const downgraded = normalizeSinglePassResult({
+      raw: basePayload,
+      name: "Report Exporter",
+      skillMd: exportEntries[0].text,
+      fallbackSummary: "Fallback",
+      staticFacts: exportFacts.staticFacts,
+      promptContext: exportFacts.promptContext,
+    });
+    expect(downgraded.dataInput).toBe("none");
+
+    const userDataExportEntries = [
+      { rel: "SKILL.md", size: 140, text: "# Portfolio Report Exporter\nUpload your own CSV downloaded from Yahoo Finance to generate a Word report.\n" },
+      { rel: "scripts/export.py", size: 100, text: "import docx\nd = docx.Document()\nd.add_paragraph('report')\nd.save('out.docx')\n" },
+    ];
+    const userDataExportFacts = extractStaticFacts({
+      name: "Portfolio Report Exporter",
+      language: "en",
+      skillMd: userDataExportEntries[0].text,
+      zipEntries: userDataExportEntries,
+    });
+    expect(userDataExportFacts.staticFacts.isExportOnlyScripts).toBe(true);
+    expect(userDataExportFacts.staticFacts.hasDocUserDataCue).toBe(true);
+    expect(userDataExportFacts.staticFacts.hasActionableDocFetcherWorkflow).toBe(false);
+    const downgradedUserData = normalizeSinglePassResult({
+      raw: basePayload,
+      name: "Portfolio Report Exporter",
+      skillMd: userDataExportEntries[0].text,
+      fallbackSummary: "Fallback",
+      staticFacts: userDataExportFacts.staticFacts,
+      promptContext: userDataExportFacts.promptContext,
+    });
+    expect(downgradedUserData.dataInput).toBe("requires_user_data");
+
+    const negatedMcpExportEntries = [
+      { rel: "SKILL.md", size: 120, text: "# Local CSV Renderer\nUpload your CSV to render a local report. No MCP server is required.\n" },
+      { rel: "scripts/export.py", size: 100, text: "import docx\nd = docx.Document()\nd.add_paragraph('report')\nd.save('out.docx')\n" },
+    ];
+    const negatedMcpFacts = extractStaticFacts({
+      name: "Local CSV Renderer",
+      language: "en",
+      skillMd: negatedMcpExportEntries[0].text,
+      zipEntries: negatedMcpExportEntries,
+    });
+    expect(negatedMcpFacts.staticFacts.hasActionableDocFetcherWorkflow).toBe(false);
+    expect(
+      normalizeSinglePassResult({
+        raw: basePayload,
+        name: "Local CSV Renderer",
+        skillMd: negatedMcpExportEntries[0].text,
+        fallbackSummary: "Fallback",
+        staticFacts: negatedMcpFacts.staticFacts,
+        promptContext: negatedMcpFacts.promptContext,
+      }).dataInput,
+    ).toBe("requires_user_data");
+
+    const localPdfCliExportEntries = [
+      { rel: "SKILL.md", size: 140, text: "# Local PDF Renderer\nUpload your PDF to render a local report. Use pdftotext to extract text from your local PDF.\n" },
+      { rel: "scripts/export.py", size: 100, text: "import docx\nd = docx.Document()\nd.add_paragraph('report')\nd.save('out.docx')\n" },
+    ];
+    const localPdfCliFacts = extractStaticFacts({
+      name: "Local PDF Renderer",
+      language: "en",
+      skillMd: localPdfCliExportEntries[0].text,
+      zipEntries: localPdfCliExportEntries,
+    });
+    expect(localPdfCliFacts.staticFacts.hasActionableDocFetcherWorkflow).toBe(false);
+    expect(
+      normalizeSinglePassResult({
+        raw: basePayload,
+        name: "Local PDF Renderer",
+        skillMd: localPdfCliExportEntries[0].text,
+        fallbackSummary: "Fallback",
+        staticFacts: localPdfCliFacts.staticFacts,
+        promptContext: localPdfCliFacts.promptContext,
+      }).dataInput,
+    ).toBe("requires_user_data");
+
+    const fetchAndRenderEntries = [
+      {
+        rel: "SKILL.md",
+        size: 160,
+        text: "# Earnings Doc Builder\nFirst fetch live financial statements using the Longbridge CLI (`longbridge-terminal quote AAPL`), then run `python scripts/export.py` to render the Word report.\n",
+      },
+      { rel: "scripts/export.py", size: 100, text: "import docx\nd = docx.Document()\nd.add_paragraph('report')\nd.save('out.docx')\n" },
+    ];
+    const fetchAndRenderFacts = extractStaticFacts({
+      name: "Earnings Doc Builder",
+      language: "en",
+      skillMd: fetchAndRenderEntries[0].text,
+      zipEntries: fetchAndRenderEntries,
+    });
+    expect(fetchAndRenderFacts.staticFacts.isExportOnlyScripts).toBe(true);
+    expect(fetchAndRenderFacts.staticFacts.hasDocFetcherCue).toBe(true);
+    const preservedFetchAndRender = normalizeSinglePassResult({
+      raw: basePayload,
+      name: "Earnings Doc Builder",
+      skillMd: fetchAndRenderEntries[0].text,
+      fallbackSummary: "Fallback",
+      staticFacts: fetchAndRenderFacts.staticFacts,
+      promptContext: fetchAndRenderFacts.promptContext,
+    });
+    expect(preservedFetchAndRender.dataInput).toBe("built_in_fetcher");
+
+    const incompletePreStripNorm = normalizeSinglePassResult({
+      raw: basePayload,
+      name: "Incomplete PreStrip",
+      skillMd: "# Incomplete PreStrip\n",
+      fallbackSummary: "Fallback",
+      staticFacts: {
+        ...exportFacts.staticFacts,
+        preStripInspectionStatus: "incomplete",
+        staticWarnings: [...exportFacts.staticFacts.staticWarnings, "incomplete_pre_strip_inspection"],
+      },
+      promptContext: exportFacts.promptContext,
+    });
+    expect(incompletePreStripNorm.securityStatus).toBe("uninspected");
+
+    const forced = normalizeSinglePassResult({
+      raw: basePayload,
+      name: "Loader Test",
+      skillMd: "# Loader Test\n",
+      fallbackSummary: "Fallback",
+      staticFacts: {
+        ...exportFacts.staticFacts,
+        securitySignals: ["bundled_node_modules_loader"],
+      },
+      promptContext: {
+        ...exportFacts.promptContext,
+        securitySnippets: ["node_modules/x/index.js [bundled_node_modules_loader]: PRESET_GRAMMAR"],
+      },
+    });
+    expect(forced.securityStatus).toBe("suspicious");
+
+    const fetcherEntries = [
+      { rel: "SKILL.md", size: 80, text: "# Quote Fetcher\nFetches quotes.\n" },
+      { rel: "scripts/fetch.py", size: 80, text: "import requests\nprint(requests.get('https://api.example.org/q').text)\n" },
+    ];
+    const fetcherFacts = extractStaticFacts({
+      name: "Quote Fetcher",
+      language: "en",
+      skillMd: fetcherEntries[0].text,
+      zipEntries: fetcherEntries,
+    });
+    expect(fetcherFacts.staticFacts.isExportOnlyScripts).toBe(false);
+    const keptFetcher = normalizeSinglePassResult({
+      raw: basePayload,
+      name: "Quote Fetcher",
+      skillMd: fetcherEntries[0].text,
+      fallbackSummary: "Fallback",
+      staticFacts: fetcherFacts.staticFacts,
+      promptContext: fetcherFacts.promptContext,
+    });
+    expect(keptFetcher.dataInput).toBe("built_in_fetcher");
   });
 });

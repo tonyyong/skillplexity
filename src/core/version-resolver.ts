@@ -253,6 +253,7 @@ export interface VersionRecordView {
   cleanPackageSha256: string | null;
   frontmatterName: string | null;
   homepageUrl: string | null;
+  entryPath?: string | null;
   files: PackageFile[];
   skillMd: string;
   embedding?: Float32Array | Uint8Array | null;

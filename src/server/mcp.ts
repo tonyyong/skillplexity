@@ -23,7 +23,7 @@ import {
   type TargetAgent,
 } from "./install.js";
 import { extractClientKey, type SlidingWindowRateLimiter } from "./rate-limit.js";
-import { type TelemetryLogger } from "./telemetry.js";
+import { sanitizeLogString, type TelemetryLogger } from "./telemetry.js";
 
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 const ALLOWED_METHODS = new Set(["POST", "GET", "DELETE", "OPTIONS"]);
@@ -103,6 +103,16 @@ export interface SearchExecutionResult {
   page: number;
   hasMore: boolean;
   abstained: boolean;
+  searchEngine?: "hybrid" | "fts5";
+  cacheHit?: boolean;
+  queryLang?: string | null;
+  poolSize?: number;
+  stage1Ms?: number;
+  stage2Ms?: number;
+  decisionCalls?: number;
+  decisionInputTokens?: number;
+  fallbackReason?: string;
+  ftsEmptyTokens?: boolean;
 }
 
 export interface McpDependencies {
@@ -245,6 +255,33 @@ function jsonErrorResponse(
   });
 }
 
+const CANONICAL_OBJECT_OR_VERSION_ID_RE = /^(?:obj|ver):[0-9a-f]{8,64}$/i;
+
+function safeLogObjectId(id: string): string {
+  return CANONICAL_OBJECT_OR_VERSION_ID_RE.test(id) ? id : "[invalid_id]";
+}
+
+function buildSafeArgSummary(rawArgs: unknown): Record<string, unknown> | undefined {
+  if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) return undefined;
+  const obj = rawArgs as Record<string, unknown>;
+  const argKeys = Object.keys(obj)
+    .slice(0, 20)
+    .map((k) => sanitizeLogString(k, 32))
+    .filter((k): k is string => Boolean(k));
+  const summary: Record<string, unknown> = { argKeys };
+  if (typeof obj.query === "string") {
+    const q = sanitizeLogString(obj.query, 300);
+    if (q) summary.query = q;
+  }
+  if (typeof obj.page === "number" && Number.isFinite(obj.page)) summary.page = Math.trunc(obj.page);
+  if (typeof obj.limit === "number" && Number.isFinite(obj.limit)) summary.limit = Math.trunc(obj.limit);
+  if (Array.isArray(obj.objectIds)) summary.objectIdsCount = obj.objectIds.length;
+  if (typeof obj.agent === "string" && (SUPPORTED_AGENTS as readonly string[]).includes(obj.agent)) {
+    summary.agent = obj.agent;
+  }
+  return summary;
+}
+
 function createPerRequestServer(
   deps: McpDependencies,
   _clientKey: string,
@@ -309,21 +346,6 @@ function createPerRequestServer(
       const abstained = out.abstained;
 
       onToolEmitted();
-      deps.telemetry?.emitFromHeaders(
-        "mcp_search",
-        reqHeaders,
-        {
-          query: args.query,
-          filters: {},
-          page: args.page,
-          limit: args.limit,
-          resultCount: finalResults.length,
-          abstained,
-          zeroResults: finalResults.length === 0,
-        },
-        { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
-      );
-
       const payload: Record<string, unknown> = {
         results: finalResults,
         ...(finalNearMatches && finalNearMatches.length > 0 ? { nearMatches: finalNearMatches } : {}),
@@ -337,6 +359,34 @@ function createPerRequestServer(
         hasMore,
         abstained,
       };
+      deps.telemetry?.emitFromHeaders(
+        "mcp_search",
+        reqHeaders,
+        {
+          query: args.query,
+          filters: {},
+          page: args.page,
+          limit: args.limit,
+          resultCount: finalResults.length,
+          nearMatchCount: finalNearMatches?.length ?? 0,
+          abstained,
+          hasMore,
+          zeroResults: finalResults.length === 0,
+          ...(out.searchEngine ? { searchEngine: out.searchEngine } : {}),
+          ...(out.cacheHit !== undefined ? { cacheHit: out.cacheHit } : {}),
+          ...(out.queryLang !== undefined && out.queryLang !== null ? { queryLang: out.queryLang } : {}),
+          ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
+          ...(out.stage1Ms !== undefined ? { stage1Ms: out.stage1Ms } : {}),
+          ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
+          ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
+          ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),
+          ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
+          ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
+          responsePayload: payload,
+        },
+        { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
+      );
+
       return {
         content: [{ type: "text", text: JSON.stringify(payload) }],
       };
@@ -363,25 +413,49 @@ function createPerRequestServer(
       const uniqueIds = [...new Set(args.objectIds)];
       if (args.versionId && uniqueIds.length > 1) {
         onToolEmitted();
+        const errText = JSON.stringify({
+          error: {
+            code: "invalid_parameter",
+            message: "versionId may only be specified when inspecting a single objectId.",
+          },
+        });
+        deps.telemetry?.emitFromHeaders(
+          "mcp_inspect_skills",
+          reqHeaders,
+          {
+            objectIds: uniqueIds.map(safeLogObjectId),
+            versionId: args.versionId ? safeLogObjectId(args.versionId) : undefined,
+            agent: agent ?? undefined,
+            foundCount: 0,
+            errorCount: 1,
+            errorCode: "invalid_parameter",
+            responseText: errText,
+          },
+          { channel: "mcp", status: 400, latencyMs: Date.now() - t0 },
+        );
         return {
           isError: true,
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                error: {
-                  code: "invalid_parameter",
-                  message: "versionId may only be specified when inspecting a single objectId.",
-                },
-              }),
-            },
-          ],
+          content: [{ type: "text", text: errText }],
         };
       }
 
-      const inspectedMeta: { readiness: string; firstSource: string | undefined }[] = [];
+      const inspectedMeta: {
+        objectId: string;
+        versionId: string;
+        name: string;
+        readiness: string;
+        securityStatus: string;
+        implQuality: string;
+        accessTier: string;
+        executionMode: string;
+        firstSource: string | undefined;
+        methodsCount: number;
+        cardChars: number;
+      }[] = [];
       const errors: { objectId: string; code: string; message: string; status: number }[] = [];
       const markdownCards: string[] = [];
+      const resolvedLogIds = new Map<string, string>();
+      let resolvedVersionLogId: string | undefined;
 
       const hasStarsCol = (
         deps.db.prepare("PRAGMA table_info(objects)").all() as { name: string }[]
@@ -448,6 +522,10 @@ function createPerRequestServer(
           });
           continue;
         }
+        resolvedLogIds.set(objectId, lookup.obj.object_id);
+        if (uniqueIds.length === 1 && args.versionId) {
+          resolvedVersionLogId = lookup.version.version_id;
+        }
         const card = projectSkillCardFromV4(
           objRow,
           verRow,
@@ -465,73 +543,86 @@ function createPerRequestServer(
         const rawLabel = lookup.version.version_label.trim();
         const cleanVersionLabel = rawLabel && !rawLabel.startsWith("ver:") ? rawLabel : null;
 
-        inspectedMeta.push({
-          readiness: card.install.readiness,
-          firstSource: card.install.methods[0]?.source ?? undefined,
+        const renderedCard = renderMiniSkillCardMarkdown(card, {
+          versionLabel: cleanVersionLabel,
+          license: versionLicense,
+          author,
+          downloads,
+          stars: resolvedStars,
+          totalCredentials,
+          totalConfigEnvVars,
+          totalOutboundHosts,
         });
-        markdownCards.push(
-          renderMiniSkillCardMarkdown(card, {
-            versionLabel: cleanVersionLabel,
-            license: versionLicense,
-            author,
-            downloads,
-            stars: resolvedStars,
-            totalCredentials,
-            totalConfigEnvVars,
-            totalOutboundHosts,
-          }),
-        );
+        inspectedMeta.push({
+          objectId: card.objectId,
+          versionId: card.versionId,
+          name: card.name,
+          readiness: card.install.readiness,
+          securityStatus: card.completeness.securityStatus ?? "uninspected",
+          implQuality: card.completeness.implementationQuality,
+          accessTier: card.runtime.accessTier,
+          executionMode: card.purpose.executionMode,
+          firstSource: card.install.methods[0]?.source ?? undefined,
+          methodsCount: card.install.methods.length,
+          cardChars: renderedCard.length,
+        });
+        markdownCards.push(renderedCard);
       }
 
       onToolEmitted();
+      const loggedObjectIds = uniqueIds.map((id) => resolvedLogIds.get(id) ?? safeLogObjectId(id));
+      const loggedVersionId = args.versionId
+        ? (resolvedVersionLogId ?? safeLogObjectId(args.versionId))
+        : undefined;
       if (inspectedMeta.length === 0 && errors.length > 0) {
         const firstErr = errors[0];
         const publicErrors = errors.map(({ objectId, code, message }) => ({ objectId, code, message }));
+        const errText = JSON.stringify({
+          error: {
+            code: firstErr.code,
+            message: firstErr.message,
+          },
+          errors: publicErrors,
+        });
+        const logErrors = publicErrors.map((e) => ({
+          objectId: resolvedLogIds.get(e.objectId) ?? safeLogObjectId(e.objectId),
+          code: e.code,
+          message: e.message,
+        }));
+        const logErrText = JSON.stringify({
+          error: {
+            code: firstErr.code,
+            message: firstErr.message,
+          },
+          errors: logErrors,
+        });
         deps.telemetry?.emitFromHeaders(
           "mcp_inspect_skills",
           reqHeaders,
           {
-            objectIds: uniqueIds,
-            versionId: args.versionId,
+            objectIds: loggedObjectIds,
+            versionId: loggedVersionId,
             agent: agent ?? undefined,
             foundCount: 0,
             errorCount: errors.length,
             errorCode: firstErr.code,
+            errors: logErrors,
+            responseText: logErrText,
           },
           { channel: "mcp", status: firstErr.status, latencyMs: Date.now() - t0 },
         );
         return {
           isError: true,
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                error: {
-                  code: firstErr.code,
-                  message: firstErr.message,
-                },
-                errors: publicErrors,
-              }),
-            },
-          ],
+          content: [{ type: "text", text: errText }],
         };
       }
 
-      deps.telemetry?.emitFromHeaders(
-        "mcp_inspect_skills",
-        reqHeaders,
-        {
-          objectIds: uniqueIds,
-          agent: agent ?? undefined,
-          foundCount: inspectedMeta.length,
-          errorCount: errors.length,
-          installStatus: inspectedMeta[0]?.readiness,
-          provider: inspectedMeta[0]?.firstSource,
-        },
-        { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
-      );
-
       const publicErrors = errors.map(({ objectId, code, message }) => ({ objectId, code, message }));
+      const logErrors = publicErrors.map((e) => ({
+        objectId: resolvedLogIds.get(e.objectId) ?? safeLogObjectId(e.objectId),
+        code: e.code,
+        message: e.message,
+      }));
       const textSections = [...markdownCards];
       if (publicErrors.length > 0) {
         textSections.push(
@@ -540,9 +631,37 @@ function createPerRequestServer(
           ),
         );
       }
+      const responseText = textSections.join("\n\n---\n\n");
+      const logTextSections = [...markdownCards];
+      if (logErrors.length > 0) {
+        logTextSections.push(
+          ["## Inspection Errors", ...logErrors.map((e) => `- \`${e.objectId}\`: ${e.code} — ${e.message}`)].join(
+            "\n",
+          ),
+        );
+      }
+      const logResponseMarkdown = logTextSections.join("\n\n---\n\n");
+
+      deps.telemetry?.emitFromHeaders(
+        "mcp_inspect_skills",
+        reqHeaders,
+        {
+          objectIds: loggedObjectIds,
+          versionId: loggedVersionId,
+          agent: agent ?? undefined,
+          foundCount: inspectedMeta.length,
+          errorCount: errors.length,
+          installStatus: inspectedMeta[0]?.readiness,
+          provider: inspectedMeta[0]?.firstSource,
+          items: inspectedMeta,
+          ...(logErrors.length > 0 ? { errors: logErrors } : {}),
+          responseMarkdown: logResponseMarkdown,
+        },
+        { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
+      );
 
       return {
-        content: [{ type: "text", text: textSections.join("\n\n---\n\n") }],
+        content: [{ type: "text", text: responseText }],
       };
     },
   );
@@ -614,13 +733,13 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
         : null;
 
     if (rawOrigin && !validOrigin) {
-      emitRpc(403, { errorCode: "forbidden_origin" });
+      emitRpc(403, { ok: false, errorCode: "forbidden_origin" });
       return jsonErrorResponse(403, "forbidden_origin", "Origin is not allowed for /mcp.", null);
     }
 
     const method = req.method.toUpperCase();
     if (!ALLOWED_METHODS.has(method)) {
-      emitRpc(405, { httpMethod: method, errorCode: "method_not_allowed" });
+      emitRpc(405, { ok: false, httpMethod: method, errorCode: "method_not_allowed" });
       return jsonErrorResponse(405, "method_not_allowed", "Method not allowed on /mcp.", validOrigin, {
         Allow: "POST, DELETE, OPTIONS",
       });
@@ -631,7 +750,7 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
         Allow: "POST, DELETE, OPTIONS",
         "Access-Control-Allow-Methods": "POST, DELETE, OPTIONS",
         "Access-Control-Allow-Headers":
-          "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID",
+          "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, X-Skillplexity-Trace",
         "Access-Control-Expose-Headers": "Mcp-Session-Id, Mcp-Protocol-Version",
         "Cache-Control": "no-store",
       });
@@ -645,7 +764,7 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
     if (method === "POST") {
       const contentType = req.headers.get("content-type")?.toLowerCase() ?? "";
       if (!contentType.includes("application/json")) {
-        emitRpc(415, { errorCode: "unsupported_media_type" });
+        emitRpc(415, { ok: false, errorCode: "unsupported_media_type" });
         return jsonErrorResponse(
           415,
           "unsupported_media_type",
@@ -658,18 +777,18 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
       if (contentLength) {
         const declared = Number.parseInt(contentLength, 10);
         if (Number.isFinite(declared) && declared > MAX_MCP_BODY_BYTES) {
-          emitRpc(413, { errorCode: "payload_too_large" });
+          emitRpc(413, { ok: false, errorCode: "payload_too_large" });
           return jsonErrorResponse(413, "payload_too_large", "MCP request body too large.", validOrigin);
         }
       }
 
       const parsed = await readBoundedJsonBody(req, MAX_MCP_BODY_BYTES);
       if (!parsed.ok) {
-        emitRpc(parsed.status, { errorCode: parsed.code });
+        emitRpc(parsed.status, { ok: false, errorCode: parsed.code });
         return jsonErrorResponse(parsed.status, parsed.code, parsed.message, validOrigin);
       }
       if (Array.isArray(parsed.body)) {
-        emitRpc(400, { errorCode: "batch_not_supported" });
+        emitRpc(400, { ok: false, errorCode: "batch_not_supported" });
         return jsonErrorResponse(
           400,
           "batch_not_supported",
@@ -688,11 +807,10 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
           ? (rpcBody.params as Record<string, unknown>)
           : null;
       const rpcToolName = typeof rpcParams?.name === "string" ? rpcParams.name : undefined;
-
       const clientKey = extractClientKey(req.headers);
       const quota = deps.ingressLimiter.check(clientKey);
       if (!quota.allowed) {
-        emitRpc(429, { rpcMethod, rpcToolName, errorCode: "rate_limited" });
+        emitRpc(429, { rpcMethod, rpcToolName, ok: false, errorCode: "rate_limited" });
         return jsonErrorResponse(429, "rate_limited", "Ingress quota exceeded.", validOrigin, {
           "Retry-After": String(quota.retryAfterSeconds),
         });
@@ -714,42 +832,87 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
         if (!toolState.emitted) {
           let rpcErrorCode: number | undefined;
           let errorCode: string | undefined;
+          let errorMessage: string | undefined;
           let ok = res.status >= 200 && res.status < 400;
           const resCt = res.headers.get("content-type")?.toLowerCase() ?? "";
           if (resCt.includes("application/json")) {
             try {
               const payload = (await res.clone().json()) as {
-                error?: { code?: unknown };
-                result?: { isError?: unknown };
+                error?: { code?: unknown; message?: unknown };
+                result?: { isError?: unknown; content?: unknown };
               };
               if (payload.error && typeof payload.error === "object") {
                 ok = false;
                 if (typeof payload.error.code === "number") {
                   rpcErrorCode = payload.error.code;
                 }
+                if (typeof payload.error.message === "string") {
+                  errorMessage = payload.error.message;
+                }
               } else if (payload.result && typeof payload.result === "object" && payload.result.isError === true) {
                 ok = false;
                 errorCode = "tool_error";
+                const firstContent = Array.isArray(payload.result.content)
+                  ? (payload.result.content[0] as { text?: unknown } | undefined)
+                  : undefined;
+                if (typeof firstContent?.text === "string") {
+                  errorMessage = firstContent.text;
+                }
               }
             } catch {
             }
           }
+          let clientInfo: { name?: string; version?: string } | undefined;
+          if (
+            deps.telemetry?.isEnabled() &&
+            rpcMethod === "initialize" &&
+            rpcParams &&
+            typeof rpcParams.clientInfo === "object" &&
+            rpcParams.clientInfo !== null
+          ) {
+            const rawClientInfo = rpcParams.clientInfo as Record<string, unknown>;
+            const clientInfoName = sanitizeLogString(rawClientInfo.name, 80);
+            const clientInfoVersion = sanitizeLogString(rawClientInfo.version, 40);
+            if (clientInfoName || clientInfoVersion) {
+              clientInfo = {
+                ...(clientInfoName ? { name: clientInfoName } : {}),
+                ...(clientInfoVersion ? { version: clientInfoVersion } : {}),
+              };
+            }
+          }
+          const rpcArgSummary =
+            !ok && rpcMethod === "tools/call" && deps.telemetry?.isEnabled()
+              ? buildSafeArgSummary(rpcParams?.arguments)
+              : undefined;
           emitRpc(res.status, {
             rpcMethod,
             ...(rpcToolName ? { rpcToolName } : {}),
+            ...(clientInfo ? { clientInfo } : {}),
+            ...(rpcArgSummary ? { rpcArgSummary } : {}),
             ok,
             ...(rpcErrorCode !== undefined ? { rpcErrorCode } : {}),
             ...(errorCode ? { errorCode } : {}),
+            ...(errorMessage ? { errorMessage } : {}),
           });
         }
         return applyMcpCorsHeaders(res, validOrigin);
+      } catch {
+        if (!toolState.emitted) {
+          emitRpc(500, {
+            rpcMethod,
+            ...(rpcToolName ? { rpcToolName } : {}),
+            ok: false,
+            errorCode: "internal_error",
+          });
+        }
+        return jsonErrorResponse(500, "internal_error", "Internal server error", validOrigin);
       } finally {
         await server.close().catch(() => undefined);
       }
     }
 
     if (method === "GET") {
-      emitRpc(405, { httpMethod: method, errorCode: "method_not_allowed" });
+      emitRpc(405, { ok: false, httpMethod: method, errorCode: "method_not_allowed" });
       return jsonErrorResponse(
         405,
         "method_not_allowed",

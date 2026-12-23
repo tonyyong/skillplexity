@@ -146,6 +146,8 @@ export interface SearchHit {
 
 export interface SearchPageResult {
   query: string;
+  queryLang: string | null;
+  cacheHit: boolean;
   page: number;
   pageSize: number;
   items: SearchHit[];
@@ -753,8 +755,14 @@ export class HybridSearchEngine {
     const key = this.cacheKey(boundedQuery, filters);
 
     let session = this.sessionCache.get(key);
+    const hadFreshSession = Boolean(session && Date.now() - session.createdAt < this.config.cacheTtlMs);
+    const cacheHit = Boolean(
+      hadFreshSession &&
+        session &&
+        (session.verified.length >= page * pageSize || session.tailExhausted),
+    );
     let stage1Ms = 0;
-    if (!session || Date.now() - session.createdAt >= this.config.cacheTtlMs) {
+    if (!session || !hadFreshSession) {
       let pending = this.inFlightBuilds.get(key);
       if (!pending) {
         pending = (async () => {
@@ -861,6 +869,8 @@ export class HybridSearchEngine {
     const abstained = page === 1 && items.length === 0;
     return {
       query: boundedQuery,
+      queryLang: activeSession.queryLang,
+      cacheHit,
       page,
       pageSize,
       items,

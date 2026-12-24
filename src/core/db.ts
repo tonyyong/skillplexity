@@ -3,13 +3,16 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
-  updatedSinceCutoffIso,
+  compareIsoTimestampsDesc,
+  isAtOrAfterCutoff,
+  updatedSinceCutoffMs,
   type SearchDocumentSummary,
   type SearchFilters,
 } from "./search-engine.js";
 import {
   filterUserFacingConfigEnvVars,
   normalizeDataInput,
+  resolveTrustedVersionPublishedAt,
 } from "./skill-card.js";
 import {
   computeObjectStars,
@@ -130,6 +133,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
     skill_id: string;
     version_label: string;
     published_at: string;
+    root_dir: string;
     zip_key: string | null;
     markets: string;
     asset_classes: string;
@@ -145,6 +149,14 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
   }[] = [];
   const srcByObj = new Map<string, string>();
   const sourcesForStarsByObj = new Map<string, { platform: string; url: string; stars: number | null }[]>();
+  const sourcesByObjVer = new Map<
+    string,
+    { platform: string; url: string; fetched_at: string | null }[]
+  >();
+  const sourcesByObj = new Map<
+    string,
+    { platform: string; url: string; fetched_at: string | null }[]
+  >();
 
   for (let i = 0; i < orderedIds.length; i += CHUNK_SIZE) {
     const chunk = orderedIds.slice(i, i + CHUNK_SIZE);
@@ -153,7 +165,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
       .prepare(
         `SELECT o.object_id, o.name, o.author, o.summary, o.language, o.primary_version_id,
                 o.downloads, o.installs, ${starsExpr}, o.source_count, o.version_count, o.last_updated,
-                v.skill_id, v.version_label, v.published_at, v.zip_key,
+                v.skill_id, v.version_label, v.published_at, v.root_dir, v.zip_key,
                 v.markets, v.asset_classes, ${philExpr} AS investment_philosophy,
                 v.execution_mode, v.data_input, v.implementation_quality, ${secCol}, ${liveCol},
                 v.access_tier, v.credentials, v.config_env_vars
@@ -167,14 +179,30 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
 
     const srcRows = db
       .prepare(
-        `SELECT object_id, platform, url, ${srcStarsExpr} FROM object_sources WHERE object_id IN (${placeholders}) ORDER BY downloads DESC, id ASC`,
+        `SELECT object_id, version_id, platform, url, fetched_at, ${srcStarsExpr} FROM object_sources WHERE object_id IN (${placeholders}) ORDER BY downloads DESC, id ASC`,
       )
-      .all(...chunk) as { object_id: string; platform: string; url: string; stars: number | null }[];
+      .all(...chunk) as {
+        object_id: string;
+        version_id: string | null;
+        platform: string;
+        url: string;
+        fetched_at: string | null;
+        stars: number | null;
+      }[];
     for (const s of srcRows) {
       if (!srcByObj.has(s.object_id)) srcByObj.set(s.object_id, s.platform);
       const list = sourcesForStarsByObj.get(s.object_id) ?? [];
       list.push({ platform: s.platform, url: s.url, stars: s.stars });
       sourcesForStarsByObj.set(s.object_id, list);
+      const objSrcs = sourcesByObj.get(s.object_id) ?? [];
+      objSrcs.push({ platform: s.platform, url: s.url, fetched_at: s.fetched_at });
+      sourcesByObj.set(s.object_id, objSrcs);
+      if (s.version_id) {
+        const vKey = `${s.object_id}|${s.version_id}`;
+        const vSrcs = sourcesByObjVer.get(vKey) ?? [];
+        vSrcs.push({ platform: s.platform, url: s.url, fetched_at: s.fetched_at });
+        sourcesByObjVer.set(vKey, vSrcs);
+      }
     }
   }
 
@@ -211,7 +239,14 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
       sourceCount: r.source_count,
       versionCount: r.version_count,
       groupKind: r.source_count > 1 ? "multi_source" : "single",
-      lastUpdated: (r.published_at && r.published_at.trim()) || r.last_updated,
+      lastUpdated:
+        resolveTrustedVersionPublishedAt(
+          (r.published_at && r.published_at.trim()) || r.last_updated,
+          sourcesByObjVer.get(`${r.object_id}|${r.primary_version_id}`) ??
+            sourcesByObj.get(r.object_id) ??
+            [],
+          r.root_dir,
+        ) ?? "",
       hasPackage: Boolean(r.zip_key),
       markets: normalizeV4Markets(parseStringArray(r.markets)),
       assetClasses: parseStringArray(r.asset_classes),
@@ -238,36 +273,25 @@ export function browseV3Objects(
 ): BrowseResult {
   const safePage = Math.max(1, page);
   const safeSize = Math.max(1, Math.min(100, pageSize));
-  const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
+  const cutoffMs = updatedSinceCutoffMs(filters.updatedWithin);
   const objCols = getV4TableColumns(db, "objects");
   const hasStars = objCols.has("stars");
   const visibleWhere = visibleV4ObjectWhere(db);
   const popularityOrder = hasStars
     ? "ORDER BY o.downloads DESC, o.stars DESC, o.installs DESC, o.object_id ASC"
     : "ORDER BY o.downloads DESC, o.installs DESC, o.object_id ASC";
-  const idRows = (
-    cutoffIso
-      ? db
-          .prepare(
-            filters.sort === "recent"
-              ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${visibleWhere} ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
-              : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.last_updated >= ? AND ${visibleWhere} ${popularityOrder}`,
-          )
-          .all(cutoffIso)
-      : db
-          .prepare(
-            filters.sort === "recent"
-              ? `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${visibleWhere} ORDER BY o.last_updated DESC, o.downloads DESC, o.object_id ASC`
-              : `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${visibleWhere} ${popularityOrder}`,
-          )
-          .all()
-  ) as { object_id: string }[];
+  const idRows = db
+    .prepare(
+      `SELECT o.object_id FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE ${visibleWhere} ${popularityOrder}`,
+    )
+    .all() as { object_id: string }[];
   const allCards = hydrateV4CardsByIds(
     db,
     idRows.map((r) => r.object_id),
   );
   const nameQ = filters.nameQuery?.toLowerCase() ?? "";
   const filtered = allCards.filter((c) => {
+    if (cutoffMs !== null && !isAtOrAfterCutoff(c.lastUpdated, cutoffMs)) return false;
     if (filters.executionMode && c.executionMode !== filters.executionMode) return false;
     if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
     if (filters.language && c.language !== filters.language) return false;
@@ -277,6 +301,16 @@ export function browseV3Objects(
     if (filters.assetClass && !c.assetClasses.includes(filters.assetClass)) return false;
     return true;
   });
+  if (filters.sort === "recent") {
+    filtered.sort((a, b) => {
+      const tsCmp = compareIsoTimestampsDesc(a.lastUpdated, b.lastUpdated);
+      if (tsCmp !== 0) return tsCmp;
+      if (a.downloads !== b.downloads) return b.downloads - a.downloads;
+      if (a.stars !== b.stars) return b.stars - a.stars;
+      if (a.installs !== b.installs) return b.installs - a.installs;
+      return a.objectId.localeCompare(b.objectId);
+    });
+  }
   const total = filtered.length;
   const totalPages = Math.max(1, Math.ceil(total / safeSize));
   const offset = (safePage - 1) * safeSize;

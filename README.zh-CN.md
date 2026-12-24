@@ -212,7 +212,7 @@ skillplexity/
 
 * **[系统架构与原理图](./docs/architecture.md)** — 系统全景、混合搜索流程、多维分类与访问门槛矩阵、跨平台版本归并及数据 Schema。
 * **[AI 模型与静态扫描输入输出规范](./docs/ai-pipeline-and-models.md)** — 全量 ZIP 静态扫描器与全部 4 处活跃离线/在线模型调用（Single-Pass 大模型、文档 Embedding、查询 Embedding、Decision API，以及在线 0-LLM 卡片投影）的完整输入输出契约。
-* **[数据 Schema 规范（Clean-Slate v4）](./docs/data-schema.md)** — SQLite 核心表、字段长度上限、下载/安装/Star 口径、MECE 分类体系与 `distillSkillMd` 算法说明。
+* **[数据 Schema 规范（Clean-Slate v4）](./docs/data-schema.md)** — SQLite 核心表、字段长度上限、下载/安装/Star 与上游时间戳口径、MECE 分类体系与 `distillSkillMd` 算法说明。
 * **[每日增量管道](./docs/pipeline.md)** — 增量抓取、临时库到生产库同步、结构化分类与下架工具。
 * **[HTTP API 与 Remote MCP 文档](./docs/api.md)** — 全量 REST 接口、11 大 Agent 安装解析、远端 `/mcp` 工具及下游服务契约。
 * **[Skill Lab API 规范](./docs/skill-lab-api.md)** — 面向 Agent 的发现、来源核验、本地安装与 MCP 接入设计规范。

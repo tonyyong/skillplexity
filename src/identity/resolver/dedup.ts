@@ -366,7 +366,7 @@ function findVersions(
           contentHash: v.fingerprint.structural.contentHash,
           content: v.raw.content,
           changes: i > 0 ? `Updated from v${i}.0.0` : null,
-          publishedAt: v.raw.crawledAt,
+          publishedAt: null,
           source: v.raw.platform,
           labelSource: "crawl-sequence",
         });
@@ -381,7 +381,7 @@ function findVersions(
       contentHash: skill.fingerprint.structural.contentHash,
       content: skill.raw.content,
       changes: null,
-      publishedAt: skill.raw.crawledAt,
+      publishedAt: null,
       source: skill.raw.platform,
       labelSource: "placeholder",
     });

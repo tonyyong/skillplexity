@@ -21,7 +21,7 @@ import {
   normalizeDataProviders,
   normalizeImplQuality,
   reconcileCredentials,
-  resolveUpstreamUpdatedAt,
+  resolveTrustedVersionPublishedAt,
   sanitizeQuickStartHint,
   SKILL_CARD_SCHEMA_VERSION,
   SYSTEM_POSIX_ENV_VARS,
@@ -995,9 +995,11 @@ export function projectSkillCardFromV4(
     resolvedName,
   );
 
-  const upstreamUpdatedAt = resolveUpstreamUpdatedAt(
+  const verFetchedSources = sources.filter((s) => s.version_id === ver.version_id);
+  const upstreamUpdatedAt = resolveTrustedVersionPublishedAt(
     ver.published_at || null,
-    sources.map((s) => s.fetched_at),
+    verFetchedSources.length > 0 ? verFetchedSources : sources,
+    ver.root_dir,
   );
   const indexedAt = resolveIndexedAt(
     obj.first_seen,
@@ -1549,7 +1551,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
   const rows = db
     .prepare(
       `SELECT o.object_id, o.primary_version_id, o.name, o.summary, o.language, o.downloads, ${starsExpr}, o.last_updated, o.embedding,
-              v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
+              v.published_at, v.root_dir, v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
               ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
               ${philExpr} AS investment_philosophy,
               v.data_providers, ${expectedInputExpr} AS expected_input, v.capabilities, v.limitations, v.credentials, v.config_env_vars,
@@ -1566,6 +1568,8 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       downloads: number;
       stars: number;
       last_updated: string;
+      published_at: string;
+      root_dir: string;
       embedding: Uint8Array;
       execution_mode: string;
       data_input: string;
@@ -1588,7 +1592,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
     }[];
 
   const srcRows = db
-    .prepare("SELECT object_id, version_id, platform, url, raw_id, author, stars, downloads FROM object_sources")
+    .prepare("SELECT object_id, version_id, platform, url, raw_id, author, stars, downloads, fetched_at FROM object_sources")
     .all() as {
       object_id: string;
       version_id: string | null;
@@ -1598,6 +1602,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       author: string;
       stars: number | null;
       downloads: number;
+      fetched_at: string | null;
     }[];
   const sourcesByObj = new Map<
     string,
@@ -1609,6 +1614,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       author: string;
       stars: number | null;
       downloads: number;
+      fetchedAt: string | null;
     }[]
   >();
   for (const s of srcRows) {
@@ -1621,6 +1627,7 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       author: s.author,
       stars: s.stars,
       downloads: s.downloads,
+      fetchedAt: s.fetched_at,
     });
     sourcesByObj.set(s.object_id, arr);
   }
@@ -1647,6 +1654,8 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
         ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
       ]),
     ];
+    const primaryVerSrcs = objSources.filter((s) => s.versionId === r.primary_version_id);
+    const effectiveDateSrcs = primaryVerSrcs.length > 0 ? primaryVerSrcs : objSources;
     return {
       objectId: r.object_id,
       name: resolvedName,
@@ -1654,7 +1663,12 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       executionMode: r.execution_mode,
       accessTier: r.access_tier,
       language: r.language,
-      lastUpdated: r.last_updated,
+      lastUpdated:
+        resolveTrustedVersionPublishedAt(
+          (r.published_at && r.published_at.trim()) || r.last_updated,
+          effectiveDateSrcs,
+          r.root_dir,
+        ) ?? "",
       cardMode: r.execution_mode,
       cardDataInput: normalizeDataInput(r.data_input),
       installReadiness: installSummary.readiness,

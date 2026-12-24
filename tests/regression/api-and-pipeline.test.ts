@@ -32,16 +32,26 @@ describe("regression: API, filters, 5 downstream compatibility contracts, takedo
 
     const wdb = new DatabaseSync(testDbPath);
     const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const isoDaysAgo = (d: number): string => new Date(nowMs - d * 86_400_000).toISOString();
-    wdb
-      .prepare("UPDATE objects SET last_updated = ? WHERE name LIKE '%SEC EDGAR%'")
-      .run(isoDaysAgo(0.1));
-    wdb
-      .prepare("UPDATE objects SET last_updated = ? WHERE name LIKE '%Options Volatility%'")
-      .run(isoDaysAgo(10));
-    wdb
-      .prepare("UPDATE objects SET last_updated = ? WHERE name LIKE '%Semiconductor%'")
-      .run(isoDaysAgo(120));
+    const setPrimaryUpdated = (nameLike: string, iso: string): void => {
+      wdb.prepare("UPDATE objects SET last_updated = ? WHERE name LIKE ?").run(iso, nameLike);
+      wdb
+        .prepare(
+          `UPDATE object_versions SET published_at = ?
+           WHERE version_id IN (SELECT primary_version_id FROM objects WHERE name LIKE ?)`,
+        )
+        .run(iso, nameLike);
+      wdb
+        .prepare(
+          `UPDATE object_sources SET fetched_at = ?
+           WHERE object_id IN (SELECT object_id FROM objects WHERE name LIKE ?)`,
+        )
+        .run(nowIso, nameLike);
+    };
+    setPrimaryUpdated("%SEC EDGAR%", isoDaysAgo(0.1));
+    setPrimaryUpdated("%Options Volatility%", isoDaysAgo(10));
+    setPrimaryUpdated("%Semiconductor%", isoDaysAgo(120));
 
     const secRow = wdb
       .prepare("SELECT object_id FROM objects WHERE name LIKE '%SEC EDGAR%'")
@@ -971,5 +981,84 @@ describe("regression: API, filters, 5 downstream compatibility contracts, takedo
 
     const optOutJson = JSON.parse(fs.readFileSync(optOutPath, "utf8")) as { sourceUrl: string }[];
     expect(optOutJson.some((e) => e.sourceUrl === "https://github.com/skillplexity-demo")).toBe(true);
+  });
+
+  it("sanitizes crawl-timestamp published_at across /objects/:id, /wiki, /skills/:id, browse, and FTS freshness filters", async () => {
+    const wdb = new DatabaseSync(testDbPath);
+    const srcFetchRow = wdb
+      .prepare("SELECT fetched_at FROM object_sources WHERE object_id = ? LIMIT 1")
+      .get(secObjectId) as { fetched_at: string };
+    const crawlTs = srcFetchRow.fetched_at;
+    const origRow = wdb
+      .prepare("SELECT skill_id, published_at FROM object_versions WHERE version_id = ?")
+      .get(secPrevVersionId) as { skill_id: string; published_at: string };
+    const origOptObj = wdb
+      .prepare("SELECT last_updated FROM objects WHERE object_id = ?")
+      .get(optionsObjectId) as { last_updated: string };
+    try {
+      wdb
+        .prepare("UPDATE object_versions SET published_at = ? WHERE version_id = ?")
+        .run(crawlTs, secPrevVersionId);
+
+      const objRes = await app.request(`/objects/${encodeURIComponent(secObjectId)}`);
+      expect(objRes.status).toBe(200);
+      const objJson = (await objRes.json()) as {
+        versions: { versionId: string; isPrimary: boolean; publishedAt: string | null }[];
+      };
+      const prevInObj = objJson.versions.find((v) => v.versionId === secPrevVersionId);
+      const primInObj = objJson.versions.find((v) => v.isPrimary);
+      expect(prevInObj?.publishedAt).toBeNull();
+      expect(primInObj?.publishedAt).toBeTruthy();
+
+      const wikiRes = await app.request(`/objects/${encodeURIComponent(secObjectId)}/wiki`);
+      expect(wikiRes.status).toBe(200);
+      const wikiJson = (await wikiRes.json()) as {
+        versions: { versionId: string; publishedAt: string | null }[];
+      };
+      expect(wikiJson.versions.find((v) => v.versionId === secPrevVersionId)?.publishedAt).toBeNull();
+
+      const skillRes = await app.request(`/skills/${encodeURIComponent(secObjectId)}`);
+      expect(skillRes.status).toBe(200);
+      const skillJson = (await skillRes.json()) as {
+        versions: { versionId: string; publishedAt: string | null }[];
+      };
+      expect(skillJson.versions.find((v) => v.versionId === secPrevVersionId)?.publishedAt).toBeNull();
+
+      const secSkillRes = await app.request(`/skills/${encodeURIComponent(origRow.skill_id)}`);
+      expect(secSkillRes.status).toBe(200);
+      const secSkillJson = (await secSkillRes.json()) as {
+        stats: { lastUpdated: string | null };
+        versions: { versionId: string; publishedAt: string | null }[];
+      };
+      expect(secSkillJson.stats.lastUpdated).toBeNull();
+      expect(secSkillJson.versions.find((v) => v.versionId === secPrevVersionId)?.publishedAt).toBeNull();
+
+      const fakeRecentIso = new Date(Date.now() - 60_000).toISOString();
+      wdb
+        .prepare("UPDATE objects SET last_updated = ? WHERE object_id = ?")
+        .run(fakeRecentIso, optionsObjectId);
+      const recentBrowse = await app.request("/objects/search?updatedWithin=1d&sort=recent");
+      expect(recentBrowse.status).toBe(200);
+      const recentBrowseJson = (await recentBrowse.json()) as {
+        data: { objectId: string; lastUpdated: string }[];
+      };
+      expect(recentBrowseJson.data.some((d) => d.objectId === optionsObjectId)).toBe(false);
+      expect(recentBrowseJson.data.some((d) => d.objectId === secObjectId)).toBe(true);
+
+      const recentFts = await app.request("/objects/search?q=POLYGON_API_KEY&updatedWithin=1d");
+      expect(recentFts.status).toBe(200);
+      const recentFtsJson = (await recentFts.json()) as {
+        data: { objectId: string }[];
+      };
+      expect(recentFtsJson.data.some((d) => d.objectId === optionsObjectId)).toBe(false);
+    } finally {
+      wdb
+        .prepare("UPDATE object_versions SET published_at = ? WHERE version_id = ?")
+        .run(origRow.published_at, secPrevVersionId);
+      wdb
+        .prepare("UPDATE objects SET last_updated = ? WHERE object_id = ?")
+        .run(origOptObj.last_updated, optionsObjectId);
+      wdb.close();
+    }
   });
 });

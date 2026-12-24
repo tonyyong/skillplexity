@@ -4038,4 +4038,399 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       fs.rmSync(deferDir, { recursive: true, force: true });
     }
   });
+
+  it("reconciles stale mirror published_at downward to authoritative registry date and clears monorepo-only dates on matched refresh with zero LLM calls", async () => {
+    const tsDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-ts-refresh-"));
+    const targetDbPath = path.join(tsDir, "target.db");
+    const stagingDbPath = path.join(tsDir, "staging.db");
+    const pkgDir = path.join(tsDir, "pkgs");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const prevSkillsDb = process.env.SKILLS_DB_PATH;
+    const prevStagingDb = process.env.CRAWL_STAGING_DB_PATH;
+    const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
+    const prevOptOut = process.env.OPT_OUT_PATH;
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    const prevOfflineKey = process.env.OFFLINE_LLM_API_KEY;
+    const origFetch = globalThis.fetch;
+    try {
+      const regMd =
+        "# Equity Analyst\nScores KRX equities with Naver Finance financial metrics, valuation multiples, and structured buy/hold/avoid recommendations.\n";
+      const monoMd =
+        "# Monorepo Equity Mirror\nMirror copy from a multi-skill monorepo covering equity valuation ratios, earnings checklists, and sector screens.\n";
+      const joinMd =
+        "# Mirror Joined By Undated Registry\nMirror copy later joined by an undated AgentSkill directory listing for dividend yield analysis.\n";
+      const regZipPath = path.join(pkgDir, "reg.zip");
+      const monoZipPath = path.join(pkgDir, "mono.zip");
+      const joinZipPath = path.join(pkgDir, "join.zip");
+      fs.writeFileSync(regZipPath, zipSync({ "SKILL.md": strToU8(regMd) }));
+      fs.writeFileSync(monoZipPath, zipSync({ "skills/equity/SKILL.md": strToU8(monoMd) }));
+      fs.writeFileSync(joinZipPath, zipSync({ "skills/dividend/SKILL.md": strToU8(joinMd) }));
+      const regSha = crypto.createHash("sha256").update(regMd).digest("hex");
+      const monoSha = crypto.createHash("sha256").update(monoMd).digest("hex");
+      const joinSha = crypto.createHash("sha256").update(joinMd).digest("hex");
+      const regCleanSha = crypto.createHash("sha256").update(`SKILL.md:${regSha}\n`).digest("hex");
+      const monoCleanSha = crypto.createHash("sha256").update(`SKILL.md:${monoSha}\n`).digest("hex");
+      const joinCleanSha = crypto.createHash("sha256").update(`SKILL.md:${joinSha}\n`).digest("hex");
+      const vec = quantizeInt8(new Float32Array(768).fill(0.05));
+
+      const db = openV4Db(targetDbPath, false);
+      const insertObj = (
+        objectId: string,
+        verId: string,
+        name: string,
+        pubAt: string,
+        rootDir: string,
+        md: string,
+        cleanSha: string,
+        plat: string,
+        url: string,
+      ): void => {
+        db.prepare(
+          `INSERT INTO objects (
+             object_id, name, author, summary, language, primary_version_id,
+             downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+           ) VALUES (?, ?, 'alice', 'Equity tool', 'en', ?, 10, 0, 0, 1, 1, '2026-12-01T00:00:00.000Z', ?, ?)`,
+        ).run(objectId, name, verId, pubAt, vec);
+        db.prepare(
+          `INSERT INTO object_versions (
+             version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+             entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+             markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+             execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+             security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+             access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+             data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+           ) VALUES (
+             ?, ?, ?, '1.0.7', ?, 1, 10,
+             'SKILL.md', ?, NULL, NULL, ?, ?, '[{"path":"SKILL.md","size":140}]',
+             '["GLOBAL"]', '["stock"]', '["Neutral"]', '', '', '[]', '[]',
+             'methodology_guide', 'none', 'doc_only', 'zip', 0, 0,
+             'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+             'free', '[]', '[]', '[]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}',
+             '[]', '[]', '[]', '{}'
+           )`,
+        ).run(verId, objectId, `skill:${objectId}`, pubAt, rootDir, cleanSha, md);
+        db.prepare(
+          `INSERT INTO object_sources (
+             object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+           ) VALUES (?, ?, ?, ?, '', 'alice', 10, 0, 'MIT', '2026-12-24T00:00:00.000Z')`,
+        ).run(objectId, verId, plat, url);
+      };
+      insertObj(
+        "obj:ts-reg",
+        "ver:ts-reg",
+        "Equity Analyst",
+        "2026-12-15T10:00:00.000Z",
+        "",
+        regMd,
+        regCleanSha,
+        "clawhub",
+        "https://clawhub.ai/alice/equity-analyst",
+      );
+      insertObj(
+        "obj:ts-mono",
+        "ver:ts-mono",
+        "Monorepo Equity Mirror",
+        "2026-12-15T10:00:00.000Z",
+        "skills/equity",
+        monoMd,
+        monoCleanSha,
+        "github",
+        "https://github.com/org/monorepo/tree/main/skills/equity",
+      );
+      insertObj(
+        "obj:ts-join",
+        "ver:ts-join",
+        "Mirror Joined By Undated Registry",
+        "2026-12-15T10:00:00.000Z",
+        "skills/dividend",
+        joinMd,
+        joinCleanSha,
+        "github",
+        "https://github.com/org/monorepo/tree/main/skills/dividend",
+      );
+      db.close();
+
+      const stg = new DatabaseSync(stagingDbPath);
+      stg.exec("CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);");
+      stg.prepare("INSERT INTO skills VALUES (?, ?)").run(
+        "skill:reg",
+        JSON.stringify({
+          id: "skill:reg",
+          namespace: "alice",
+          name: "Equity Analyst",
+          description: "Equity tool",
+          author: "alice",
+          aliases: [],
+          versions: [
+            {
+              versionId: "1.0.7",
+              contentHash: regSha,
+              content: regMd,
+              publishedAt: "2026-06-27T08:00:00.000Z",
+              changes: null,
+              source: "clawhub",
+              labelSource: "platform-declared",
+            },
+          ],
+          currentVersion: "1.0.7",
+          platformDeclaredVersion: "1.0.7",
+          provenance: {
+            sources: [
+              {
+                platform: "clawhub",
+                repo: "alice/equity-analyst",
+                path: "",
+                url: "https://clawhub.ai/alice/equity-analyst",
+                crawledAt: "2026-12-24T00:00:00.000Z",
+                githubMeta: {
+                  stars: 2,
+                  forks: 0,
+                  watchers: 2,
+                  openIssues: 0,
+                  downloads: 100,
+                  installs: 0,
+                  createdAt: "2026-05-01T00:00:00.000Z",
+                  pushedAt: "2026-06-27T08:00:00.000Z",
+                  updatedAt: "2026-06-27T08:00:00.000Z",
+                  license: "MIT",
+                  language: null,
+                  sizeKb: 1,
+                  defaultBranch: null,
+                  releaseCount: 1,
+                  latestReleaseTag: "1.0.7",
+                  latestReleaseAt: "2026-06-27T08:00:00.000Z",
+                  fetchedAt: "2026-12-24T00:00:00.000Z",
+                },
+              },
+            ],
+            derivatives: [],
+            descendants: [],
+          },
+          domain: "investment",
+          layer: "industry",
+          capabilities: [],
+          quality: { security: null, efficacy: null, tokenCount: 10, signalDensity: null },
+          stats: {
+            firstSeen: "2026-12-01T00:00:00.000Z",
+            lastUpdated: "2026-06-27T08:00:00.000Z",
+            sourceCount: 1,
+            totalDownloads: 100,
+          },
+          package: {
+            rootDir: "",
+            source: { owner: "alice", repo: null, sha: null, platform: "clawhub", url: "https://clawhub.ai/alice/equity-analyst" },
+            fileCount: 1,
+            totalBytes: regMd.length,
+            zipSize: 100,
+            zipPath: "reg.zip",
+            files: [{ path: "SKILL.md", size: regMd.length, sha256: regSha }],
+            packagedAt: "2026-12-24T00:00:00.000Z",
+          },
+        }),
+      );
+      stg.prepare("INSERT INTO skills VALUES (?, ?)").run(
+        "skill:mono",
+        JSON.stringify({
+          id: "skill:mono",
+          namespace: "org",
+          name: "Monorepo Equity Mirror",
+          description: "Mirror copy",
+          author: "org",
+          aliases: [],
+          versions: [
+            {
+              versionId: "1.0.0",
+              contentHash: monoSha,
+              content: monoMd,
+              publishedAt: null,
+              changes: null,
+              source: "github",
+              labelSource: "placeholder",
+            },
+          ],
+          currentVersion: "1.0.0",
+          provenance: {
+            sources: [
+              {
+                platform: "github",
+                repo: "org/monorepo",
+                path: "skills/equity/SKILL.md",
+                url: "https://github.com/org/monorepo/tree/main/skills/equity",
+                crawledAt: "2026-12-24T00:00:00.000Z",
+                githubMeta: {
+                  stars: 0,
+                  forks: 0,
+                  watchers: 0,
+                  openIssues: 0,
+                  downloads: 0,
+                  installs: 0,
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                  pushedAt: "2026-12-24T00:00:00.000Z",
+                  updatedAt: "2026-12-24T00:00:00.000Z",
+                  license: "MIT",
+                  language: null,
+                  sizeKb: 1,
+                  defaultBranch: "main",
+                  releaseCount: 0,
+                  latestReleaseTag: null,
+                  latestReleaseAt: null,
+                  fetchedAt: "2026-12-24T00:00:00.000Z",
+                },
+              },
+            ],
+            derivatives: [],
+            descendants: [],
+          },
+          domain: "investment",
+          layer: "industry",
+          capabilities: [],
+          quality: { security: null, efficacy: null, tokenCount: 10, signalDensity: null },
+          stats: {
+            firstSeen: "2026-12-01T00:00:00.000Z",
+            lastUpdated: "2026-12-24T00:00:00.000Z",
+            sourceCount: 1,
+            totalDownloads: 0,
+          },
+          package: {
+            rootDir: "skills/equity",
+            source: { owner: "org", repo: "monorepo", sha: "main", platform: "github", url: "https://github.com/org/monorepo/tree/main/skills/equity" },
+            fileCount: 1,
+            totalBytes: monoMd.length,
+            zipSize: 100,
+            zipPath: "mono.zip",
+            files: [{ path: "SKILL.md", size: monoMd.length, sha256: monoSha }],
+            packagedAt: "2026-12-24T00:00:00.000Z",
+          },
+        }),
+      );
+      stg.prepare("INSERT INTO skills VALUES (?, ?)").run(
+        "skill:join",
+        JSON.stringify({
+          id: "skill:join",
+          namespace: "org",
+          name: "Mirror Joined By Undated Registry",
+          description: "Mirror copy joined by undated registry",
+          author: "org",
+          aliases: [],
+          versions: [
+            {
+              versionId: "1.0.0",
+              contentHash: joinSha,
+              content: joinMd,
+              publishedAt: null,
+              changes: null,
+              source: "agentskill",
+              labelSource: "placeholder",
+            },
+          ],
+          currentVersion: "1.0.0",
+          provenance: {
+            sources: [
+              {
+                platform: "agentskill",
+                repo: "org/monorepo",
+                path: "skills/dividend/SKILL.md",
+                url: "https://github.com/org/monorepo/tree/main/skills/dividend",
+                crawledAt: "2026-12-24T00:00:00.000Z",
+                githubMeta: {
+                  stars: 0,
+                  forks: 0,
+                  watchers: 0,
+                  openIssues: 0,
+                  downloads: 0,
+                  installs: 0,
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                  pushedAt: "2026-12-24T00:00:00.000Z",
+                  updatedAt: "2026-12-24T00:00:00.000Z",
+                  license: "MIT",
+                  language: null,
+                  sizeKb: 1,
+                  defaultBranch: "main",
+                  releaseCount: 0,
+                  latestReleaseTag: null,
+                  latestReleaseAt: null,
+                  fetchedAt: "2026-12-24T00:00:00.000Z",
+                },
+              },
+            ],
+            derivatives: [],
+            descendants: [],
+          },
+          domain: "investment",
+          layer: "industry",
+          capabilities: [],
+          quality: { security: null, efficacy: null, tokenCount: 10, signalDensity: null },
+          stats: {
+            firstSeen: "2026-12-01T00:00:00.000Z",
+            lastUpdated: "2026-12-24T00:00:00.000Z",
+            sourceCount: 1,
+            totalDownloads: 0,
+          },
+          package: {
+            rootDir: "skills/dividend",
+            source: { owner: "org", repo: "monorepo", sha: "main", platform: "agentskill", url: "https://github.com/org/monorepo/tree/main/skills/dividend" },
+            fileCount: 1,
+            totalBytes: joinMd.length,
+            zipSize: 100,
+            zipPath: "join.zip",
+            files: [{ path: "SKILL.md", size: joinMd.length, sha256: joinSha }],
+            packagedAt: "2026-12-24T00:00:00.000Z",
+          },
+        }),
+      );
+      stg.close();
+
+      process.env.SKILLS_DB_PATH = targetDbPath;
+      process.env.CRAWL_STAGING_DB_PATH = stagingDbPath;
+      process.env.SKILL_PACKAGES_DIR = pkgDir;
+      process.env.OPT_OUT_PATH = path.join(tsDir, "opt-out.json");
+      process.env.GEMINI_API_KEY = "test-key";
+      process.env.OFFLINE_LLM_API_KEY = "test-key";
+
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        throw new Error("Unexpected LLM/network call during matched metadata refresh");
+      }) as typeof globalThis.fetch;
+
+      const refreshRes = await syncIncrementalObjects({ skipCrawl: true });
+      expect(refreshRes.evaluated).toBe(0);
+      expect(refreshRes.refreshedMetadata).toBe(3);
+      expect(fetchCalls).toBe(0);
+
+      const verifyDb = new DatabaseSync(targetDbPath, { readOnly: true });
+      const regVer = verifyDb
+        .prepare("SELECT o.last_updated, v.published_at FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.object_id = 'obj:ts-reg'")
+        .get() as { last_updated: string; published_at: string };
+      const monoVer = verifyDb
+        .prepare("SELECT o.last_updated, v.published_at FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.object_id = 'obj:ts-mono'")
+        .get() as { last_updated: string; published_at: string };
+      const joinVer = verifyDb
+        .prepare("SELECT o.last_updated, v.published_at FROM objects o JOIN object_versions v ON v.version_id = o.primary_version_id WHERE o.object_id = 'obj:ts-join'")
+        .get() as { last_updated: string; published_at: string };
+      verifyDb.close();
+      expect(regVer.published_at).toBe("2026-06-27T08:00:00.000Z");
+      expect(regVer.last_updated).toBe("2026-06-27T08:00:00.000Z");
+      expect(monoVer.published_at).toBe("");
+      expect(monoVer.last_updated).toBe("");
+      expect(joinVer.published_at).toBe("");
+      expect(joinVer.last_updated).toBe("");
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevSkillsDb === undefined) delete process.env.SKILLS_DB_PATH;
+      else process.env.SKILLS_DB_PATH = prevSkillsDb;
+      if (prevStagingDb === undefined) delete process.env.CRAWL_STAGING_DB_PATH;
+      else process.env.CRAWL_STAGING_DB_PATH = prevStagingDb;
+      if (prevPkgDir === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
+      if (prevOptOut === undefined) delete process.env.OPT_OUT_PATH;
+      else process.env.OPT_OUT_PATH = prevOptOut;
+      if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGeminiKey;
+      if (prevOfflineKey === undefined) delete process.env.OFFLINE_LLM_API_KEY;
+      else process.env.OFFLINE_LLM_API_KEY = prevOfflineKey;
+      fs.rmSync(tsDir, { recursive: true, force: true });
+    }
+  });
 });

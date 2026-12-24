@@ -498,7 +498,7 @@ Downstream catalog and integration endpoints serving the Clean-Slate v4 schema:
 | :--- | :--- |
 | `GET /browse` | Paginated browse (`q`, `limit` 1..100, `page`, `market`, `executionMode`, `investmentPhilosophy`, `assetClass`, `accessTier`). |
 | `GET /browse/facets` | Aggregated facet counts (`markets`, `executionModes`, `investmentPhilosophies`, `accessTiers`, `assetClasses`). |
-| `GET /skills/:id` | Detailed skill metadata record (accepts either `object_id` or a version-specific `skill_id`), including `classification`, `stats`, `versions`, file manifest, and version-scoped upstream `provenance.sources`. |
+| `GET /skills/:id` | Detailed skill metadata record (accepts either `object_id` or a version-specific `skill_id`), including `classification`, version-scoped `stats.lastUpdated` (validated via `resolveTrustedVersionPublishedAt`; `null` on undated secondary versions), `versions`, file manifest, and version-scoped upstream `provenance.sources`. |
 | `GET /skills/:id/access` | `skill-access@1` profile: `external_api.required` derived from `object_versions.credentials` and `access_tier`, combined with `domains`, `data_sources`, `pip`, and `npm`. |
 
 ---

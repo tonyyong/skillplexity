@@ -15,7 +15,12 @@ import {
 } from "../../src/crawlers/backfill.js";
 import { fetchZipBuffer, MAX_FILES, safeUnzipWithReason } from "../../src/crawlers/package.js";
 import { mergeCanonicalSkill } from "../../src/crawlers/store.js";
-import { recomputeAggregatedStats } from "../../src/crawlers/corpus.js";
+import {
+  isDedicatedSingleSkillGithubSource,
+  recomputeAggregatedStats,
+  resolveTrustedSkillPublishedAt,
+  syncTrustedVersionPublishedAt,
+} from "../../src/crawlers/corpus.js";
 import { deriveClawHubOwner } from "../../src/crawlers/enrich.js";
 import {
   isCanonicalSkillExcluded,
@@ -1108,5 +1113,312 @@ describe("Phase 2 crawler helpers (ModelScope and skills.sh)", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+describe("upstream version publishedAt hygiene", () => {
+  it("never stamps crawledAt into publishedAt during deduplication and gates GitHub pushedAt to dedicated single-skill repos", () => {
+    const crawledAt = new Date("2026-12-15T10:00:00.000Z");
+    const fpSkill: FingerprintedSkill = {
+      raw: {
+        url: "https://github.com/alice/equity-tool/blob/main/SKILL.md",
+        content: "# Equity Tool\nAnalyzes equities.\n",
+        metadata: { repo: "alice/equity-tool" },
+        crawledAt,
+        platform: "github",
+      },
+      fingerprint: {
+        structural: {
+          contentHash: "hash-a",
+          structureHash: "struct-a",
+          fuzzyHash: "fuzzy-a",
+          tokenCount: 12,
+        },
+        semantic: null,
+        provenance: {
+          source: {
+            platform: "github",
+            repo: "alice/equity-tool",
+            path: "SKILL.md",
+            url: "https://github.com/alice/equity-tool/blob/main/SKILL.md",
+            crawledAt,
+          },
+          version: { declared: null, inferred: null, lastModified: null },
+          lineage: { forkedFrom: null, derivedFrom: null, inspiredBy: null },
+          publisher: { id: "alice", verified: false, reputation: 0 },
+        },
+      },
+    };
+    const dedupRes = deduplicate([fpSkill]);
+    expect(dedupRes.canonicalSkills.length).toBe(1);
+    expect(dedupRes.canonicalSkills[0].versions[0].publishedAt).toBeNull();
+
+    expect(
+      isDedicatedSingleSkillGithubSource(
+        { platform: "github", url: "https://github.com/alice/equity-tool/blob/main/SKILL.md", path: "SKILL.md" },
+        "",
+      ),
+    ).toBe(true);
+    expect(
+      isDedicatedSingleSkillGithubSource(
+        { platform: "github", url: "https://github.com/org/monorepo/tree/main/skills/equity", path: "skills/equity/SKILL.md" },
+        "skills/equity",
+      ),
+    ).toBe(false);
+    expect(
+      isDedicatedSingleSkillGithubSource(
+        { platform: "github", url: "https://github.com/org/monorepo", path: "skills/equity/SKILL.md" },
+        "",
+      ),
+    ).toBe(false);
+    expect(
+      isDedicatedSingleSkillGithubSource(
+        { platform: "github", url: "https://github.com/alice/ws/blob/main/.agents/skills/equity/SKILL.md", path: "" },
+        "",
+      ),
+    ).toBe(false);
+    expect(
+      isDedicatedSingleSkillGithubSource(
+        { platform: "github", url: "https://github.com/kbarbel640-del/skills", path: "" },
+        "",
+      ),
+    ).toBe(false);
+
+    const makeMeta = (overrides: {
+      pushedAt?: string | null;
+      updatedAt?: string | null;
+      latestReleaseAt?: string | null;
+      stars?: number;
+      downloads?: number;
+    }) => ({
+      stars: overrides.stars ?? 10,
+      forks: 1,
+      watchers: 10,
+      openIssues: 0,
+      downloads: overrides.downloads ?? 0,
+      installs: 0,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      pushedAt: overrides.pushedAt ?? null,
+      updatedAt: overrides.updatedAt ?? null,
+      license: "MIT",
+      language: "TypeScript",
+      sizeKb: 10,
+      defaultBranch: "main",
+      releaseCount: 0,
+      latestReleaseTag: null,
+      latestReleaseAt: overrides.latestReleaseAt ?? null,
+      fetchedAt: crawledAt.toISOString(),
+    });
+
+    const makeSkill = (overrides: Partial<CanonicalSkill>): CanonicalSkill => ({
+      id: "skill:test",
+      namespace: "alice",
+      name: "Test Skill",
+      description: "Test",
+      author: "alice",
+      capabilities: [],
+      domain: "investment",
+      layer: "industry",
+      currentVersion: "1.0.0",
+      versions: [
+        {
+          versionId: "1.0.0",
+          contentHash: "h1",
+          content: "# Test Skill\n",
+          publishedAt: null,
+          changes: null,
+          source: "github",
+          labelSource: "placeholder",
+        },
+      ],
+      provenance: {
+        sources: [
+          {
+            platform: "github",
+            url: "https://github.com/alice/equity-tool/blob/main/SKILL.md",
+            repo: "alice/equity-tool",
+            path: "SKILL.md",
+            crawledAt,
+            githubMeta: makeMeta({
+              pushedAt: "2026-06-27T08:00:00.000Z",
+              updatedAt: "2026-12-15T10:00:00.000Z",
+            }),
+          },
+        ],
+        derivatives: [],
+        descendants: [],
+      },
+      aliases: [],
+      quality: { security: null, efficacy: null, tokenCount: 50, signalDensity: null },
+      stats: { totalDownloads: 0, firstSeen: crawledAt, lastUpdated: crawledAt, sourceCount: 1 },
+      ...overrides,
+    });
+
+    const dedicated = makeSkill({});
+    expect(resolveTrustedSkillPublishedAt(dedicated)).toBe("2026-06-27T08:00:00.000Z");
+    syncTrustedVersionPublishedAt(dedicated);
+    expect(dedicated.versions[0].publishedAt?.toISOString()).toBe("2026-06-27T08:00:00.000Z");
+
+    const monorepo = makeSkill({
+      provenance: {
+        sources: [
+          {
+            platform: "github",
+            url: "https://github.com/org/monorepo/tree/main/skills/equity",
+            repo: "org/monorepo",
+            path: "skills/equity/SKILL.md",
+            crawledAt,
+            githubMeta: makeMeta({
+              stars: 50,
+              pushedAt: "2026-12-20T00:00:00.000Z",
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            }),
+          },
+        ],
+        derivatives: [],
+        descendants: [],
+      },
+    });
+    expect(resolveTrustedSkillPublishedAt(monorepo)).toBeNull();
+    recomputeAggregatedStats(monorepo);
+    expect(monorepo.stats.lastUpdated.toISOString()).not.toBe("2026-12-20T00:00:00.000Z");
+    expect(monorepo.stats.lastUpdated.toISOString()).toBe("2026-01-01T00:00:00.000Z");
+
+    const agentskillMonorepo = makeSkill({
+      provenance: {
+        sources: [
+          {
+            platform: "agentskill",
+            url: "https://github.com/org/monorepo/blob/main/skills/equity/SKILL.md",
+            repo: "org/monorepo",
+            path: "skills/equity/SKILL.md",
+            crawledAt,
+            githubMeta: makeMeta({
+              stars: 50,
+              pushedAt: "2026-12-20T00:00:00.000Z",
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            }),
+          },
+        ],
+        derivatives: [],
+        descendants: [],
+      },
+    });
+    expect(resolveTrustedSkillPublishedAt(agentskillMonorepo)).toBeNull();
+
+    const agentskillWithCreatedAt = makeSkill({
+      versions: [
+        {
+          versionId: "1.0.0",
+          contentHash: "h1",
+          content: "# Test Skill\n",
+          publishedAt: new Date("2026-04-10T00:00:00.000Z"),
+          changes: null,
+          source: "agentskill",
+          labelSource: "placeholder",
+        },
+      ],
+      provenance: {
+        sources: [
+          {
+            platform: "agentskill",
+            url: "https://github.com/org/monorepo/blob/main/skills/equity/SKILL.md",
+            repo: "org/monorepo",
+            path: "skills/equity/SKILL.md",
+            crawledAt,
+            githubMeta: makeMeta({
+              stars: 50,
+              pushedAt: "2026-12-20T00:00:00.000Z",
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            }),
+          },
+        ],
+        derivatives: [],
+        descendants: [],
+      },
+    });
+    expect(resolveTrustedSkillPublishedAt(agentskillWithCreatedAt)).toBe("2026-04-10T00:00:00.000Z");
+
+    const ghFirstMerged = mergeCanonicalSkill(monorepo, agentskillWithCreatedAt);
+    const asFirstMerged = mergeCanonicalSkill(agentskillWithCreatedAt, monorepo);
+    expect(resolveTrustedSkillPublishedAt(ghFirstMerged)).toBe("2026-04-10T00:00:00.000Z");
+    expect(resolveTrustedSkillPublishedAt(asFirstMerged)).toBe("2026-04-10T00:00:00.000Z");
+
+    const staleGhPlaceholder = makeSkill({
+      versions: [
+        {
+          versionId: "1.0.0",
+          contentHash: "h1",
+          content: "# Test Skill\n",
+          publishedAt: new Date("2026-12-10T00:00:00.000Z"),
+          changes: null,
+          source: "github",
+          labelSource: "placeholder",
+        },
+      ],
+      provenance: monorepo.provenance,
+    });
+    const staleWithUndatedAgentskill = mergeCanonicalSkill(staleGhPlaceholder, agentskillMonorepo);
+    expect(resolveTrustedSkillPublishedAt(staleWithUndatedAgentskill)).toBeNull();
+
+    const legacyRegistryCrawlPlaceholder = makeSkill({
+      versions: [
+        {
+          versionId: "1.0.0",
+          contentHash: "h1",
+          content: "# Test Skill\n",
+          publishedAt: crawledAt,
+          changes: null,
+          source: "agentskill",
+          labelSource: "placeholder",
+        },
+      ],
+      provenance: agentskillMonorepo.provenance,
+    });
+    expect(
+      resolveTrustedSkillPublishedAt(
+        mergeCanonicalSkill(legacyRegistryCrawlPlaceholder, agentskillWithCreatedAt),
+      ),
+    ).toBe("2026-04-10T00:00:00.000Z");
+    expect(
+      resolveTrustedSkillPublishedAt(
+        mergeCanonicalSkill(agentskillWithCreatedAt, legacyRegistryCrawlPlaceholder),
+      ),
+    ).toBe("2026-04-10T00:00:00.000Z");
+
+    const registryAndMirror = makeSkill({
+      provenance: {
+        sources: [
+          {
+            platform: "clawhub",
+            url: "https://clawhub.ai/alice/equity-tool",
+            repo: "alice/equity-tool",
+            path: "",
+            crawledAt,
+            githubMeta: makeMeta({
+              stars: 2,
+              downloads: 1000,
+              updatedAt: "2026-06-27T08:00:00.000Z",
+              latestReleaseAt: "2026-06-27T08:00:00.000Z",
+            }),
+          },
+          {
+            platform: "github",
+            url: "https://github.com/kbarbel640-del/skills",
+            repo: "kbarbel640-del/skills",
+            path: "",
+            crawledAt,
+            githubMeta: makeMeta({
+              stars: 0,
+              pushedAt: "2026-12-24T00:00:00.000Z",
+              updatedAt: "2026-12-24T00:00:00.000Z",
+            }),
+          },
+        ],
+        derivatives: [],
+        descendants: [],
+      },
+    });
+    expect(resolveTrustedSkillPublishedAt(registryAndMirror)).toBe("2026-06-27T08:00:00.000Z");
   });
 });

@@ -2,7 +2,7 @@
 import "../../core/env.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadCorpus, upsertSkills, recomputeAggregatedStats } from "../corpus.js";
+import { loadCorpus, upsertSkills, recomputeAggregatedStats, syncTrustedVersionPublishedAt } from "../corpus.js";
 import { deriveClawHubOwner } from "../enrich.js";
 import { isCanonicalSkillExcluded, loadExcludedCatalogLookup } from "../exclusions.js";
 import { mapWithConcurrency } from "../../core/gemini-client.js";
@@ -321,6 +321,7 @@ async function main() {
         ) {
           counts[src.platform] += 1;
         }
+        syncTrustedVersionPublishedAt(s);
         recomputeAggregatedStats(s);
         skillDirty = true;
       } else {

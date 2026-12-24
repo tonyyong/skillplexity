@@ -3,7 +3,13 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "node:url";
 import type { CanonicalSkill } from "../identity/types.js";
-import { extractSkillHubPair, mergeNullableStars, parseIsoTimestampMs } from "../core/skill-card.js";
+import {
+  extractSkillHubPair,
+  isTrustedRegistryPlatform,
+  mergeNullableStars,
+  parseIsoTimestampMs,
+  resolveUpstreamUpdatedAt,
+} from "../core/skill-card.js";
 
 const DB_PATH = process.env.CRAWL_STAGING_DB_PATH || path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), "../../data/corpus/crawl-staging.db");
@@ -210,8 +216,57 @@ export function mergeCanonicalSkill(existing: CanonicalSkill, incoming: Canonica
       mergedAliases.push(a);
     }
   }
+  const mergedCrawlIsos = [
+    ...(existing.provenance?.sources ?? []),
+    ...(incoming.provenance?.sources ?? []),
+    ...mergedSources,
+  ]
+    .map((s) => {
+      const ms = parseTs(s.crawledAt);
+      return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+    })
+    .filter((v): v is string => Boolean(v));
+  const toValidIso = (d: Date | string | null | undefined): string | null => {
+    if (!d) return null;
+    const ms = parseTs(d);
+    return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+  };
+  const mergedVersions = [...(existing.versions ?? [])];
+  for (const iv of incoming.versions ?? []) {
+    const ivIsTrustedReg = isTrustedRegistryPlatform(iv.source);
+    const ivSafeIso = ivIsTrustedReg
+      ? resolveUpstreamUpdatedAt(toValidIso(iv.publishedAt), mergedCrawlIsos)
+      : null;
+    const sameHashIdx = mergedVersions.findIndex((ev) => ev.contentHash === iv.contentHash);
+    if (sameHashIdx >= 0) {
+      const ev = mergedVersions[sameHashIdx];
+      const evIsTrustedReg = isTrustedRegistryPlatform(ev.source);
+      const evSafeIso = evIsTrustedReg
+        ? resolveUpstreamUpdatedAt(toValidIso(ev.publishedAt), mergedCrawlIsos)
+        : null;
+      if (
+        ivSafeIso &&
+        (!evSafeIso || Date.parse(ivSafeIso) > Date.parse(evSafeIso))
+      ) {
+        mergedVersions[sameHashIdx] = {
+          ...ev,
+          source: iv.source,
+          publishedAt: new Date(ivSafeIso),
+          labelSource: iv.labelSource ?? ev.labelSource,
+        };
+      }
+      continue;
+    }
+    const exactExists = mergedVersions.some(
+      (ev) => ev.contentHash === iv.contentHash && ev.source === iv.source,
+    );
+    if (!exactExists) {
+      mergedVersions.push(iv);
+    }
+  }
   return {
     ...existing,
+    versions: mergedVersions,
     aliases: mergedAliases,
     package: existing.package ?? incoming.package,
     provenance: {

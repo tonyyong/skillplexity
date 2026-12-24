@@ -1,3 +1,4 @@
+import * as zlib from "node:zlib";
 import { Unzip, UnzipInflate } from "fflate";
 import { createHash } from "crypto";
 import type { PackageFile } from "../identity/types.js";
@@ -50,6 +51,12 @@ export function isNativeLibraryPath(relPath: string): boolean {
 
 export function isNodeModulesPath(relPath: string): boolean {
   return relPath.split("/").some((seg) => seg === "node_modules");
+}
+
+export function isNodeModulesScriptPath(rawName: string): boolean {
+  const clean = cleanArchiveRelPath(rawName);
+  if (!clean) return false;
+  return isNodeModulesPath(clean) && NODE_MODULES_SCRIPT_EXTS.has(extOf(clean));
 }
 
 export function isSuspiciousNodeModulesLoaderCode(text: string): { matched: boolean; reason: string } {
@@ -379,6 +386,7 @@ export function hashEntries(
   return { files, fileCount: files.length, totalBytes, skillMdSha256, skillMdContent, packageHash: computePackageHash(files), fuzzyHash, tokenCount };
 }
 
+const ZIP_LFH = 0x04034b50;
 const ZIP_EOCD = 0x06054b50;
 const ZIP_CDH = 0x02014b50;
 
@@ -389,29 +397,115 @@ function readU32(d: Uint8Array, o: number): number {
   return (d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] * 0x1000000)) >>> 0;
 }
 
-export function zipStat(buf: Uint8Array): { entries: number; totalUncompressed: number } | null {
+export function zipStat(
+  buf: Uint8Array,
+): {
+  entries: number;
+  totalUncompressed: number;
+  cdPathCounts?: Map<string, number>;
+  invalid?: boolean;
+  zip64?: boolean;
+} | null {
   if (buf.length < 22) return null;
-  const scanStart = Math.max(0, buf.length - 65536);
+  const scanStart = Math.max(0, buf.length - 65558);
   let eocd = -1;
+  let fallbackEocd = -1;
   for (let i = buf.length - 22; i >= scanStart; i--) {
-    if (readU32(buf, i) === ZIP_EOCD) { eocd = i; break; }
+    if (readU32(buf, i) !== ZIP_EOCD) continue;
+    const commentLen = readU16(buf, i + 20);
+    if (i + 22 + commentLen !== buf.length) continue;
+    if (fallbackEocd < 0) fallbackEocd = i;
+    const count = readU16(buf, i + 10);
+    if (count > 0 || i === 0) {
+      eocd = i;
+      break;
+    }
   }
+  if (eocd < 0) eocd = fallbackEocd;
   if (eocd < 0) return null;
+  const diskNum = readU16(buf, eocd + 4);
+  const cdDisk = readU16(buf, eocd + 6);
+  const diskEntries = readU16(buf, eocd + 8);
   const cdCount = readU16(buf, eocd + 10);
+  const cdSize = readU32(buf, eocd + 12);
   let off = readU32(buf, eocd + 16);
-  if (cdCount === 0xffff || off === 0xffffffff) {
-    return { entries: MAX_FILES + 1, totalUncompressed: MAX_TOTAL_DECOMPRESSED + 1 };
+  if (cdCount === 0xffff || cdSize === 0xffffffff || off === 0xffffffff) {
+    return { entries: 0, totalUncompressed: 0, invalid: true, zip64: true };
   }
+  let invalid = diskNum !== 0 || cdDisk !== 0 || cdCount !== diskEntries;
+  let zip64 = false;
+  if (off + cdSize > eocd) {
+    return { entries: 0, totalUncompressed: 0, invalid: true };
+  }
+  const cdEnd = off + cdSize;
   let entries = 0;
   let total = 0;
+  const cdPathCounts = new Map<string, number>();
+  const seenLocalOffsets = new Set<number>();
   for (let i = 0; i < cdCount; i++) {
-    if (off + 46 > buf.length) break;
-    if (readU32(buf, off) !== ZIP_CDH) break;
-    total += readU32(buf, off + 24);
+    if (off + 46 > cdEnd || readU32(buf, off) !== ZIP_CDH) {
+      return { entries, totalUncompressed: total, cdPathCounts, invalid: true, zip64 };
+    }
+    const flags = readU16(buf, off + 8);
+    const method = readU16(buf, off + 10);
+    if ((flags & 1) !== 0 || (method !== 0 && method !== 8)) {
+      invalid = true;
+    }
+    const compSize = readU32(buf, off + 20);
+    const uncompSize = readU32(buf, off + 24);
+    const nameLen = readU16(buf, off + 28);
+    const extraLen = readU16(buf, off + 30);
+    const commentLen = readU16(buf, off + 32);
+    const localHdrOff = readU32(buf, off + 42);
+    const nextOff = off + 46 + nameLen + extraLen + commentLen;
+    if (nextOff > cdEnd) {
+      return { entries, totalUncompressed: total, cdPathCounts, invalid: true, zip64 };
+    }
+    const rawName = Buffer.from(buf.subarray(off + 46, off + 46 + nameLen)).toString(
+      (flags & 0x0800) !== 0 ? "utf8" : "latin1",
+    );
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localHdrOff === 0xffffffff) {
+      zip64 = true;
+      invalid = true;
+    } else if (
+      seenLocalOffsets.has(localHdrOff) ||
+      localHdrOff + 30 > eocd ||
+      readU32(buf, localHdrOff) !== ZIP_LFH
+    ) {
+      invalid = true;
+    } else {
+      seenLocalOffsets.add(localHdrOff);
+      const lfhFlags = readU16(buf, localHdrOff + 6);
+      const lfhMethod = readU16(buf, localHdrOff + 8);
+      const lfhNameLen = readU16(buf, localHdrOff + 26);
+      if (
+        (lfhFlags & 1) !== 0 ||
+        (lfhMethod !== 0 && lfhMethod !== 8) ||
+        lfhMethod !== method ||
+        localHdrOff + 30 + lfhNameLen > eocd
+      ) {
+        invalid = true;
+      } else {
+        const lfhRawName = Buffer.from(
+          buf.subarray(localHdrOff + 30, localHdrOff + 30 + lfhNameLen),
+        ).toString((lfhFlags & 0x0800) !== 0 ? "utf8" : "latin1");
+        if (lfhRawName !== rawName) {
+          invalid = true;
+        }
+      }
+    }
+    if (!rawName.endsWith("/") && !rawName.endsWith("\\")) {
+      const clean = cleanArchiveRelPath(rawName);
+      if (clean) cdPathCounts.set(clean, (cdPathCounts.get(clean) ?? 0) + 1);
+    }
+    total += uncompSize;
     entries++;
-    off += 46 + readU16(buf, off + 28) + readU16(buf, off + 30) + readU16(buf, off + 32);
+    off = nextOff;
   }
-  return { entries, totalUncompressed: total };
+  if (off !== cdEnd) {
+    invalid = true;
+  }
+  return { entries, totalUncompressed: total, cdPathCounts, invalid, zip64 };
 }
 
 export interface BoundedUnzipOptions {
@@ -449,32 +543,46 @@ export function streamingUnzipBounded(
   });
 
   const stat = zipStat(buf);
-  if (!stat) return emptyResult(false);
-  if (stat.entries > maxFiles || stat.totalUncompressed > maxTotalBytes) {
+  const hasLeadingLfh = buf.length >= 4 && readU32(buf, 0) === ZIP_LFH;
+  if (!stat && !hasLeadingLfh) return emptyResult(false);
+  const statExceeded = stat ? stat.entries > maxFiles || stat.totalUncompressed > maxTotalBytes : false;
+  if (statExceeded && !stat?.zip64) {
     return emptyResult(true);
   }
+  const cdInvalid = !stat || Boolean(stat.invalid);
 
   const entries: Record<string, Uint8Array> = {};
   const allArchivePaths: string[] = [];
+  const allArchivePathSet = new Set<string>();
+  const localPathCounts = new Map<string, number>();
   const oversizedFiles: Array<{ rawName: string; size: number }> = [];
-  let seenFiles = 0;
+  let seenEntries = 0;
   let totalActual = 0;
   let exceededTotal = false;
   let abortedFileOversize = false;
   let inflateErrored = false;
+  let unsupportedLocalMethod = false;
 
   try {
     const uz = new Unzip((file) => {
       if (exceededTotal || abortedFileOversize || inflateErrored) return;
-      const clean = cleanArchiveRelPath(file.name);
-      if (clean) {
-        allArchivePaths.push(clean);
+      seenEntries += 1;
+      if (seenEntries > maxFiles) {
+        exceededTotal = true;
+        return;
       }
       const isDir = file.name.endsWith("/") || file.name.endsWith("\\");
+      const clean = cleanArchiveRelPath(file.name);
+      if (clean && !isDir) {
+        localPathCounts.set(clean, (localPathCounts.get(clean) ?? 0) + 1);
+        if (!allArchivePathSet.has(clean)) {
+          allArchivePathSet.add(clean);
+          allArchivePaths.push(clean);
+        }
+      }
       if (isDir) return;
-      seenFiles += 1;
-      if (seenFiles > maxFiles) {
-        exceededTotal = true;
+      if (file.compression !== 0 && file.compression !== 8) {
+        unsupportedLocalMethod = true;
         return;
       }
       if (opts.filter && !opts.filter(file.name)) return;
@@ -540,19 +648,116 @@ export function streamingUnzipBounded(
       const end = Math.min(off + chunkSize, buf.length);
       uz.push(buf.subarray(off, end), end >= buf.length);
     }
-    if (inflateErrored) return emptyResult(false);
-    const oversize = exceededTotal || (failOnFileOversize && abortedFileOversize);
+    let cdPathMismatch = stat ? seenEntries !== stat.entries : true;
+    if (!cdPathMismatch && stat?.cdPathCounts) {
+      if (stat.cdPathCounts.size !== localPathCounts.size) {
+        cdPathMismatch = true;
+      } else {
+        for (const [p, cnt] of stat.cdPathCounts) {
+          if (localPathCounts.get(p) !== cnt) {
+            cdPathMismatch = true;
+            break;
+          }
+        }
+      }
+    }
+    const finalExceededTotal = exceededTotal || statExceeded || Boolean(stat?.zip64);
+    const oversize = finalExceededTotal || (failOnFileOversize && abortedFileOversize);
+    const ok = !inflateErrored && !oversize && !cdPathMismatch && !cdInvalid && !unsupportedLocalMethod;
     return {
-      ok: !oversize,
+      ok,
       oversize,
       entries,
       allArchivePaths,
       oversizedFiles,
-      exceededTotal,
+      exceededTotal: finalExceededTotal,
     };
   } catch {
-    return emptyResult(false);
+    const finalExceededTotal = exceededTotal || statExceeded || Boolean(stat?.zip64);
+    return {
+      ok: false,
+      oversize: finalExceededTotal || (failOnFileOversize && abortedFileOversize),
+      entries,
+      allArchivePaths,
+      oversizedFiles,
+      exceededTotal: finalExceededTotal,
+    };
   }
+}
+
+export function verifyZipPayloadsWithZlib(
+  buf: Uint8Array,
+  maxTotalBytes = MAX_TOTAL_DECOMPRESSED,
+): { ok: boolean; exceededTotal: boolean } {
+  const scanStart = Math.max(0, buf.length - 65558);
+  let eocd = -1;
+  let fallbackEocd = -1;
+  for (let i = buf.length - 22; i >= scanStart; i--) {
+    if (readU32(buf, i) !== ZIP_EOCD) continue;
+    const commentLen = readU16(buf, i + 20);
+    if (i + 22 + commentLen !== buf.length) continue;
+    if (fallbackEocd < 0) fallbackEocd = i;
+    const count = readU16(buf, i + 10);
+    if (count > 0 || i === 0) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) eocd = fallbackEocd;
+  if (eocd < 0) return { ok: false, exceededTotal: false };
+  const cdCount = readU16(buf, eocd + 10);
+  const cdSize = readU32(buf, eocd + 12);
+  let off = readU32(buf, eocd + 16);
+  const cdEnd = off + cdSize;
+  if (cdCount > MAX_FILES || cdEnd > eocd) return { ok: false, exceededTotal: cdCount > MAX_FILES };
+  let totalActual = 0;
+  for (let i = 0; i < cdCount; i++) {
+    if (off + 46 > cdEnd || readU32(buf, off) !== ZIP_CDH) return { ok: false, exceededTotal: false };
+    const method = readU16(buf, off + 10);
+    const crc = readU32(buf, off + 16);
+    const compSize = readU32(buf, off + 20);
+    const uncompSize = readU32(buf, off + 24);
+    const nameLen = readU16(buf, off + 28);
+    const extraLen = readU16(buf, off + 30);
+    const commentLen = readU16(buf, off + 32);
+    const lfhOff = readU32(buf, off + 42);
+    const nextOff = off + 46 + nameLen + extraLen + commentLen;
+    if (nextOff > cdEnd || lfhOff + 30 > eocd || readU32(buf, lfhOff) !== ZIP_LFH) {
+      return { ok: false, exceededTotal: false };
+    }
+    const lfhNameLen = readU16(buf, lfhOff + 26);
+    const lfhExtraLen = readU16(buf, lfhOff + 28);
+    const dataOff = lfhOff + 30 + lfhNameLen + lfhExtraLen;
+    if (dataOff + compSize > eocd) return { ok: false, exceededTotal: false };
+    if (method !== 0 && method !== 8) return { ok: false, exceededTotal: false };
+    const comp = buf.subarray(dataOff, dataOff + compSize);
+    if (method === 0) {
+      if (compSize !== uncompSize) return { ok: false, exceededTotal: false };
+      totalActual += compSize;
+      if (totalActual > maxTotalBytes) return { ok: false, exceededTotal: true };
+      if (zlib.crc32(comp) !== crc) {
+        return { ok: false, exceededTotal: false };
+      }
+    } else {
+      const remaining = maxTotalBytes - totalActual;
+      if (remaining < 0 || uncompSize > remaining) {
+        return { ok: false, exceededTotal: true };
+      }
+      try {
+        const out = zlib.inflateRawSync(comp, { maxOutputLength: Math.max(1, remaining) });
+        totalActual += out.length;
+        if (totalActual > maxTotalBytes) return { ok: false, exceededTotal: true };
+        if (out.length !== uncompSize || zlib.crc32(out) !== crc) {
+          return { ok: false, exceededTotal: false };
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        return { ok: false, exceededTotal: code === "ERR_BUFFER_TOO_LARGE" };
+      }
+    }
+    off = nextOff;
+  }
+  return { ok: true, exceededTotal: false };
 }
 
 export type SafeUnzipResult =

@@ -69,6 +69,15 @@ export function isSuspiciousNodeModulesLoaderCode(text: string): { matched: bool
   return { matched: false, reason: "" };
 }
 
+export const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+export const MAX_COMPRESSED_BYTES = 20 * 1024 * 1024;
+
+export const MAX_TOTAL_DECOMPRESSED = 100 * 1024 * 1024;
+export const MAX_FILES = 5000;
+
+export const ZIP_DOWNLOAD_TIMEOUT_MS = 45_000;
+
 export function scanPreStripEntries(
   entries: Record<string, Uint8Array>,
   allArchivePaths: readonly string[],
@@ -204,15 +213,6 @@ export const KEEP_NOEXT = new Set([
   "gemfile", "rakefile", "procfile", "containerfile", "authors", "contributors",
   "codeowners", "dockerignore", "npmignore", "editorconfig", "env",
 ]);
-
-export const MAX_FILE_BYTES = 2 * 1024 * 1024;
-
-export const MAX_COMPRESSED_BYTES = 20 * 1024 * 1024;
-
-export const MAX_TOTAL_DECOMPRESSED = 100 * 1024 * 1024;
-export const MAX_FILES = 5000;
-
-export const ZIP_DOWNLOAD_TIMEOUT_MS = 45_000;
 
 export type ZipFetchResult =
   | { ok: true; buf: Uint8Array }

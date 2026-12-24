@@ -45,6 +45,7 @@ import {
   extractStaticFacts,
   filterUserFacingConfigEnvVars,
   isLowTrustMirrorUrl,
+  MAX_SECURITY_NOTE_CHARS,
   MAX_SUMMARY_CHARS,
   mergeNullableStars,
   readPackageAuditFromZip,
@@ -56,6 +57,7 @@ import {
   type SkillCardAnalysisScope,
 } from "../core/skill-card.js";
 import { countVisibleV4Objects, DEFAULT_V3_DB_PATH, DEMO_DB_PATH } from "../core/db.js";
+import type { PreStripSecurityEvidence } from "../crawlers/package.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
 import { canonicalizeGitHubUrlPath, extractSkillHubPair, repairV3Sources } from "./repair-sources.js";
@@ -354,6 +356,7 @@ interface VersionPayload {
   versionId: string;
   skill: CanonicalSkill;
   ext: ExtractedSkillPackage;
+  boundPackages: { zipPath: string; rootDir: string }[];
   legacySkillIds: string[];
   allSources: CanonicalSkill["provenance"]["sources"];
   isPrimary: boolean;
@@ -484,10 +487,19 @@ function buildVersionPayloads(
     const mergedSkillIds = new Set<string>(v.legacySkillIds);
     const mergedSources: CanonicalSkill["provenance"]["sources"] = [];
     const seenSrcKeys = new Set<string>();
+    const boundPackages: { zipPath: string; rootDir: string }[] = [];
+    const seenBoundPkgKeys = new Set<string>();
     for (const sid of v.legacySkillIds) {
       const s = skillsById.get(sid);
       if (!s) continue;
       mergedSkillIds.add(s.id);
+      if (s.package?.zipPath) {
+        const bpKey = `${s.package.zipPath}|${s.package.rootDir}`;
+        if (!seenBoundPkgKeys.has(bpKey)) {
+          seenBoundPkgKeys.add(bpKey);
+          boundPackages.push({ zipPath: s.package.zipPath, rootDir: s.package.rootDir });
+        }
+      }
       for (const src of s.provenance.sources) {
         const cleanUrl = canonicalizeGitHubUrlPath(src.url) ?? src.url;
         const sk = `${src.platform.toLowerCase()}|${cleanUrl}`;
@@ -519,6 +531,7 @@ function buildVersionPayloads(
       versionId: v.versionId,
       skill: chosen,
       ext,
+      boundPackages,
       legacySkillIds: [...mergedSkillIds],
       allSources: mergedSources,
       isPrimary: v.versionId === obj.primaryVersionId,
@@ -578,6 +591,7 @@ export function loadExistingV4Views(db: DatabaseSync): {
   byObjectId: Map<string, VersionRecordView>;
   knownCleanShasByObj: Map<string, Map<string, string>>;
   knownMdShasByObj: Map<string, Map<string, string>>;
+  knownSecurityByVerId: Map<string, string>;
 } {
   const objRows = db
     .prepare(
@@ -602,18 +616,21 @@ export function loadExistingV4Views(db: DatabaseSync): {
     }[];
 
   const allVerShas = db
-    .prepare("SELECT object_id, version_id, is_primary, clean_package_sha256, skill_md FROM object_versions ORDER BY is_primary DESC")
+    .prepare("SELECT object_id, version_id, is_primary, clean_package_sha256, skill_md, security_status FROM object_versions ORDER BY is_primary DESC")
     .all() as {
       object_id: string;
       version_id: string;
       is_primary: number;
       clean_package_sha256: string | null;
       skill_md: string;
+      security_status: string;
     }[];
 
   const knownCleanShasByObj = new Map<string, Map<string, string>>();
   const knownMdShasByObj = new Map<string, Map<string, string>>();
+  const knownSecurityByVerId = new Map<string, string>();
   for (const r of allVerShas) {
+    knownSecurityByVerId.set(r.version_id, r.security_status || "clean");
     if (r.clean_package_sha256) {
       const m = knownCleanShasByObj.get(r.object_id) ?? new Map<string, string>();
       if (!m.has(r.clean_package_sha256)) m.set(r.clean_package_sha256, r.version_id);
@@ -694,7 +711,145 @@ export function loadExistingV4Views(db: DatabaseSync): {
     byObjectId: new Map(views.map((v) => [v.objectId, v])),
     knownCleanShasByObj,
     knownMdShasByObj,
+    knownSecurityByVerId,
   };
+}
+
+const SECURITY_STATUS_RANK: Record<V4SecurityStatus, number> = {
+  clean: 0,
+  uninspected: 1,
+  suspicious: 2,
+};
+
+function parseV4SecurityStatus(raw: string | null | undefined): V4SecurityStatus {
+  return raw === "suspicious" || raw === "uninspected" ? raw : "clean";
+}
+
+function maxV4SecurityStatus(a: V4SecurityStatus, b: V4SecurityStatus): V4SecurityStatus {
+  return SECURITY_STATUS_RANK[a] >= SECURITY_STATUS_RANK[b] ? a : b;
+}
+
+function mergePreStripEvidences(
+  list: readonly (PreStripSecurityEvidence | null | undefined)[],
+): PreStripSecurityEvidence | null {
+  const items = list.filter((e): e is PreStripSecurityEvidence => Boolean(e));
+  if (items.length === 0) return null;
+  if (items.length === 1) return items[0];
+  const signals = new Set<string>();
+  const snippets: string[] = [];
+  const seenSnippets = new Set<string>();
+  const evidenceFiles = new Set<string>();
+  let scannedNodeModulesFiles = 0;
+  let skippedEntries = 0;
+  let incompleteReason: string | undefined;
+  let hasSuspicious = false;
+  let hasIncomplete = false;
+  for (const item of items) {
+    if (item.status === "suspicious") hasSuspicious = true;
+    else if (item.status === "incomplete") hasIncomplete = true;
+    for (const s of item.signals) signals.add(s);
+    for (const sn of item.snippets) {
+      if (!seenSnippets.has(sn) && snippets.length < 10) {
+        seenSnippets.add(sn);
+        snippets.push(sn);
+      }
+    }
+    for (const f of item.evidenceFiles) evidenceFiles.add(f);
+    scannedNodeModulesFiles += item.scannedNodeModulesFiles;
+    skippedEntries += item.skippedEntries;
+    incompleteReason ??= item.incompleteReason;
+  }
+  return {
+    status: hasSuspicious ? "suspicious" : hasIncomplete ? "incomplete" : "completed",
+    signals: [...signals].sort(),
+    snippets,
+    evidenceFiles: [...evidenceFiles].sort(),
+    scannedNodeModulesFiles,
+    skippedEntries,
+    ...(incompleteReason ? { incompleteReason } : {}),
+  };
+}
+
+function makeUnreadablePreStripEvidence(
+  reason: "archive_unreadable" | "archive_missing" = "archive_unreadable",
+): PreStripSecurityEvidence {
+  return {
+    status: "incomplete",
+    signals: [],
+    snippets: [],
+    evidenceFiles: [],
+    scannedNodeModulesFiles: 0,
+    skippedEntries: 0,
+    incompleteReason: reason,
+  };
+}
+
+function normalizeBoundRootDir(rootDir: string): string {
+  return rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+}
+
+function scanBoundArchivesPreStrip(
+  boundPackages: readonly { zipPath: string; rootDir: string }[],
+  pkgDir: string,
+  exclude?: { resolvedZip: string; rootDir: string } | null,
+): PreStripSecurityEvidence | null {
+  const evidences: PreStripSecurityEvidence[] = [];
+  const excludedRoot = exclude ? normalizeBoundRootDir(exclude.rootDir) : null;
+  for (const bp of boundPackages) {
+    const zp = resolvePackageZipFile(bp.zipPath, pkgDir);
+    if (
+      exclude &&
+      zp &&
+      zp === exclude.resolvedZip &&
+      normalizeBoundRootDir(bp.rootDir) === excludedRoot
+    ) {
+      continue;
+    }
+    if (!zp || !fs.existsSync(zp)) {
+      evidences.push(makeUnreadablePreStripEvidence("archive_missing"));
+      continue;
+    }
+    try {
+      evidences.push(readPackageAuditFromZip(zp, bp.rootDir).preStripEvidence);
+    } catch {
+      evidences.push(makeUnreadablePreStripEvidence("archive_unreadable"));
+    }
+  }
+  return mergePreStripEvidences(evidences);
+}
+
+function preStripEscalates(
+  ev: PreStripSecurityEvidence | null,
+  existingSec: V4SecurityStatus,
+): boolean {
+  if (!ev || existingSec === "suspicious") return false;
+  if (ev.status === "suspicious") return true;
+  if (ev.status === "incomplete" && existingSec === "clean") return true;
+  return false;
+}
+
+function formatPreStripSuspiciousNote(ev: PreStripSecurityEvidence): string {
+  const detail = ev.signals.length > 0 ? ev.signals.join(", ") : "pre_strip_anomaly";
+  return sanitizeCardText(`Flagged suspicious security signal (${detail}).`, MAX_SECURITY_NOTE_CHARS);
+}
+
+function mergeJsonWarnings(existingJson: string | null | undefined, incoming: readonly string[]): string {
+  const merged = new Set<string>();
+  if (existingJson) {
+    try {
+      const parsed = JSON.parse(existingJson) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string" && item.trim()) merged.add(item);
+        }
+      }
+    } catch {
+    }
+  }
+  for (const w of incoming) {
+    if (w.trim()) merged.add(w);
+  }
+  return JSON.stringify([...merged].sort());
 }
 
 function isCrossPlatformOrSameSlug(a: VersionRecordView, b: VersionRecordView): boolean {
@@ -781,9 +936,15 @@ export async function syncIncrementalObjects(opts: {
     db.close();
     throw new Error(`Target database ${dbPath} is not in v4-clean schema.`);
   }
+  const pkgDir = packagesDirPath();
   const corpusBefore = countVisibleV4Objects(db);
-  const { views: existingViews, byObjectId, knownCleanShasByObj, knownMdShasByObj } =
-    loadExistingV4Views(db);
+  const {
+    views: existingViews,
+    byObjectId,
+    knownCleanShasByObj,
+    knownMdShasByObj,
+    knownSecurityByVerId,
+  } = loadExistingV4Views(db);
 
   const existingInstallsByObj = new Map<string, number>();
   for (const row of db.prepare("SELECT object_id, installs FROM objects").all() as {
@@ -851,6 +1012,7 @@ export async function syncIncrementalObjects(opts: {
   let refreshedMetadata = 0;
   let skippedExcluded = 0;
   const candidates: Candidate[] = [];
+  const directVersionEscalations = new Map<string, PreStripSecurityEvidence[]>();
   const metadataRefreshes: {
     objectId: string;
     primaryMatchedVersionId: string;
@@ -961,24 +1123,28 @@ export async function syncIncrementalObjects(opts: {
       });
       const allMatched =
         versionMatches.length > 0 && versionMatches.every((m) => m.matchedVersionId !== null);
-      const hasRawArchivePreStripChange =
-        allMatched &&
-        versions.some((v) => {
-          const zp = v.ext.zipPath ? resolvePackageZipFile(v.ext.zipPath, pkgDir) : null;
-          if (!zp || !fs.existsSync(zp)) return false;
-          try {
-            const audit = readPackageAuditFromZip(zp, v.skill.package?.rootDir ?? "");
-            return audit.preStripEvidence.status !== "completed";
-          } catch {
-            return true;
-          }
-        });
+      const primaryMatch =
+        versionMatches.find((m) => m.v === primaryVer) ?? versionMatches[0];
+      const evidencesByMatchedVerId = new Map<string, PreStripSecurityEvidence[]>();
+      for (const { v, matchedVersionId } of versionMatches) {
+        if (!matchedVersionId) continue;
+        const ev = scanBoundArchivesPreStrip(v.boundPackages, pkgDir);
+        if (!ev) continue;
+        const list = evidencesByMatchedVerId.get(matchedVersionId) ?? [];
+        list.push(ev);
+        evidencesByMatchedVerId.set(matchedVersionId, list);
+      }
+      for (const [matchedVerId, evList] of evidencesByMatchedVerId) {
+        const merged = mergePreStripEvidences(evList);
+        const existingSec = parseV4SecurityStatus(knownSecurityByVerId.get(matchedVerId));
+        if (!merged || !preStripEscalates(merged, existingSec)) continue;
+        const list = directVersionEscalations.get(matchedVerId) ?? [];
+        list.push(merged);
+        directVersionEscalations.set(matchedVerId, list);
+      }
 
-      if (allMatched && !hasRawArchivePreStripChange) {
-        const primaryMatch =
-          versionMatches.find((m) => m.v === primaryVer)?.matchedVersionId ??
-          versionMatches[0].matchedVersionId ??
-          "";
+      if (allMatched) {
+        const primaryMatchId = primaryMatch.matchedVersionId ?? "";
         const freshDownloads = Math.max(
           obj.downloads,
           detMatch.target.downloads,
@@ -1050,7 +1216,7 @@ export async function syncIncrementalObjects(opts: {
         ) {
           metadataRefreshes.push({
             objectId: targetId,
-            primaryMatchedVersionId: primaryMatch,
+            primaryMatchedVersionId: primaryMatchId,
             incomingObjectId: obj.objectId,
             skillIds: allAliases,
             fingerprints: refreshFingerprints,
@@ -1092,7 +1258,7 @@ export async function syncIncrementalObjects(opts: {
     `[daily-v4] Delta check: ${candidates.length} new/changed objects (${skippedKnown} unchanged, ${metadataRefreshes.length} metadata updates, ${skippedExcluded} skipped via excluded_fingerprints).`,
   );
 
-  if (metadataRefreshes.length > 0) {
+  if (metadataRefreshes.length > 0 || directVersionEscalations.size > 0) {
     const selRefreshInfo = db.prepare(
       `SELECT o.primary_version_id, o.summary, v.skill_md, v.capabilities, v.expected_input, v.credentials, v.config_env_vars
        FROM objects o
@@ -1329,6 +1495,38 @@ export async function syncIncrementalObjects(opts: {
         }
         refreshedMetadata += 1;
       }
+      if (directVersionEscalations.size > 0) {
+        const selDirectVerSec = db.prepare(
+          "SELECT security_status, security_note, warnings FROM object_versions WHERE version_id = ?",
+        );
+        const updDirectVerSec = db.prepare(
+          "UPDATE object_versions SET security_status = ?, security_note = ?, warnings = ? WHERE version_id = ?",
+        );
+        for (const [verId, evList] of directVersionEscalations) {
+          const merged = mergePreStripEvidences(evList);
+          if (!merged) continue;
+          const row = selDirectVerSec.get(verId) as
+            | { security_status: string; security_note: string; warnings: string }
+            | undefined;
+          if (!row) continue;
+          const prevSec = parseV4SecurityStatus(row.security_status);
+          if (!preStripEscalates(merged, prevSec)) continue;
+          const nextSec: V4SecurityStatus =
+            merged.status === "suspicious" ? "suspicious" : maxV4SecurityStatus(prevSec, "uninspected");
+          const nextNote =
+            nextSec === "suspicious"
+              ? row.security_note.trim() || formatPreStripSuspiciousNote(merged)
+              : row.security_note;
+          const nextWarnings = mergeJsonWarnings(
+            row.warnings,
+            merged.status === "incomplete" || Boolean(merged.incompleteReason)
+              ? ["incomplete_pre_strip_inspection"]
+              : [],
+          );
+          updDirectVerSec.run(nextSec, nextNote, nextWarnings, verId);
+          knownSecurityByVerId.set(verId, nextSec);
+        }
+      }
       db.exec("COMMIT");
     } catch (err) {
       try {
@@ -1493,8 +1691,18 @@ export async function syncIncrementalObjects(opts: {
       package_source = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.package_source ELSE excluded.package_source END,
       scripts_count = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.scripts_count ELSE excluded.scripts_count END,
       has_manifest = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.has_manifest ELSE excluded.has_manifest END,
-      security_status = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.security_status ELSE excluded.security_status END,
-      security_note = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.security_note ELSE excluded.security_note END,
+      security_status = CASE
+        WHEN object_versions.security_status = 'suspicious' AND (excluded.clean_package_sha256 IS NULL OR object_versions.clean_package_sha256 IS NULL OR object_versions.clean_package_sha256 = excluded.clean_package_sha256) THEN 'suspicious'
+        WHEN excluded.security_status = 'suspicious' THEN 'suspicious'
+        WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.security_status
+        ELSE excluded.security_status
+      END,
+      security_note = CASE
+        WHEN object_versions.security_status = 'suspicious' AND (excluded.clean_package_sha256 IS NULL OR object_versions.clean_package_sha256 IS NULL OR object_versions.clean_package_sha256 = excluded.clean_package_sha256) THEN CASE WHEN trim(object_versions.security_note) != '' THEN object_versions.security_note ELSE excluded.security_note END
+        WHEN excluded.security_status = 'suspicious' THEN CASE WHEN trim(excluded.security_note) != '' THEN excluded.security_note ELSE object_versions.security_note END
+        WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.security_note
+        ELSE excluded.security_note
+      END,
       implementation_quality = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.implementation_quality ELSE excluded.implementation_quality END,
       doc_code_drift_note = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.doc_code_drift_note ELSE excluded.doc_code_drift_note END,
       mutation_scope = CASE WHEN (excluded.pipeline_meta = '{}' OR excluded.pipeline_meta = '') AND object_versions.pipeline_meta != '{}' THEN object_versions.mutation_scope ELSE excluded.mutation_scope END,
@@ -1522,6 +1730,9 @@ export async function syncIncrementalObjects(opts: {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const resetPrimaryVer = db.prepare("UPDATE object_versions SET is_primary = 0 WHERE object_id = ?");
+  const selVerSecurity = db.prepare(
+    "SELECT security_status, security_note, warnings, clean_package_sha256 FROM object_versions WHERE version_id = ?",
+  );
   const selObjSources = db.prepare(
     "SELECT id, version_id, platform, url, raw_id, downloads, stars, fetched_at FROM object_sources WHERE object_id = ?",
   );
@@ -1566,7 +1777,6 @@ export async function syncIncrementalObjects(opts: {
       AND lower(excluded_fingerprints.reason) NOT LIKE '%opt-out%')`,
   );
 
-  const pkgDir = packagesDirPath();
   const referencedZipRealpaths = new Set<string>();
   for (const row of db
     .prepare("SELECT DISTINCT zip_key FROM object_versions WHERE zip_key IS NOT NULL")
@@ -1608,6 +1818,7 @@ export async function syncIncrementalObjects(opts: {
     targetObjectId: string;
     isCrossPlatformMerge: boolean;
     decisionNewerHint?: "a_newer" | "b_newer" | "same_or_unclear";
+    secondaryPreStripByVerId: Map<string, PreStripSecurityEvidence>;
   }
 
   for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
@@ -1688,17 +1899,45 @@ export async function syncIncrementalObjects(opts: {
         return;
       }
 
+      const secondaryPreStripByVerId = new Map<string, PreStripSecurityEvidence>();
+      const sameHashSiblingPreStrips: PreStripSecurityEvidence[] = [];
+      const extraPrimaryBoundPreStrip = scanBoundArchivesPreStrip(pv.boundPackages, pkgDir, {
+        resolvedZip: localZip,
+        rootDir: pv.skill.package?.rootDir ?? "",
+      });
+      if (extraPrimaryBoundPreStrip) {
+        sameHashSiblingPreStrips.push(extraPrimaryBoundPreStrip);
+      }
+      for (const v of c.versions) {
+        if (v === pv) continue;
+        const sev = scanBoundArchivesPreStrip(v.boundPackages, pkgDir);
+        if (!sev) continue;
+        secondaryPreStripByVerId.set(v.versionId, sev);
+        if (
+          pv.cleanPackageSha256 &&
+          v.cleanPackageSha256 &&
+          v.cleanPackageSha256 === pv.cleanPackageSha256
+        ) {
+          sameHashSiblingPreStrips.push(sev);
+        }
+      }
+
+      const mergedPrimaryPreStrip = mergePreStripEvidences([
+        preStripEvidence,
+        ...sameHashSiblingPreStrips,
+      ]);
+
       const effectivePreStripEvidence =
-        preStripEvidence &&
+        mergedPrimaryPreStrip &&
         pv.ext.packageCompleteness !== "complete" &&
-        preStripEvidence.status === "completed"
+        mergedPrimaryPreStrip.status === "completed"
           ? {
-              ...preStripEvidence,
+              ...mergedPrimaryPreStrip,
               status: "incomplete" as const,
               incompleteReason:
                 pv.skill.package?.incompleteReason ?? `package_${pv.ext.packageCompleteness}`,
             }
-          : preStripEvidence;
+          : mergedPrimaryPreStrip;
 
       const detLang = detectSkillLanguage(c.obj.name, pv.ext.skillMd);
       const { staticFacts, promptContext } = extractStaticFacts({
@@ -1824,6 +2063,7 @@ export async function syncIncrementalObjects(opts: {
           hasInspectedScripts,
           targetObjectId: c.deterministicTargetId ?? c.obj.objectId,
           isCrossPlatformMerge: c.deterministicTargetId !== null,
+          secondaryPreStripByVerId,
         });
       } catch (err) {
         if (isGeminiSafetyBlock(err)) {
@@ -2009,6 +2249,7 @@ export async function syncIncrementalObjects(opts: {
           isCrossPlatformMerge,
           decisionNewerHint,
           hasInspectedScripts,
+          secondaryPreStripByVerId,
         } = entry;
 
         const excludedNow = isVersionSetExcluded(c.obj.objectId, targetObjectId, c.versions, liveExclusions, c.obj.legacySkillIds);
@@ -2158,7 +2399,50 @@ export async function syncIncrementalObjects(opts: {
             : secondaryScriptsCount > 0
               ? "uninspected"
               : "no_code";
-          const versionSecurityStatus: V4SecurityStatus = v.isPrimary ? finalSecurityStatus : "uninspected";
+          const secPreStrip = v.isPrimary ? null : (secondaryPreStripByVerId.get(v.versionId) ?? null);
+          const rawVersionSecurityStatus: V4SecurityStatus = v.isPrimary
+            ? finalSecurityStatus
+            : secPreStrip?.status === "suspicious"
+              ? "suspicious"
+              : "uninspected";
+          const rawVersionSecurityNote = v.isPrimary
+            ? extracted.securityNote
+            : secPreStrip?.status === "suspicious"
+              ? formatPreStripSuspiciousNote(secPreStrip)
+              : "";
+          const rawVersionWarnings = v.isPrimary
+            ? warnings
+            : secPreStrip && (secPreStrip.status === "incomplete" || Boolean(secPreStrip.incompleteReason))
+              ? ["incomplete_pre_strip_inspection", "secondary_version_uninspected"]
+              : ["secondary_version_uninspected"];
+
+          const existingVerSec = selVerSecurity.get(v.versionId) as
+            | { security_status: string; security_note: string; warnings: string; clean_package_sha256: string | null }
+            | undefined;
+          const samePackageDigest =
+            existingVerSec !== undefined &&
+            (!v.cleanPackageSha256 ||
+              !existingVerSec.clean_package_sha256 ||
+              existingVerSec.clean_package_sha256 === v.cleanPackageSha256);
+          const prevSecStatus = samePackageDigest
+            ? parseV4SecurityStatus(existingVerSec.security_status)
+            : "clean";
+          const versionSecurityStatus: V4SecurityStatus = samePackageDigest
+            ? maxV4SecurityStatus(prevSecStatus, rawVersionSecurityStatus)
+            : rawVersionSecurityStatus;
+          const versionSecurityNote =
+            versionSecurityStatus === "suspicious"
+              ? rawVersionSecurityStatus === "suspicious" && rawVersionSecurityNote.trim()
+                ? rawVersionSecurityNote
+                : samePackageDigest && existingVerSec.security_note.trim()
+                  ? existingVerSec.security_note
+                  : rawVersionSecurityNote.trim() ||
+                    "Flagged suspicious behavior during security audit (review instructions and scripts carefully before installing)."
+              : "";
+          const versionWarningsJson =
+            samePackageDigest && versionSecurityStatus !== rawVersionSecurityStatus
+              ? mergeJsonWarnings(existingVerSec.warnings, rawVersionWarnings)
+              : JSON.stringify(rawVersionWarnings);
           const rawZipKey = v.ext.zipPath ? toGcsObjectKey(v.ext.zipPath) : null;
           const zipKey =
             rawZipKey && verifiedVersionZipKeys.has(versionZipVerificationKey(targetObjectId, v.versionId, rawZipKey))
@@ -2198,12 +2482,12 @@ export async function syncIncrementalObjects(opts: {
             secondaryScriptsCount,
             v.isPrimary && staticFacts.hasManifest ? 1 : 0,
             versionSecurityStatus,
-            v.isPrimary ? extracted.securityNote : "",
+            versionSecurityNote,
             versionImplQuality,
             v.isPrimary ? extracted.docCodeDriftNote : "",
             v.isPrimary ? extracted.mutationScope : "unverified",
             v.isPrimary ? extracted.liveTrading : "unverified",
-            JSON.stringify(v.isPrimary ? warnings : ["secondary_version_uninspected"]),
+            versionWarningsJson,
             extracted.accessTier,
             JSON.stringify(v.isPrimary ? extracted.credentials : []),
             JSON.stringify(v.isPrimary ? mergedConfigEnvVars : []),

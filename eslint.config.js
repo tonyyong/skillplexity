@@ -31,6 +31,10 @@ export default tseslint.config(
     rules: {
       "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/no-use-before-define": [
+        "error",
+        { functions: false, classes: false, variables: true, typedefs: false },
+      ],
       "@typescript-eslint/restrict-template-expressions": [
         "warn",
         { allowNumber: true, allowAny: true },

@@ -10,7 +10,7 @@ Base URL (production): `https://skillplexity.com`
 ## 1. Health & Corpus Metadata
 
 ### `GET /health`
-Returns server readiness, object count, hybrid search state, public file-inspection status, whether optional remote package storage is configured, and cold-start time.
+Returns server readiness, cached visible object count, hybrid search configuration and warm-up state (`hybridSearchReady` indicates a Gemini client is configured; `hybridSearchWarmed` flips to `true` once the lazy in-memory hybrid index has been built on first admitted search), public file-inspection status, whether optional remote package storage is configured, and cold-start time.
 
 ```json
 {
@@ -18,9 +18,10 @@ Returns server readiness, object count, hybrid search state, public file-inspect
   "engine": "skill-library-v4",
   "objects": 9314,
   "hybridSearchReady": true,
+  "hybridSearchWarmed": false,
   "fileInspectionEnabled": false,
   "packageStorageConfigured": false,
-  "startupMs": 42
+  "startupMs": 4
 }
 ```
 

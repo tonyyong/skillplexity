@@ -44,7 +44,7 @@ Override the database location at runtime with `SKILLS_DB_PATH=/path/to/skills-v
 
 ## 3. Docker Build & Self-Hosting
 
-The repository root `Dockerfile` uses `node:24-bookworm-slim` (built-in `node:sqlite`, zero C++ build toolchain required) and defaults `ENABLE_FILE_INSPECTION=false` so public containers never stream or unzip third-party companion files from storage (while still previewing the primary skill document and directory structure from SQLite).
+The repository root `Dockerfile` uses a multi-stage `node:24-bookworm-slim` build (built-in `node:sqlite`, zero C++ build toolchain required) that precompiles `src/` into `dist/` via `npm run build` (`tsconfig.build.json`) and launches `node dist/server/index.js` directly with zero runtime TypeScript transpilation overhead. The server binds immediately with lazy single-flight hybrid search warm-up on the first admitted search request, and defaults `ENABLE_FILE_INSPECTION=false` so public containers never stream or unzip third-party companion files from storage (while still previewing the primary skill document and directory structure from SQLite).
 
 > Before building a container image with a locally updated `data/corpus/skills-v3.db`, ensure the SQLite database is checkpointed out of WAL mode (`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;`) so it can be opened read-only inside immutable container layers.
 

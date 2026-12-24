@@ -12,6 +12,7 @@
     "url": "https://github.com/tonyyong/skillplexity.git"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "dev": "tsx src/server/index.ts",
     "start": "tsx src/server/index.ts",
     "refresh": "tsx src/pipeline/daily-refresh.ts",

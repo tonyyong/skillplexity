@@ -3,6 +3,12 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import { formatEmbeddingDocument } from "./gemini-client.js";
+import {
+  distillSkillMd,
+  MAX_DISTILL_RAW_INPUT_CHARS,
+  MAX_EMBEDDING_SKILL_MD_CHARS,
+  MAX_STAGE2_SKILL_MD_CHARS,
+} from "./markdown-distill.js";
 import { tokenizeForFts, type SearchDocumentSummary } from "./search-engine.js";
 import {
   capCardRuntimeArrays,
@@ -25,7 +31,6 @@ import {
   sanitizeQuickStartHint,
   SKILL_CARD_SCHEMA_VERSION,
   SYSTEM_POSIX_ENV_VARS,
-  truncateAtWordBoundary,
   type ExternalDependencies,
   type SkillCardAccessTier,
   type SkillCardAnalysisScope,
@@ -271,7 +276,10 @@ export const EMBEDDING_BYTE_LENGTH = 772;
 
 const tableColumnsCache = new WeakMap<DatabaseSync, Map<string, Set<string>>>();
 
-export function getV4TableColumns(db: DatabaseSync, tableName: "objects" | "object_versions"): Set<string> {
+export function getV4TableColumns(
+  db: DatabaseSync,
+  tableName: "objects" | "object_versions" | "object_sources",
+): Set<string> {
   let dbMap = tableColumnsCache.get(db);
   if (!dbMap) {
     dbMap = new Map();
@@ -1181,319 +1189,19 @@ export function computeObjectStars(
   return maxGithubStars > 0 ? maxGithubStars : maxFallbackStars;
 }
 
-const SKIP_DISTILL_HEADING_RE =
-  /^(?:(?:install(?:ation|ing)?|setup|prerequisites?|requirements?|getting\s+started|quick\s*start|changelog|version\s+history|license|contributing|credits|acknowledgments?|disclaimer|macos|linux|windows|pip|npm|homebrew)\b|(?:\u5b89\u88c5|\u73af\u5883\u914d\u7f6e|\u4f9d\u8d56|\u524d\u7f6e\u6761\u4ef6|\u66f4\u65b0\u65e5\u5fd7|\u8bb8\u53ef\u8bc1|\u514d\u8d23\u58f0\u660e))/i;
-const GENERIC_OUTLINE_HEADING_RE =
-  /^(?:(?:overview|introduction|intro|about|usage|description|summary|purpose|process|notes?|examples?|faq|references?|when\s+to\s+use|how\s+it\s+works)\b|(?:\u7b80\u4ecb|\u6982\u8ff0|\u4f7f\u7528\u65b9\u6cd5|\u8bf4\u660e|\u6ce8\u610f\u4e8b\u9879|\u793a\u4f8b|\u53c2\u8003))/i;
-const DISCLAIMER_LINE_RE = /^>?\s*\*{0,2}(?:disclaimer|legal\s+notice|not\s+financial\s+advice|\u514d\u8d23\u58f0\u660e)\*{0,2}\s*[:\uff1a]/i;
+export {
+  distillSkillMd,
+  MAX_DISTILL_RAW_INPUT_CHARS,
+  MAX_EMBEDDING_SKILL_MD_CHARS,
+  MAX_STAGE2_SKILL_MD_CHARS,
+};
 
-export const MAX_EMBEDDING_SKILL_MD_CHARS = 5000;
-export const MAX_STAGE2_SKILL_MD_CHARS = 300;
-export const MAX_DISTILL_RAW_INPUT_CHARS = 300_000;
-const MAX_DISTILL_SECTIONS = 80;
-
-interface DistilledSection {
-  heading: string | null;
-  level: number;
-  body: string;
-}
-
-function stripMarkdownMediaAndLinks(input: string): string {
-  const out: string[] = [];
-  const stack: { outIndex: number; isImage: boolean }[] = [];
-  let noCloseParenUntil = -1;
-  let i = 0;
-  const n = input.length;
-
-  while (i < n) {
-    const ch = input[i];
-    if (ch === "\n") {
-      stack.length = 0;
-      out.push(ch);
-      i += 1;
-      continue;
-    }
-    if (ch === "!" && i + 1 < n && input[i + 1] === "[") {
-      stack.push({ outIndex: out.length, isImage: true });
-      out.push("!", "[");
-      i += 2;
-      continue;
-    }
-    if (ch === "[") {
-      stack.push({ outIndex: out.length, isImage: false });
-      out.push("[");
-      i += 1;
-      continue;
-    }
-    if (ch === "]" && i + 1 < n && input[i + 1] === "(" && stack.length > 0) {
-      if (i < noCloseParenUntil) {
-        stack.pop();
-        out.push("]");
-        i += 1;
-        continue;
-      }
-      let closeIdx = -1;
-      let lineEnd = n;
-      for (let j = i + 2; j < n; j += 1) {
-        const cj = input[j];
-        if (cj === ")") {
-          closeIdx = j;
-          break;
-        }
-        if (cj === "\n") {
-          lineEnd = j;
-          break;
-        }
-      }
-      if (closeIdx === -1) {
-        noCloseParenUntil = lineEnd;
-        stack.pop();
-        out.push("]");
-        i += 1;
-        continue;
-      }
-      const top = stack.pop();
-      if (!top) {
-        out.push("]");
-        i += 1;
-        continue;
-      }
-      const urlPart = input.slice(i + 2, closeIdx).trim();
-      if (top.isImage) {
-        out.length = top.outIndex;
-      } else if (/^https?:\/\//i.test(urlPart)) {
-        const label = out.slice(top.outIndex + 1).join("");
-        out.length = top.outIndex;
-        if (label) out.push(label);
-      } else {
-        out.push(input.slice(i, closeIdx + 1));
-      }
-      i = closeIdx + 1;
-      continue;
-    }
-    out.push(ch);
-    i += 1;
-  }
-
-  return out.join("");
-}
-
-function splitCleanSections(skillMd: string): DistilledSection[] {
-  const bounded =
-    skillMd.length > MAX_DISTILL_RAW_INPUT_CHARS ? skillMd.slice(0, MAX_DISTILL_RAW_INPUT_CHARS) : skillMd;
-  let text = bounded.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-  text = text.replace(/```[\s\S]*?```/g, "\n");
-  text = stripMarkdownMediaAndLinks(text);
-  text = text.replace(/https?:\/\/\S+/g, "");
-  text = text.replace(/<[^>]{1,120}>/g, " ");
-
-  const sections: DistilledSection[] = [];
-  let current: DistilledSection = { heading: null, level: 0, body: "" };
-  let skipLevel: number | null = null;
-  const bodyLines: string[] = [];
-
-  const flush = (): void => {
-    const body = bodyLines.join(" ").replace(/\s+/g, " ").trim();
-    bodyLines.length = 0;
-    if (current.heading || body) {
-      sections.push({ heading: current.heading, level: current.level, body });
-    }
-  };
-
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const hm = /^(#{1,3})\s+(.+)$/.exec(line);
-    if (hm) {
-      const level = hm[1].length;
-      const title = hm[2].replace(/[*`#_]/g, "").replace(/\s+/g, " ").trim();
-      if (skipLevel !== null && level > skipLevel) {
-        continue;
-      }
-      flush();
-      if (SKIP_DISTILL_HEADING_RE.test(title)) {
-        skipLevel = level;
-        current = { heading: null, level: 0, body: "" };
-      } else {
-        skipLevel = null;
-        current = { heading: title, level, body: "" };
-      }
-      continue;
-    }
-    if (skipLevel !== null) continue;
-    if (DISCLAIMER_LINE_RE.test(line)) continue;
-    if (/^\|[\s:|-]+\|$/.test(line)) continue;
-    if (/^[-*_]{3,}$/.test(line)) continue;
-    const cleanedLine = line.replace(/^>\s*/, "").replace(/^[-*+]\s+/, "").replace(/\|/g, " ").replace(/\s+/g, " ").trim();
-    if (cleanedLine) bodyLines.push(cleanedLine);
-  }
-  flush();
-  return sections;
-}
-
-function splitSentences(text: string): string[] {
-  if (!text) return [];
-  const raw = text.split(/(?<=[.!?\u3002\uff01\uff1f])\s+|(?<=[\u3002\uff01\uff1f])/);
-  return raw.map((s) => s.trim()).filter((s) => s.length > 0);
-}
-
-function takeSentencesUpTo(text: string, budget: number): string {
-  if (budget <= 0 || !text) return "";
-  if (text.length <= budget) return text;
-  const sentences = splitSentences(text);
-  const kept: string[] = [];
-  let used = 0;
-  for (const s of sentences) {
-    const addLen = kept.length > 0 ? s.length + 1 : s.length;
-    if (used + addLen <= budget) {
-      kept.push(s);
-      used += addLen;
-    } else if (kept.length === 0) {
-      return truncateAtWordBoundary(s, budget);
-    } else {
-      break;
-    }
-  }
-  return kept.join(" ");
-}
-
-export function distillSkillMd(skillMd: string, maxChars = MAX_EMBEDDING_SKILL_MD_CHARS): string {
-  if (!skillMd || maxChars <= 0) return "";
-  const sections = splitCleanSections(skillMd);
-  if (sections.length === 0) return "";
-
-  const fullFormatted = sections
-    .map((s) => {
-      if (s.heading && s.body) return `${"#".repeat(Math.max(1, s.level))} ${s.heading}\n${s.body}`;
-      if (s.heading) return `${"#".repeat(Math.max(1, s.level))} ${s.heading}`;
-      return s.body;
-    })
-    .join("\n\n")
-    .trim();
-
-  if (fullFormatted.length <= maxChars) {
-    return fullFormatted;
-  }
-
-  if (maxChars <= 600) {
-    const flatText = sections.map((s) => s.body).filter(Boolean).join(" ");
-    if (maxChars < 24) {
-      return truncateAtWordBoundary(flatText || fullFormatted, maxChars);
-    }
-
-    const collectHeadings = (skipGeneric: boolean): string[] => {
-      const seenHeadings = new Set<string>();
-      const out: string[] = [];
-      for (const s of sections) {
-        if (!s.heading) continue;
-        if (skipGeneric && s.level === 1 && out.length === 0 && sections.length > 1) continue;
-        if (skipGeneric && GENERIC_OUTLINE_HEADING_RE.test(s.heading)) continue;
-        const norm = s.heading.toLowerCase();
-        if (seenHeadings.has(norm)) continue;
-        seenHeadings.add(norm);
-        out.push(s.heading);
-      }
-      return out;
-    };
-
-    const outlineHeadings = collectHeadings(true);
-    const effectiveHeadings = outlineHeadings.length > 0 ? outlineHeadings : collectHeadings(false);
-
-    if (effectiveHeadings.length > 0) {
-      const prefix = "Topics: ";
-      const outlineBudget = Math.max(prefix.length + 1, Math.floor(maxChars * 0.58));
-      const picked: string[] = [];
-      let outlineUsed = prefix.length;
-      for (const h of effectiveHeadings) {
-        const piece = picked.length > 0 ? `; ${h}` : h;
-        if (outlineUsed + piece.length <= outlineBudget) {
-          picked.push(h);
-          outlineUsed += piece.length;
-        } else if (picked.length === 0) {
-          const trunc = truncateAtWordBoundary(h, outlineBudget - prefix.length);
-          if (trunc) picked.push(trunc);
-          break;
-        }
-      }
-      const outlinePart = picked.length > 0 ? `${prefix}${picked.join("; ")}` : "";
-      const bodyBudget = maxChars - outlinePart.length - (outlinePart ? 3 : 0);
-      const firstBody = sections.find((s) => s.body.length >= 20)?.body ?? sections.find((s) => s.body)?.body ?? "";
-      const bodyPart = bodyBudget >= 30 && firstBody ? takeSentencesUpTo(firstBody, bodyBudget) : "";
-      const combined = outlinePart && bodyPart ? `${outlinePart} | ${bodyPart}` : outlinePart || bodyPart;
-      if (combined) {
-        return combined.length <= maxChars ? combined : truncateAtWordBoundary(combined, maxChars);
-      }
-    }
-
-    const fallback = flatText || fullFormatted;
-    const taken = takeSentencesUpTo(fallback, maxChars);
-    return taken.length <= maxChars ? taken : truncateAtWordBoundary(taken, maxChars);
-  }
-
-  const cappedSections = sections.slice(0, MAX_DISTILL_SECTIONS);
-  const headingCap = Math.floor(maxChars * 0.35);
-  let headingChars = 0;
-  const keptHeadings: (string | null)[] = cappedSections.map((s) => {
-    if (!s.heading) return null;
-    const hLine = `${"#".repeat(Math.max(1, s.level))} ${s.heading}`;
-    if (headingChars + hLine.length + 2 <= headingCap) {
-      headingChars += hLine.length + 2;
-      return hLine;
-    }
-    return null;
-  });
-
-  const MIN_BODY_CHARS_PER_SECTION = 40;
-  const maxBodySections = Math.max(1, Math.floor((maxChars - headingChars) / MIN_BODY_CHARS_PER_SECTION));
-  const nonEmptyBodyIndices = cappedSections
-    .map((s, i) => (s.body.length > 0 ? i : -1))
-    .filter((i) => i >= 0)
-    .slice(0, maxBodySections);
-  const bodySet = new Set<number>(nonEmptyBodyIndices);
-  const bodyAlloc = new Array<number>(cappedSections.length).fill(0);
-  const activeSectionCount = cappedSections.filter((_, i) => Boolean(keptHeadings[i]) || bodySet.has(i)).length;
-  const separatorOverhead = Math.min(Math.floor(maxChars * 0.15), Math.max(0, activeSectionCount - 1) * 2);
-  let remaining = Math.max(0, maxChars - headingChars - separatorOverhead);
-
-  if (nonEmptyBodyIndices.length > 0 && remaining > 0) {
-    const active = new Set<number>(nonEmptyBodyIndices);
-    while (active.size > 0 && remaining > 0) {
-      let totalWeight = 0;
-      for (const idx of active) {
-        totalWeight += idx === 0 ? 1.5 : 1;
-      }
-      let allocatedAny = false;
-      for (const idx of [...active]) {
-        const w = idx === 0 ? 1.5 : 1;
-        const share = Math.max(1, Math.floor((remaining * w) / totalWeight));
-        const need = cappedSections[idx].body.length - bodyAlloc[idx];
-        const give = Math.min(need, share, remaining);
-        if (give > 0) {
-          bodyAlloc[idx] += give;
-          remaining -= give;
-          allocatedAny = true;
-        }
-        if (bodyAlloc[idx] >= cappedSections[idx].body.length) {
-          active.delete(idx);
-        }
-      }
-      if (!allocatedAny) break;
-    }
-  }
-
-  const outParts: string[] = [];
-  for (let i = 0; i < cappedSections.length; i += 1) {
-    const h = keptHeadings[i];
-    const b = bodyAlloc[i] > 0 ? takeSentencesUpTo(cappedSections[i].body, bodyAlloc[i]) : "";
-    if (h && b) outParts.push(`${h}\n${b}`);
-    else if (h) outParts.push(h);
-    else if (b) outParts.push(b);
-  }
-  const assembled = outParts.join("\n\n").trim();
-  if (!assembled) {
-    return truncateAtWordBoundary(fullFormatted, maxChars);
-  }
-  return assembled.length <= maxChars ? assembled : truncateAtWordBoundary(assembled, maxChars);
+export function visibleV4ObjectWhere(db: DatabaseSync): string {
+  const verCols = getV4TableColumns(db, "object_versions");
+  const secClause = verCols.has("security_status")
+    ? "COALESCE(v.security_status, 'clean') != 'suspicious' AND "
+    : "";
+  return `${secClause}COALESCE(v.implementation_quality, '') != 'stub_or_mock'`;
 }
 
 export function buildV4EmbeddingDocument(input: {
@@ -1539,7 +1247,114 @@ export function buildV4EmbeddingDocument(input: {
   return formatEmbeddingDocument(input.name, lines.join("\n"));
 }
 
-export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[] {
+interface V4SearchDocRow {
+  row_id?: number;
+  object_id: string;
+  primary_version_id: string;
+  name: string;
+  summary: string;
+  language: string;
+  downloads: number;
+  stars: number;
+  last_updated: string;
+  published_at: string;
+  root_dir: string;
+  embedding: Uint8Array;
+  execution_mode: string;
+  data_input: string;
+  scripts_count: number;
+  security_status: string;
+  implementation_quality: string;
+  live_trading: string;
+  access_tier: string;
+  markets: string;
+  asset_classes: string;
+  investment_philosophy: string;
+  data_providers: string;
+  expected_input: string;
+  capabilities: string;
+  limitations: string;
+  credentials: string;
+  config_env_vars: string;
+  skill_md?: string;
+  entry_path: string;
+}
+
+interface V4SearchSourceLite {
+  versionId: string | null;
+  platform: string;
+  url: string;
+  rawId?: string;
+  author?: string;
+  stars: number | null;
+  downloads?: number;
+  fetchedAt: string | null;
+}
+
+function loadV4SearchSources(
+  db: DatabaseSync,
+  lean: boolean,
+): Map<string, V4SearchSourceLite[]> {
+  const srcCols = getV4TableColumns(db, "object_sources");
+  const srcStarsExpr = srcCols.has("stars") ? "stars" : "NULL AS stars";
+  const sourcesByObj = new Map<string, V4SearchSourceLite[]>();
+  if (lean) {
+    const srcRows = db
+      .prepare(`SELECT object_id, version_id, platform, url, ${srcStarsExpr}, fetched_at FROM object_sources`)
+      .all() as {
+        object_id: string;
+        version_id: string | null;
+        platform: string;
+        url: string;
+        stars: number | null;
+        fetched_at: string | null;
+      }[];
+    for (const s of srcRows) {
+      const arr = sourcesByObj.get(s.object_id) ?? [];
+      arr.push({
+        versionId: s.version_id,
+        platform: s.platform,
+        url: s.url,
+        stars: s.stars,
+        fetchedAt: s.fetched_at,
+      });
+      sourcesByObj.set(s.object_id, arr);
+    }
+  } else {
+    const srcRows = db
+      .prepare(
+        `SELECT object_id, version_id, platform, url, raw_id, author, ${srcStarsExpr}, downloads, fetched_at FROM object_sources`,
+      )
+      .all() as {
+        object_id: string;
+        version_id: string | null;
+        platform: string;
+        url: string;
+        raw_id: string;
+        author: string;
+        stars: number | null;
+        downloads: number;
+        fetched_at: string | null;
+      }[];
+    for (const s of srcRows) {
+      const arr = sourcesByObj.get(s.object_id) ?? [];
+      arr.push({
+        versionId: s.version_id,
+        platform: s.platform,
+        url: s.url,
+        rawId: s.raw_id,
+        author: s.author,
+        stars: s.stars,
+        downloads: s.downloads,
+        fetchedAt: s.fetched_at,
+      });
+      sourcesByObj.set(s.object_id, arr);
+    }
+  }
+  return sourcesByObj;
+}
+
+function buildV4SearchSelectSql(db: DatabaseSync, lean: boolean, keyset: boolean): string {
   const objCols = getV4TableColumns(db, "objects");
   const verCols = getV4TableColumns(db, "object_versions");
   const starsExpr = objCols.has("stars") ? "o.stars" : "0 AS stars";
@@ -1547,131 +1362,69 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
   const expectedInputExpr = verCols.has("expected_input") ? "v.expected_input" : "''";
   const liveTradingExpr = verCols.has("live_trading") ? "v.live_trading" : "'none'";
   const secStatusExpr = verCols.has("security_status") ? "v.security_status" : "'clean'";
+  const rowidCol = keyset ? "o.rowid AS row_id, " : "";
+  const whereParts: string[] = [];
+  if (keyset) whereParts.push("(? = 0 OR o.rowid > ?)");
+  if (lean) whereParts.push(visibleV4ObjectWhere(db));
+  const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
+  const tail = keyset ? "ORDER BY o.rowid ASC LIMIT ?" : "";
 
-  const rows = db
-    .prepare(
-      `SELECT o.object_id, o.primary_version_id, o.name, o.summary, o.language, o.downloads, ${starsExpr}, o.last_updated, o.embedding,
+  return `SELECT ${rowidCol}o.object_id, o.primary_version_id, o.name, o.summary, o.language, o.downloads, ${starsExpr}, o.last_updated, o.embedding,
               v.published_at, v.root_dir, v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
               ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
               ${philExpr} AS investment_philosophy,
               v.data_providers, ${expectedInputExpr} AS expected_input, v.capabilities, v.limitations, v.credentials, v.config_env_vars,
               v.skill_md, v.entry_path
        FROM objects o
-       JOIN object_versions v ON v.version_id = o.primary_version_id`,
-    )
-    .all() as {
-      object_id: string;
-      primary_version_id: string;
-      name: string;
-      summary: string;
-      language: string;
-      downloads: number;
-      stars: number;
-      last_updated: string;
-      published_at: string;
-      root_dir: string;
-      embedding: Uint8Array;
-      execution_mode: string;
-      data_input: string;
-      scripts_count: number;
-      security_status: string;
-      implementation_quality: string;
-      live_trading: string;
-      access_tier: string;
-      markets: string;
-      asset_classes: string;
-      investment_philosophy: string;
-      data_providers: string;
-      expected_input: string;
-      capabilities: string;
-      limitations: string;
-      credentials: string;
-      config_env_vars: string;
-      skill_md: string;
-      entry_path: string;
-    }[];
+       JOIN object_versions v ON v.version_id = o.primary_version_id
+       ${whereClause}
+       ${tail}`;
+}
 
-  const srcRows = db
-    .prepare("SELECT object_id, version_id, platform, url, raw_id, author, stars, downloads, fetched_at FROM object_sources")
-    .all() as {
-      object_id: string;
-      version_id: string | null;
-      platform: string;
-      url: string;
-      raw_id: string;
-      author: string;
-      stars: number | null;
-      downloads: number;
-      fetched_at: string | null;
-    }[];
-  const sourcesByObj = new Map<
-    string,
-    {
-      versionId: string | null;
-      platform: string;
-      url: string;
-      rawId: string;
-      author: string;
-      stars: number | null;
-      downloads: number;
-      fetchedAt: string | null;
-    }[]
-  >();
-  for (const s of srcRows) {
-    const arr = sourcesByObj.get(s.object_id) ?? [];
-    arr.push({
-      versionId: s.version_id,
-      platform: s.platform,
-      url: s.url,
-      rawId: s.raw_id,
-      author: s.author,
-      stars: s.stars,
-      downloads: s.downloads,
-      fetchedAt: s.fetched_at,
-    });
-    sourcesByObj.set(s.object_id, arr);
-  }
+function mapV4SearchDocumentRow(
+  r: V4SearchDocRow,
+  sourcesByObj: ReadonlyMap<string, V4SearchSourceLite[]>,
+  lean: boolean,
+): SearchDocumentSummary {
+  const creds = parseV4Credentials(r.credentials);
+  const objSources = sourcesByObj.get(r.object_id) ?? [];
+  const primarySourceUrl =
+    objSources.find((s) => s.versionId === r.primary_version_id)?.url ?? objSources.at(0)?.url ?? null;
+  const skillMd = r.skill_md ?? "";
+  const resolvedName = repairCorruptedSkillName(r.name, skillMd, null, r.entry_path, primarySourceUrl);
+  const resolvedStars =
+    typeof r.stars === "number" && Number.isFinite(r.stars) && r.stars > 0
+      ? Math.trunc(r.stars)
+      : computeObjectStars(objSources);
+  const envVars = [
+    ...new Set([
+      ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
+      ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
+    ]),
+  ];
+  const primaryVerSrcs = objSources.filter((s) => s.versionId === r.primary_version_id);
+  const effectiveDateSrcs = primaryVerSrcs.length > 0 ? primaryVerSrcs : objSources;
+  const lastUpdated =
+    resolveTrustedVersionPublishedAt(
+      (r.published_at && r.published_at.trim()) || r.last_updated,
+      effectiveDateSrcs,
+      r.root_dir,
+    ) ?? "";
 
-  return rows.map((r) => {
-    const creds = parseV4Credentials(r.credentials);
-    const objSources = sourcesByObj.get(r.object_id) ?? [];
-    const primarySourceUrl =
-      objSources.find((s) => s.versionId === r.primary_version_id)?.url ?? objSources.at(0)?.url ?? null;
-    const resolvedName = repairCorruptedSkillName(r.name, r.skill_md, null, r.entry_path, primarySourceUrl);
-    const installSummary = deriveInstallSummaryFromSources(
-      objSources,
-      r.primary_version_id,
-      null,
-      resolvedName,
-    );
-    const resolvedStars =
-      typeof r.stars === "number" && Number.isFinite(r.stars) && r.stars > 0
-        ? Math.trunc(r.stars)
-        : computeObjectStars(objSources);
-    const envVars = [
-      ...new Set([
-        ...creds.map((c) => c.envVar).filter((x): x is string => typeof x === "string" && x.length > 0),
-        ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
-      ]),
-    ];
-    const primaryVerSrcs = objSources.filter((s) => s.versionId === r.primary_version_id);
-    const effectiveDateSrcs = primaryVerSrcs.length > 0 ? primaryVerSrcs : objSources;
+  if (lean) {
     return {
       objectId: r.object_id,
+      primaryVersionId: r.primary_version_id,
+      entryPath: r.entry_path,
+      isLean: true,
       name: resolvedName,
       summary: r.summary,
       executionMode: r.execution_mode,
       accessTier: r.access_tier,
       language: r.language,
-      lastUpdated:
-        resolveTrustedVersionPublishedAt(
-          (r.published_at && r.published_at.trim()) || r.last_updated,
-          effectiveDateSrcs,
-          r.root_dir,
-        ) ?? "",
+      lastUpdated,
       cardMode: r.execution_mode,
       cardDataInput: normalizeDataInput(r.data_input),
-      installReadiness: installSummary.readiness,
       scriptsCount: typeof r.scripts_count === "number" && Number.isFinite(r.scripts_count) ? r.scripts_count : 0,
       securityStatus: r.security_status || "clean",
       implementationQuality: normalizeImplQuality(r.implementation_quality),
@@ -1679,7 +1432,6 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       cardExpectedInput: r.expected_input || undefined,
       cardCapabilities: parseStringArray(r.capabilities).slice(0, 5),
       cardLimitations: parseStringArray(r.limitations).slice(0, 3),
-      cardDistilledMd: distillSkillMd(r.skill_md, MAX_STAGE2_SKILL_MD_CHARS) || undefined,
       markets: normalizeV4Markets(parseStringArray(r.markets)),
       assetClasses: parseStringArray(r.asset_classes),
       investmentPhilosophy: parseStringArray(r.investment_philosophy),
@@ -1688,8 +1440,108 @@ export function loadV4SearchDocuments(db: DatabaseSync): SearchDocumentSummary[]
       envVars,
       downloads: r.downloads,
       stars: resolvedStars,
-      skillMdHead: (r.skill_md || "").slice(0, 500),
+      skillMdHead: "",
       embedding: r.embedding,
     };
-  });
+  }
+
+  const fullSources = objSources.map((s) => ({
+    versionId: s.versionId,
+    platform: s.platform,
+    url: s.url,
+    rawId: s.rawId ?? "",
+    author: s.author ?? "",
+    downloads: s.downloads ?? 0,
+  }));
+  const installSummary = deriveInstallSummaryFromSources(
+    fullSources,
+    r.primary_version_id,
+    null,
+    resolvedName,
+  );
+  return {
+    objectId: r.object_id,
+    primaryVersionId: r.primary_version_id,
+    entryPath: r.entry_path,
+    name: resolvedName,
+    summary: r.summary,
+    executionMode: r.execution_mode,
+    accessTier: r.access_tier,
+    language: r.language,
+    lastUpdated,
+    cardMode: r.execution_mode,
+    cardDataInput: normalizeDataInput(r.data_input),
+    installReadiness: installSummary.readiness,
+    scriptsCount: typeof r.scripts_count === "number" && Number.isFinite(r.scripts_count) ? r.scripts_count : 0,
+    securityStatus: r.security_status || "clean",
+    implementationQuality: normalizeImplQuality(r.implementation_quality),
+    liveTrading: r.live_trading || "none",
+    cardExpectedInput: r.expected_input || undefined,
+    cardCapabilities: parseStringArray(r.capabilities).slice(0, 5),
+    cardLimitations: parseStringArray(r.limitations).slice(0, 3),
+    cardDistilledMd: distillSkillMd(skillMd, MAX_STAGE2_SKILL_MD_CHARS) || undefined,
+    markets: normalizeV4Markets(parseStringArray(r.markets)),
+    assetClasses: parseStringArray(r.asset_classes),
+    investmentPhilosophy: parseStringArray(r.investment_philosophy),
+    dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
+    tags: [],
+    envVars,
+    downloads: r.downloads,
+    stars: resolvedStars,
+    skillMdHead: skillMd.slice(0, 500),
+    embedding: r.embedding,
+  };
+}
+
+export function loadV4SearchDocuments(
+  db: DatabaseSync,
+  opts?: { lean?: boolean },
+): SearchDocumentSummary[] {
+  const lean = Boolean(opts?.lean);
+  const sourcesByObj = loadV4SearchSources(db, lean);
+  if (!lean) {
+    const rows = db.prepare(buildV4SearchSelectSql(db, false, false)).all() as unknown as V4SearchDocRow[];
+    return rows.map((r) => mapV4SearchDocumentRow(r, sourcesByObj, false));
+  }
+  const stmt = db.prepare(buildV4SearchSelectSql(db, true, true));
+  const out: SearchDocumentSummary[] = [];
+  let hasCursor = 0;
+  let lastRowId = 0;
+  const BATCH_SIZE = 500;
+  for (;;) {
+    const chunk = stmt.all(hasCursor, lastRowId, BATCH_SIZE) as unknown as V4SearchDocRow[];
+    if (chunk.length === 0) break;
+    for (const r of chunk) {
+      out.push(mapV4SearchDocumentRow(r, sourcesByObj, true));
+    }
+    hasCursor = 1;
+    lastRowId = chunk[chunk.length - 1].row_id ?? lastRowId;
+    if (chunk.length < BATCH_SIZE) break;
+  }
+  return out;
+}
+
+export async function loadV4SearchDocumentsChunked(
+  db: DatabaseSync,
+  opts?: { lean?: boolean; chunkSize?: number },
+): Promise<SearchDocumentSummary[]> {
+  const lean = opts?.lean ?? true;
+  const step = Math.max(100, opts?.chunkSize ?? 500);
+  const sourcesByObj = loadV4SearchSources(db, lean);
+  const stmt = db.prepare(buildV4SearchSelectSql(db, lean, true));
+  const out: SearchDocumentSummary[] = [];
+  let hasCursor = 0;
+  let lastRowId = 0;
+  for (;;) {
+    const chunk = stmt.all(hasCursor, lastRowId, step) as unknown as V4SearchDocRow[];
+    if (chunk.length === 0) break;
+    for (const r of chunk) {
+      out.push(mapV4SearchDocumentRow(r, sourcesByObj, lean));
+    }
+    hasCursor = 1;
+    lastRowId = chunk[chunk.length - 1].row_id ?? lastRowId;
+    if (chunk.length < step) break;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return out;
 }

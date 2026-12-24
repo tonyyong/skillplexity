@@ -6,6 +6,7 @@ Concise operating manual for AI coding agents working in `tonyyong/skillplexity`
 
 ```bash
 npm install
+npm run build             # Compile TypeScript server & core modules to dist/ (tsconfig.build.json)
 npm run dev               # Start API + SPA on http://localhost:3000 (auto-uses data/demo/skills-demo.db)
 npm run start             # Production HTTP server entrypoint
 npm run typecheck         # TypeScript strict check (must be 0 errors)
@@ -36,7 +37,7 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 ## Repository Map
 
 - `src/server/` — Hono HTTP entrypoint (`index.ts`), REST routes & downstream compatibility contracts (`api.ts`), Remote MCP server (`mcp.ts`), upstream install resolver (`install.ts`), rate limiter (`rate-limit.ts`), structured telemetry (`telemetry.ts`), optional storage adapter (`package-storage.ts`).
-- `src/core/` — SQLite v4-clean queries (`db.ts`), Clean-Slate v4 schema, deterministic language detection & real-time card projection (`schema-v4.ts`), Single-Pass 1 MB package packer & LLM extractor (`single-pass-extractor.ts`), package text extraction (`package-extract.ts`), dotenv loader (`env.ts`), 2-stage hybrid search (`search-engine.ts`), Gemini client (`gemini-client.ts`), cross-platform version resolver (`version-resolver.ts`), `skill-card@1` static scanner & Mini Skill Card renderer (`skill-card.ts`).
+- `src/core/` — SQLite v4-clean lean browse/facets/FTS queries (`db.ts`), Clean-Slate v4 schema, deterministic language detection & real-time card projection (`schema-v4.ts`), markdown distiller (`markdown-distill.ts`), Single-Pass 1 MB package packer & LLM extractor (`single-pass-extractor.ts`), package text extraction (`package-extract.ts`), dotenv loader (`env.ts`), 2-stage hybrid search with Stage-2 batch hydration (`search-engine.ts`), Gemini client (`gemini-client.ts`), cross-platform version resolver (`version-resolver.ts`), `skill-card@1` static scanner & Mini Skill Card renderer (`skill-card.ts`).
 - `src/pipeline/` — Daily incremental v4 refresh (`daily-refresh.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), source repair (`repair-sources.ts`), 4-layer QA gates (`audit-db.ts`, `canary-links.ts`, `verify-corpus.ts`, `e2e-browser.ts`), v4 takedown CLI (`takedown.ts`).
 - `src/crawlers/`, `src/identity/`, `src/parser/` — 6 active daily upstream crawlers (7 indexed platforms incl. historical SkillsMP; Markdown-only entry gate), package backfill, and fingerprinting.
 - `web/` — Investor Skill Library, Detail, Connect & Install, and Daily Refresh Report SPA.

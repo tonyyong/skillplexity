@@ -124,6 +124,7 @@ export interface McpDependencies {
     filters: SearchFilters,
     page: number,
     limit: number,
+    signal?: AbortSignal,
   ) => Promise<SearchExecutionResult>;
   extraAllowedOrigins?: readonly string[];
   telemetry?: TelemetryLogger;
@@ -285,7 +286,7 @@ function buildSafeArgSummary(rawArgs: unknown): Record<string, unknown> | undefi
 function createPerRequestServer(
   deps: McpDependencies,
   _clientKey: string,
-  _reqSignal: AbortSignal,
+  reqSignal: AbortSignal,
   reqHeaders: Headers,
   onToolEmitted: () => void,
 ): McpServer {
@@ -314,9 +315,10 @@ function createPerRequestServer(
         openWorldHint: false,
       },
     },
-    async (args) => {
+    async (args, extra) => {
       const t0 = Date.now();
       const filters: SearchFilters = {};
+      const effectiveSignal = AbortSignal.any([reqSignal, extra.signal]);
 
       const enrichBatch = (items: SearchExecutionResult["results"]) =>
         items.flatMap((item) => {
@@ -338,7 +340,7 @@ function createPerRequestServer(
           ];
         });
 
-      const out = await deps.executeSearch(args.query, filters, args.page, args.limit);
+      const out = await deps.executeSearch(args.query, filters, args.page, args.limit, effectiveSignal);
       const finalResults = enrichBatch(out.results);
       const finalNearMatches =
         out.abstained && out.nearMatches && out.nearMatches.length > 0 ? enrichBatch(out.nearMatches) : undefined;

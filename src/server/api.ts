@@ -12,10 +12,10 @@ import {
   countVisibleV4Objects,
   getV3Facets,
   hydrateV3CardsByIds,
-  loadV3SearchDocuments,
+  loadV3SearchDocumentsChunked,
   openV3Db,
   resolveV3DbPath,
-  visibleV4ObjectWhere,
+  searchV3FtsPage,
   type V3ObjectCard,
 } from "../core/db.js";
 import { GeminiV3Client } from "../core/gemini-client.js";
@@ -40,9 +40,7 @@ import {
 } from "../core/skill-card.js";
 import {
   HybridSearchEngine,
-  isAtOrAfterCutoff,
   tokenizeForFts,
-  updatedSinceCutoffMs,
   type SearchFilters,
 } from "../core/search-engine.js";
 import {
@@ -688,7 +686,6 @@ export function createV3App(opts: V3AppOptions = {}): {
   const tBoot = Date.now();
   const dbPath = opts.dbPath ?? resolveV3DbPath();
   const db = openV3Db(dbPath, true);
-  const searchDocs = loadV3SearchDocuments(db);
 
   const client: GeminiV3Client | null =
     opts.geminiClient !== undefined
@@ -696,7 +693,78 @@ export function createV3App(opts: V3AppOptions = {}): {
       : process.env.GEMINI_API_KEY
         ? new GeminiV3Client()
         : null;
-  const searchEngine = client ? new HybridSearchEngine(db, client, searchDocs) : null;
+  let engineState: { dataVersion: number; engine: HybridSearchEngine } | null = null;
+  let engineBuildPromise: Promise<{ dataVersion: number; engine: HybridSearchEngine } | null> | null = null;
+  let engineBuildDataVersion: number | null = null;
+  const getDbDataVersion = (): number =>
+    (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+  const getExistingEngineForCurrentVersion = (): HybridSearchEngine | null => {
+    if (!engineState) return null;
+    const dataVersion = getDbDataVersion();
+    return engineState.dataVersion === dataVersion ? engineState.engine : null;
+  };
+  const awaitWithAbort = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (!signal) return promise;
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => {
+        reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (err: unknown) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        },
+      );
+    });
+  };
+  const getOrBuildSearchEngine = async (signal?: AbortSignal): Promise<HybridSearchEngine | null> => {
+    if (!client) return null;
+    const MAX_BUILD_ATTEMPTS = 3;
+    for (let attempt = 0; attempt < MAX_BUILD_ATTEMPTS; attempt += 1) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
+      }
+      const currentVersion = getDbDataVersion();
+      if (engineState && engineState.dataVersion === currentVersion) {
+        return engineState.engine;
+      }
+      if (!engineBuildPromise || engineBuildDataVersion !== currentVersion) {
+        const targetVersion = currentVersion;
+        engineBuildDataVersion = targetVersion;
+        const build = (async (): Promise<{ dataVersion: number; engine: HybridSearchEngine } | null> => {
+          const docs = await loadV3SearchDocumentsChunked(db, { lean: true, chunkSize: 500 });
+          const built = await HybridSearchEngine.createAsync(db, client, docs, {}, 500);
+          const versionAfter = getDbDataVersion();
+          if (versionAfter !== targetVersion) {
+            return null;
+          }
+          const published = { dataVersion: targetVersion, engine: built };
+          engineState = published;
+          return published;
+        })().finally(() => {
+          if (engineBuildPromise === build) {
+            engineBuildPromise = null;
+            engineBuildDataVersion = null;
+          }
+        });
+        engineBuildPromise = build;
+      }
+      const result = await awaitWithAbort(engineBuildPromise, signal);
+      if (result && getDbDataVersion() === result.dataVersion) {
+        return result.engine;
+      }
+    }
+    throw new Error("search_index_superseded");
+  };
   const ingressLimiter = new SlidingWindowRateLimiter(
     opts.ingressRateLimit ?? { maxRequests: 120, windowMs: 60_000 },
   );
@@ -735,9 +803,24 @@ export function createV3App(opts: V3AppOptions = {}): {
       ...(opts.installResolverOptions ?? {}),
     });
   let cachedFacets: { total: number; dataVersion: number; at: number; value: ReturnType<typeof getV3Facets> } | null = null;
+  let cachedVisibleCount: { total: number; dataVersion: number; count: number } | null = null;
+  const getCachedVisibleCount = (): number => {
+    const total = (db.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
+    const dataVersion = getDbDataVersion();
+    if (
+      cachedVisibleCount &&
+      cachedVisibleCount.total === total &&
+      cachedVisibleCount.dataVersion === dataVersion
+    ) {
+      return cachedVisibleCount.count;
+    }
+    const count = countVisibleV4Objects(db);
+    cachedVisibleCount = { total, dataVersion, count };
+    return count;
+  };
   const getCachedFacets = (): ReturnType<typeof getV3Facets> => {
     const count = (db.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
-    const dataVersion = (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
+    const dataVersion = getDbDataVersion();
     const now = Date.now();
     if (
       cachedFacets &&
@@ -781,6 +864,9 @@ export function createV3App(opts: V3AppOptions = {}): {
     );
   }
   app.onError((err, c) => {
+    if (c.req.raw.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
     const reqPath = new URL(c.req.url).pathname;
     telemetry.emitFromHeaders(
       "catalog_meta",
@@ -793,12 +879,13 @@ export function createV3App(opts: V3AppOptions = {}): {
   });
 
   app.get("/health", (c) => {
-    const count = countVisibleV4Objects(db);
+    const count = getCachedVisibleCount();
     return c.json({
       ok: true,
       engine: "skill-library-v4",
       objects: count,
-      hybridSearchReady: searchEngine !== null,
+      hybridSearchReady: client !== null,
+      hybridSearchWarmed: getExistingEngineForCurrentVersion() !== null,
       fileInspectionEnabled: isPublicFileInspectionEnabled(),
       packageStorageConfigured: Boolean(getGcsBucketName()),
       startupMs,
@@ -885,87 +972,100 @@ export function createV3App(opts: V3AppOptions = {}): {
     filters: SearchFilters,
     rawPage: number,
     limit: number,
+    signal?: AbortSignal,
   ): Promise<QuerySearchExecution> => {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
+    }
     const q = rawQuery.trim().slice(0, MAX_SEARCH_QUERY_CHARS);
     const page = Math.max(1, Math.min(MAX_SEARCH_PAGE, rawPage));
     let fallbackReason: string | undefined;
-    const budgetAllowed =
-      searchEngine !== null &&
-      (searchEngine.hasCachedPage(q, filters, { page, pageSize: limit }) ||
-        geminiBudgetLimiter.check("global").allowed);
-    if (!searchEngine) fallbackReason = "no_search_engine";
-    else if (!budgetAllowed) fallbackReason = "budget_limited";
-    if (searchEngine !== null && budgetAllowed) {
-      try {
-        const sr = await searchEngine.search(q, filters, { page, pageSize: limit });
-        const cards = hydrateV3CardsByIds(
-          db,
-          sr.items.map((h) => h.objectId),
-        );
-        const likelihoodById = new Map(sr.items.map((h) => [h.objectId, h.likelihood]));
-        const rankScoreById = new Map<string, number>();
-        const demotedReasonById = new Map<string, string[]>();
-        for (const h of sr.items) {
-          if (h.rankScore !== undefined) rankScoreById.set(h.objectId, h.rankScore);
-          if (h.demotedReason && h.demotedReason.length > 0) demotedReasonById.set(h.objectId, h.demotedReason);
+    if (!client) {
+      fallbackReason = "no_search_engine";
+    } else {
+      const existingEngine = getExistingEngineForCurrentVersion();
+      const hasCached = existingEngine?.hasCachedPage(q, filters, { page, pageSize: limit }) ?? false;
+      const budgetAllowed = hasCached || geminiBudgetLimiter.check("global").allowed;
+      if (!budgetAllowed) {
+        fallbackReason = "budget_limited";
+      } else {
+        try {
+          const activeEngine = existingEngine ?? (await getOrBuildSearchEngine(signal));
+          if (activeEngine) {
+            const sr = await activeEngine.search(q, filters, { page, pageSize: limit });
+            const cards = hydrateV3CardsByIds(
+              db,
+              sr.items.map((h) => h.objectId),
+            );
+            const likelihoodById = new Map(sr.items.map((h) => [h.objectId, h.likelihood]));
+            const rankScoreById = new Map<string, number>();
+            const demotedReasonById = new Map<string, string[]>();
+            for (const h of sr.items) {
+              if (h.rankScore !== undefined) rankScoreById.set(h.objectId, h.rankScore);
+              if (h.demotedReason && h.demotedReason.length > 0) demotedReasonById.set(h.objectId, h.demotedReason);
+            }
+            const nearMatchCards =
+              sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
+                ? hydrateV3CardsByIds(
+                    db,
+                    sr.nearMatches.map((h) => h.objectId),
+                  )
+                : undefined;
+            const nearMatchLikelihoodById =
+              sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
+                ? new Map(sr.nearMatches.map((h) => [h.objectId, h.likelihood]))
+                : undefined;
+            const nearMatchRankScoreById =
+              sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
+                ? new Map(
+                    sr.nearMatches
+                      .filter((h): h is typeof h & { rankScore: number } => h.rankScore !== undefined)
+                      .map((h) => [h.objectId, h.rankScore]),
+                  )
+                : undefined;
+            const nearMatchDemotedReasonById =
+              sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
+                ? new Map(
+                    sr.nearMatches
+                      .filter((h): h is typeof h & { demotedReason: string[] } => Boolean(h.demotedReason?.length))
+                      .map((h) => [h.objectId, h.demotedReason]),
+                  )
+                : undefined;
+            return {
+              cards,
+              likelihoodById,
+              rankScoreById,
+              demotedReasonById,
+              ...(nearMatchCards && nearMatchCards.length > 0
+                ? { nearMatchCards, nearMatchLikelihoodById, nearMatchRankScoreById, nearMatchDemotedReasonById }
+                : {}),
+              page: sr.page,
+              limit: sr.pageSize,
+              total: sr.verifiedSoFar,
+              totalPages: sr.hasMore ? sr.page + 1 : sr.page,
+              hasMore: sr.hasMore,
+              abstained: sr.abstained,
+              searchEngine: "hybrid",
+              cacheHit: sr.cacheHit,
+              queryLang: sr.queryLang,
+              reason: sr.abstained ? `No highly relevant investment skills found for “${q}”.` : undefined,
+              poolSize: sr.poolSize,
+              stage1Ms: sr.stage1Ms,
+              stage2Ms: sr.stage2Ms,
+              decisionCalls: sr.decisionCalls,
+              decisionInputTokens: sr.decisionInputTokens,
+            };
+          }
+        } catch (err) {
+          if (signal?.aborted) {
+            throw err;
+          }
+          fallbackReason = "hybrid_error";
+          console.error(
+            "[v3/search] Gemini hybrid search fallback to FTS5:",
+            sanitizeLogString(err instanceof Error ? err.message : String(err), 300),
+          );
         }
-        const nearMatchCards =
-          sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
-            ? hydrateV3CardsByIds(
-                db,
-                sr.nearMatches.map((h) => h.objectId),
-              )
-            : undefined;
-        const nearMatchLikelihoodById =
-          sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
-            ? new Map(sr.nearMatches.map((h) => [h.objectId, h.likelihood]))
-            : undefined;
-        const nearMatchRankScoreById =
-          sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
-            ? new Map(
-                sr.nearMatches
-                  .filter((h): h is typeof h & { rankScore: number } => h.rankScore !== undefined)
-                  .map((h) => [h.objectId, h.rankScore]),
-              )
-            : undefined;
-        const nearMatchDemotedReasonById =
-          sr.abstained && sr.nearMatches && sr.nearMatches.length > 0
-            ? new Map(
-                sr.nearMatches
-                  .filter((h): h is typeof h & { demotedReason: string[] } => Boolean(h.demotedReason?.length))
-                  .map((h) => [h.objectId, h.demotedReason]),
-              )
-            : undefined;
-        return {
-          cards,
-          likelihoodById,
-          rankScoreById,
-          demotedReasonById,
-          ...(nearMatchCards && nearMatchCards.length > 0
-            ? { nearMatchCards, nearMatchLikelihoodById, nearMatchRankScoreById, nearMatchDemotedReasonById }
-            : {}),
-          page: sr.page,
-          limit: sr.pageSize,
-          total: sr.verifiedSoFar,
-          totalPages: sr.hasMore ? sr.page + 1 : sr.page,
-          hasMore: sr.hasMore,
-          abstained: sr.abstained,
-          searchEngine: "hybrid",
-          cacheHit: sr.cacheHit,
-          queryLang: sr.queryLang,
-          reason: sr.abstained ? `No highly relevant investment skills found for “${q}”.` : undefined,
-          poolSize: sr.poolSize,
-          stage1Ms: sr.stage1Ms,
-          stage2Ms: sr.stage2Ms,
-          decisionCalls: sr.decisionCalls,
-          decisionInputTokens: sr.decisionInputTokens,
-        };
-      } catch (err) {
-        fallbackReason = "hybrid_error";
-        console.error(
-          "[v3/search] Gemini hybrid search fallback to FTS5:",
-          sanitizeLogString(err instanceof Error ? err.message : String(err), 300),
-        );
       }
     }
 
@@ -990,45 +1090,18 @@ export function createV3App(opts: V3AppOptions = {}): {
       };
     }
     const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
-    const cutoffMs = updatedSinceCutoffMs(filters.updatedWithin);
-    const visibleWhere = visibleV4ObjectWhere(db);
-    const ftsIds = db
-      .prepare(
-        `SELECT objects_fts.object_id
-         FROM objects_fts
-         JOIN objects o ON o.object_id = objects_fts.object_id
-         JOIN object_versions v ON v.version_id = o.primary_version_id
-         WHERE objects_fts MATCH ?
-           AND ${visibleWhere}
-         ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
-      )
-      .all(expr) as { object_id: string }[];
-    const allMatched = hydrateV3CardsByIds(
-      db,
-      ftsIds.map((r) => r.object_id),
-    ).filter((c) => {
-      if (cutoffMs !== null && !isAtOrAfterCutoff(c.lastUpdated, cutoffMs)) return false;
-      if (filters.executionMode && c.executionMode !== filters.executionMode) return false;
-      if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
-      if (filters.language && c.language !== filters.language) return false;
-      if (filters.market && !c.markets.includes(filters.market)) return false;
-      if (filters.investmentPhilosophy && !c.investmentPhilosophy.includes(filters.investmentPhilosophy)) {
-        return false;
-      }
-      if (filters.assetClass && !c.assetClasses.includes(filters.assetClass)) return false;
-      return true;
-    });
+    const ftsPage = searchV3FtsPage(db, expr, filters, page, limit);
     const offset = (page - 1) * limit;
-    const cards = allMatched.slice(offset, offset + limit);
-    const totalPages = Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.ceil(allMatched.length / limit)));
+    const cards = ftsPage.items;
+    const totalPages = Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.ceil(ftsPage.total / limit)));
     return {
       cards,
       likelihoodById: new Map(),
       page,
       limit,
-      total: allMatched.length,
+      total: ftsPage.total,
       totalPages,
-      hasMore: offset + cards.length < allMatched.length && page < MAX_SEARCH_PAGE,
+      hasMore: offset + cards.length < ftsPage.total && page < MAX_SEARCH_PAGE,
       abstained: page === 1 && cards.length === 0,
       searchEngine: "fts5",
       ...(fallbackReason ? { fallbackReason } : {}),
@@ -1128,7 +1201,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       );
     }
 
-    const out = await executeQuerySearch(q, filters, page, limit);
+    const out = await executeQuerySearch(q, filters, page, limit, c.req.raw.signal);
     const responseData = out.cards.map((card) =>
       cardToSearchResult(
         card,
@@ -1984,8 +2057,8 @@ export function createV3App(opts: V3AppOptions = {}): {
     ingressLimiter,
     extraAllowedOrigins: opts.extraAllowedMcpOrigins,
     telemetry,
-    executeSearch: async (query, filters, page, limit): Promise<SearchExecutionResult> => {
-      const out = await executeQuerySearch(query, filters, page, limit);
+    executeSearch: async (query, filters, page, limit, signal): Promise<SearchExecutionResult> => {
+      const out = await executeQuerySearch(query, filters, page, limit, signal);
       const mapCards = (
         cards: V3ObjectCard[],
         scoreMap: Map<string, number>,

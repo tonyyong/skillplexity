@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { zipSync, strToU8 } from "fflate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEMO_DB_PATH } from "../../src/core/db.js";
+import { quantizeInt8, type GeminiV3Client } from "../../src/core/gemini-client.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
 import { executeTakedown } from "../../src/pipeline/takedown.js";
 import { createV3App } from "../../src/server/api.js";
@@ -1059,6 +1060,305 @@ describe("regression: API, filters, 5 downstream compatibility contracts, takedo
         .prepare("UPDATE objects SET last_updated = ? WHERE object_id = ?")
         .run(origOptObj.last_updated, optionsObjectId);
       wdb.close();
+    }
+  });
+
+  it("warms hybrid search lazily with single-flight semantics and respects abort and budget guards", async () => {
+    let embedCalls = 0;
+    const mockClient = {
+      decisionModel: "gemini-decision-2",
+      embedText: async () => {
+        embedCalls += 1;
+        return new Float32Array(768).fill(0.05);
+      },
+      decide: async (_prompt: string, qs: Record<string, unknown>) => {
+        const answers: Record<string, unknown> = {};
+        for (const k of Object.keys(qs)) {
+          answers[k] = { type: "noul", noul: 0.9 };
+        }
+        return { answers, usage: { total_input_tokens: 80 }, latencyMs: 4 };
+      },
+    } as unknown as GeminiV3Client;
+
+    const lazyApp = createV3App({
+      dbPath: DEMO_DB_PATH,
+      enableLogger: false,
+      geminiClient: mockClient,
+      geminiSearchBudgetLimit: { maxRequests: 2, windowMs: 60_000 },
+    });
+    try {
+      const before = (await (await lazyApp.app.request("/health")).json()) as {
+        hybridSearchReady: boolean;
+        hybridSearchWarmed: boolean;
+      };
+      expect(before.hybridSearchReady).toBe(true);
+      expect(before.hybridSearchWarmed).toBe(false);
+
+      await lazyApp.app.request("/api/objects/search?limit=5");
+      await lazyApp.app.request("/stats");
+      const hAfterBrowse = (await (await lazyApp.app.request("/health")).json()) as {
+        hybridSearchWarmed: boolean;
+      };
+      expect(hAfterBrowse.hybridSearchWarmed).toBe(false);
+
+      const abortedCtrl = new AbortController();
+      abortedCtrl.abort(new Error("client_disconnected"));
+      const abortedRes = await lazyApp.app.fetch(
+        new Request("http://localhost/api/objects/search?q=options", { signal: abortedCtrl.signal }),
+      );
+      expect(abortedRes.status).toBe(499);
+      const hAfterAbort = (await (await lazyApp.app.request("/health")).json()) as {
+        hybridSearchWarmed: boolean;
+      };
+      expect(hAfterAbort.hybridSearchWarmed).toBe(false);
+      expect(embedCalls).toBe(0);
+
+      const [r1, r2] = await Promise.all([
+        lazyApp.app.request("/api/objects/search?q=options"),
+        lazyApp.app.request("/api/objects/search?q=options"),
+      ]);
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(embedCalls).toBe(1);
+
+      const after = (await (await lazyApp.app.request("/health")).json()) as {
+        hybridSearchReady: boolean;
+        hybridSearchWarmed: boolean;
+      };
+      expect(after.hybridSearchReady).toBe(true);
+      expect(after.hybridSearchWarmed).toBe(true);
+
+      const budgetLimitedRes = await lazyApp.app.request("/api/objects/search?q=sec%20filings");
+      expect(budgetLimitedRes.status).toBe(200);
+      expect(embedCalls).toBe(1);
+    } finally {
+      lazyApp.db.close();
+    }
+
+    const mcpAbortApp = createV3App({
+      dbPath: DEMO_DB_PATH,
+      enableLogger: false,
+      geminiClient: mockClient,
+    });
+    try {
+      const mcpAbortCtrl = new AbortController();
+      mcpAbortCtrl.abort(new Error("client_disconnected"));
+      const mcpRes = await mcpAbortApp.app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "search_skills", arguments: { query: "options volatility" } },
+          }),
+          signal: mcpAbortCtrl.signal,
+        }),
+      );
+      const mcpBody = await mcpRes.text();
+      expect(mcpBody.includes("client_disconnected") || mcpBody.includes("isError") || mcpRes.status >= 400).toBe(true);
+      expect(embedCalls).toBe(1);
+      const hMcp = (await (await mcpAbortApp.app.request("/health")).json()) as {
+        hybridSearchWarmed: boolean;
+      };
+      expect(hMcp.hybridSearchWarmed).toBe(false);
+    } finally {
+      mcpAbortApp.db.close();
+    }
+
+    const verDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-dv-"));
+    try {
+      const verDbPath = path.join(verDir, "dv.db");
+      fs.copyFileSync(DEMO_DB_PATH, verDbPath);
+      const unitEmb = quantizeInt8(new Float32Array(768).fill(0.05));
+      let targetObjId = "";
+      const initW = new DatabaseSync(verDbPath);
+      try {
+        targetObjId = (initW.prepare("SELECT object_id FROM objects LIMIT 1").get() as { object_id: string }).object_id;
+        initW.prepare("UPDATE objects SET embedding = ? WHERE object_id = ?").run(unitEmb, targetObjId);
+      } finally {
+        initW.close();
+      }
+      const seenPrompts: string[] = [];
+      const dvClient = {
+        decisionModel: "gemini-decision-2",
+        embedText: async () => new Float32Array(768).fill(0.05),
+        decide: async (prompt: string, qs: Record<string, unknown>) => {
+          seenPrompts.push(prompt);
+          const answers: Record<string, unknown> = {};
+          for (const k of Object.keys(qs)) {
+            answers[k] = { type: "noul", noul: 0.9 };
+          }
+          return { answers, usage: { total_input_tokens: 80 }, latencyMs: 4 };
+        },
+      } as unknown as GeminiV3Client;
+      const dvApp = createV3App({
+        dbPath: verDbPath,
+        enableLogger: false,
+        geminiClient: dvClient,
+      });
+      try {
+        const res1 = await dvApp.app.request("/api/objects/search?q=options");
+        expect(res1.status).toBe(200);
+        const res1Json = (await res1.json()) as { data: { objectId: string }[] };
+        expect(res1Json.data.some((d) => d.objectId === targetObjId)).toBe(true);
+        const writer = new DatabaseSync(verDbPath);
+        try {
+          writer
+            .prepare("UPDATE objects SET summary = 'Updated summary after external write' WHERE object_id = ?")
+            .run(targetObjId);
+        } finally {
+          writer.close();
+        }
+        const hAfterWrite = (await (await dvApp.app.request("/health")).json()) as {
+          hybridSearchWarmed: boolean;
+        };
+        expect(hAfterWrite.hybridSearchWarmed).toBe(false);
+        const res2 = await dvApp.app.request("/api/objects/search?q=options");
+        expect(res2.status).toBe(200);
+        expect(seenPrompts.some((p) => p.includes("Updated summary after external write"))).toBe(true);
+      } finally {
+        dvApp.db.close();
+      }
+
+      const supDbPath = path.join(verDir, "superseded.db");
+      fs.copyFileSync(DEMO_DB_PATH, supDbPath);
+      const seedW = new DatabaseSync(supDbPath);
+      try {
+        const tmplObj = seedW.prepare("SELECT * FROM objects LIMIT 1").get() as Record<string, unknown>;
+        const tmplVer = seedW
+          .prepare("SELECT * FROM object_versions WHERE version_id = ?")
+          .get(String(tmplObj.primary_version_id)) as Record<string, unknown>;
+        seedW.exec("BEGIN");
+        const insObj = seedW.prepare(
+          `INSERT INTO objects (
+            object_id, name, author, summary, language, primary_version_id,
+            downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        const insVer = seedW.prepare(
+          `INSERT INTO object_versions (
+            version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+            entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+            markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+            execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+            security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+            access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+            data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+          ) VALUES (
+            ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          )`,
+        );
+        for (let i = 0; i < 520; i += 1) {
+          const oid = `obj:sup-${String(i).padStart(4, "0")}`;
+          const vid = `ver:sup-${String(i).padStart(4, "0")}`;
+          insObj.run(
+            oid,
+            `Seed Skill ${i}`,
+            "tester",
+            "Baseline seeded summary",
+            "en",
+            vid,
+            10,
+            0,
+            0,
+            0,
+            1,
+            String(tmplObj.first_seen),
+            String(tmplObj.last_updated),
+            unitEmb,
+          );
+          insVer.run(
+            vid,
+            oid,
+            oid,
+            "1.0.0",
+            String(tmplVer.published_at),
+            10,
+            "SKILL.md",
+            "",
+            `sha-${i}`,
+            `csha-${i}`,
+            "# Seed Skill\n",
+            '["SKILL.md"]',
+            '["US"]',
+            '["option"]',
+            '["Neutral"]',
+            "",
+            "",
+            '["Options"]',
+            "[]",
+            "runnable_script",
+            "built_in_fetcher",
+            "single_security",
+            "github",
+            1,
+            0,
+            "clean",
+            "",
+            "code_implementation",
+            "",
+            "read_only",
+            "none",
+            "[]",
+            "free",
+            "[]",
+            "[]",
+            '["python"]',
+            "{}",
+            "{}",
+            "[]",
+            "[]",
+            "[]",
+            "{}",
+          );
+        }
+        seedW.exec("COMMIT");
+      } finally {
+        seedW.close();
+      }
+      const supPrompts: string[] = [];
+      const supClient = {
+        decisionModel: "gemini-decision-2",
+        embedText: async () => new Float32Array(768).fill(0.05),
+        decide: async (prompt: string, qs: Record<string, unknown>) => {
+          supPrompts.push(prompt);
+          const answers: Record<string, unknown> = {};
+          for (const k of Object.keys(qs)) answers[k] = { type: "noul", noul: 0.9 };
+          return { answers, usage: { total_input_tokens: 50 }, latencyMs: 2 };
+        },
+      } as unknown as GeminiV3Client;
+      const supApp = createV3App({
+        dbPath: supDbPath,
+        enableLogger: false,
+        geminiClient: supClient,
+      });
+      try {
+        const pReq = supApp.app.request("/api/objects/search?q=options");
+        const wMid = new DatabaseSync(supDbPath);
+        try {
+          wMid
+            .prepare("UPDATE objects SET summary = 'Mid-yield superseded write marker' WHERE object_id = 'obj:sup-0000'")
+            .run();
+        } finally {
+          wMid.close();
+        }
+        const supRes = await pReq;
+        expect(supRes.status).toBe(200);
+        const hSup = (await (await supApp.app.request("/health")).json()) as { hybridSearchWarmed: boolean };
+        expect(hSup.hybridSearchWarmed).toBe(true);
+        const supRes2 = await supApp.app.request("/api/objects/search?q=Mid-yield%20superseded%20write%20marker");
+        expect(supRes2.status).toBe(200);
+        expect(supPrompts.some((p) => p.includes("Mid-yield superseded write marker"))).toBe(true);
+      } finally {
+        supApp.db.close();
+      }
+    } finally {
+      fs.rmSync(verDir, { recursive: true, force: true });
     }
   });
 });

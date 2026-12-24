@@ -1,10 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
+import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import {
   dotInt8,
   formatEmbeddingQuery,
   type DecisionQuestion,
   type GeminiV3Client,
 } from "./gemini-client.js";
+import { distillSkillMd, MAX_STAGE2_SKILL_MD_CHARS } from "./markdown-distill.js";
+import { deriveInstallSummaryFromSources, normalizeImplQuality } from "./skill-card.js";
 
 export interface SearchFilters {
   market?: string;
@@ -59,6 +62,9 @@ export function compareIsoTimestampsDesc(
 
 export interface SearchDocumentSummary {
   objectId: string;
+  primaryVersionId?: string;
+  entryPath?: string | null;
+  isLean?: boolean;
   name: string;
   summary: string;
   executionMode: string;
@@ -197,6 +203,7 @@ export interface HybridSearchConfig {
   rrfK: number;
   cacheTtlMs: number;
   maxCacheEntries: number;
+  maxStage2CacheEntries: number;
   maxPage: number;
   maxDecisionCallsPerSearch: number;
   maxQueryChars: number;
@@ -210,6 +217,7 @@ export const DEFAULT_SEARCH_CONFIG: HybridSearchConfig = {
   rrfK: 60,
   cacheTtlMs: 5 * 60_000,
   maxCacheEntries: 128,
+  maxStage2CacheEntries: 2000,
   maxPage: 10,
   maxDecisionCallsPerSearch: 3,
   maxQueryChars: 300,
@@ -700,8 +708,19 @@ interface CachedSearchSession {
   verified: SearchHit[];
   servedCount: number;
   nearMatches: SearchHit[];
+  hydratedOverlays: Map<string, Stage2HydratedOverlay>;
   tailExhausted: boolean;
   lock: Promise<void>;
+}
+
+interface Stage2HydratedOverlay {
+  hidden: boolean;
+  name: string;
+  installReadiness: string;
+  cardDistilledMd?: string;
+  skillMdHead: string;
+  securityStatus: string;
+  implementationQuality: string;
 }
 
 export class HybridSearchEngine {
@@ -714,6 +733,9 @@ export class HybridSearchEngine {
   private readonly sessionCache = new Map<string, CachedSearchSession>();
   private readonly inFlightBuilds = new Map<string, Promise<{ session: CachedSearchSession; stage1Ms: number }>>();
   private readonly queryEmbedCache = new Map<string, { vec: Float32Array; at: number }>();
+  private readonly stage2HydratedByKey = new Map<string, Stage2HydratedOverlay>();
+  private hasSecurityStatusCol: boolean | null = null;
+  private hasLeanDocs = false;
 
   constructor(
     db: DatabaseSync,
@@ -725,10 +747,343 @@ export class HybridSearchEngine {
     this.client = client;
     this.config = { ...DEFAULT_SEARCH_CONFIG, ...config };
     for (const d of docs) {
+      if (d.isLean) this.hasLeanDocs = true;
       this.docsById.set(d.objectId, d);
       this.entityTermsById.set(d.objectId, extractDocEntityTerms(d));
       this.allDocs.push(d);
     }
+  }
+
+  static async createAsync(
+    db: DatabaseSync,
+    client: GeminiV3Client,
+    docs: readonly SearchDocumentSummary[],
+    config: Partial<HybridSearchConfig> = {},
+    chunkSize = 1000,
+  ): Promise<HybridSearchEngine> {
+    const engine = new HybridSearchEngine(db, client, [], config);
+    const step = Math.max(100, chunkSize);
+    for (let i = 0; i < docs.length; i += step) {
+      const end = Math.min(docs.length, i + step);
+      for (let j = i; j < end; j += 1) {
+        const d = docs[j];
+        if (d.isLean) engine.hasLeanDocs = true;
+        engine.docsById.set(d.objectId, d);
+        engine.entityTermsById.set(d.objectId, extractDocEntityTerms(d));
+        engine.allDocs.push(d);
+      }
+      if (end < docs.length) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+    return engine;
+  }
+
+  private stage2CacheKey(doc: SearchDocumentSummary): string {
+    return doc.primaryVersionId || doc.objectId;
+  }
+
+  private setStage2Overlay(key: string, overlay: Stage2HydratedOverlay): void {
+    const cap = Math.max(1, this.config.maxStage2CacheEntries);
+    if (this.stage2HydratedByKey.has(key)) {
+      this.stage2HydratedByKey.delete(key);
+    } else if (this.stage2HydratedByKey.size >= cap) {
+      const oldest = this.stage2HydratedByKey.keys().next().value;
+      if (oldest !== undefined) this.stage2HydratedByKey.delete(oldest);
+    }
+    this.stage2HydratedByKey.set(key, overlay);
+  }
+
+  private getHasSecurityStatusCol(): boolean {
+    if (this.hasSecurityStatusCol === null) {
+      const cols = new Set(
+        (this.db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+      );
+      this.hasSecurityStatusCol = cols.has("security_status");
+    }
+    return this.hasSecurityStatusCol;
+  }
+
+  private queryLiveVisibleObjectIds(objectIds: readonly string[]): Set<string> {
+    const visible = new Set<string>();
+    if (objectIds.length === 0) return visible;
+    const secClause = this.getHasSecurityStatusCol()
+      ? "COALESCE(v.security_status, 'clean') != 'suspicious' AND "
+      : "";
+    const unique = [...new Set(objectIds)];
+    const CHUNK = 500;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(
+          `SELECT o.object_id
+           FROM objects o
+           JOIN object_versions v ON v.version_id = o.primary_version_id
+           WHERE o.object_id IN (${placeholders})
+             AND ${secClause}COALESCE(v.implementation_quality, '') != 'stub_or_mock'`,
+        )
+        .all(...chunk) as { object_id: string }[];
+      for (const r of rows) visible.add(r.object_id);
+    }
+    return visible;
+  }
+
+  private pruneHiddenSessionHits(session: CachedSearchSession): void {
+    if (!this.hasLeanDocs) return;
+    if (session.verified.length === 0 && session.nearMatches.length === 0) return;
+    const ids = [
+      ...session.verified.map((h) => h.objectId),
+      ...session.nearMatches.map((h) => h.objectId),
+    ];
+    const visible = this.queryLiveVisibleObjectIds(ids);
+    if (visible.size === new Set(ids).size) return;
+    const removed = new Set<string>();
+    session.verified = session.verified.filter((h) => {
+      if (visible.has(h.objectId)) return true;
+      removed.add(h.objectId);
+      return false;
+    });
+    session.nearMatches = session.nearMatches.filter((h) => {
+      if (visible.has(h.objectId)) return true;
+      removed.add(h.objectId);
+      return false;
+    });
+    session.servedCount = Math.min(session.servedCount, session.verified.length);
+    for (const id of removed) {
+      session.hydratedOverlays.delete(id);
+      const doc = this.docsById.get(id);
+      if (doc) this.stage2HydratedByKey.delete(this.stage2CacheKey(doc));
+    }
+  }
+
+  private hydrateStage2Window(
+    candidates: readonly PoolCandidate[],
+  ): Map<string, Stage2HydratedOverlay> {
+    const windowOverlays = new Map<string, Stage2HydratedOverlay>();
+    const leanDocs: SearchDocumentSummary[] = [];
+    for (const c of candidates) {
+      const doc = this.docsById.get(c.objectId);
+      if (doc?.isLean) {
+        leanDocs.push(doc);
+      }
+    }
+    if (leanDocs.length === 0) return windowOverlays;
+
+    const secCol = this.getHasSecurityStatusCol() ? "v.security_status" : "'clean' AS security_status";
+    const allLeanIds = [...new Set(leanDocs.map((d) => d.objectId))];
+    const allPlaceholders = allLeanIds.map(() => "?").join(",");
+
+    const liveRows = this.db
+      .prepare(
+        `SELECT o.object_id, o.primary_version_id, ${secCol}, v.implementation_quality
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE o.object_id IN (${allPlaceholders})`,
+      )
+      .all(...allLeanIds) as {
+        object_id: string;
+        primary_version_id: string;
+        security_status: string;
+        implementation_quality: string;
+      }[];
+    const liveById = new Map(liveRows.map((r) => [r.object_id, r]));
+
+    const missingDocs: SearchDocumentSummary[] = [];
+    for (const doc of leanDocs) {
+      const fallbackKey = this.stage2CacheKey(doc);
+      const live = liveById.get(doc.objectId);
+      if (!live) {
+        this.stage2HydratedByKey.delete(fallbackKey);
+        windowOverlays.set(doc.objectId, {
+          hidden: true,
+          name: doc.name,
+          installReadiness: "unavailable",
+          skillMdHead: "",
+          securityStatus: doc.securityStatus || "clean",
+          implementationQuality: doc.implementationQuality || "doc_only",
+        });
+        continue;
+      }
+      const liveSec = live.security_status || "clean";
+      const liveImpl = normalizeImplQuality(live.implementation_quality);
+      const liveHidden = liveSec === "suspicious" || liveImpl === "stub_or_mock";
+      const liveKey = live.primary_version_id || fallbackKey;
+      if (liveHidden) {
+        this.stage2HydratedByKey.delete(fallbackKey);
+        this.stage2HydratedByKey.delete(liveKey);
+        windowOverlays.set(doc.objectId, {
+          hidden: true,
+          name: doc.name,
+          installReadiness: "unavailable",
+          skillMdHead: "",
+          securityStatus: liveSec,
+          implementationQuality: liveImpl,
+        });
+        continue;
+      }
+      const cached = this.stage2HydratedByKey.get(liveKey);
+      if (
+        cached &&
+        !cached.hidden &&
+        cached.securityStatus === liveSec &&
+        cached.implementationQuality === liveImpl
+      ) {
+        this.setStage2Overlay(liveKey, cached);
+        windowOverlays.set(doc.objectId, cached);
+      } else {
+        missingDocs.push(doc);
+      }
+    }
+
+    if (missingDocs.length === 0) return windowOverlays;
+
+    const objectIds = [...new Set(missingDocs.map((d) => d.objectId))];
+    const placeholders = objectIds.map(() => "?").join(",");
+
+    const verRows = this.db
+      .prepare(
+        `SELECT o.object_id, o.primary_version_id, o.name, v.skill_md, v.entry_path,
+                ${secCol}, v.implementation_quality
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE o.object_id IN (${placeholders})`,
+      )
+      .all(...objectIds) as {
+        object_id: string;
+        primary_version_id: string;
+        name: string;
+        skill_md: string;
+        entry_path: string;
+        security_status: string;
+        implementation_quality: string;
+      }[];
+    const rowById = new Map(verRows.map((r) => [r.object_id, r]));
+
+    const srcRows = this.db
+      .prepare(
+        `SELECT object_id, version_id, platform, url, raw_id, author, downloads
+         FROM object_sources
+         WHERE object_id IN (${placeholders})`,
+      )
+      .all(...objectIds) as {
+        object_id: string;
+        version_id: string | null;
+        platform: string;
+        url: string;
+        raw_id: string;
+        author: string;
+        downloads: number;
+      }[];
+    const sourcesByObj = new Map<
+      string,
+      {
+        versionId: string | null;
+        platform: string;
+        url: string;
+        rawId: string;
+        author: string;
+        downloads: number;
+      }[]
+    >();
+    for (const s of srcRows) {
+      const arr = sourcesByObj.get(s.object_id) ?? [];
+      arr.push({
+        versionId: s.version_id,
+        platform: s.platform,
+        url: s.url,
+        rawId: s.raw_id,
+        author: s.author,
+        downloads: s.downloads,
+      });
+      sourcesByObj.set(s.object_id, arr);
+    }
+
+    for (const doc of missingDocs) {
+      const row = rowById.get(doc.objectId);
+      if (!row) {
+        windowOverlays.set(doc.objectId, {
+          hidden: true,
+          name: doc.name,
+          installReadiness: "unavailable",
+          skillMdHead: "",
+          securityStatus: doc.securityStatus || "clean",
+          implementationQuality: doc.implementationQuality || "doc_only",
+        });
+        continue;
+      }
+      const key = row.primary_version_id || this.stage2CacheKey(doc);
+      const securityStatus = row.security_status || "clean";
+      const implementationQuality = normalizeImplQuality(row.implementation_quality);
+      const hidden = securityStatus === "suspicious" || implementationQuality === "stub_or_mock";
+      const objSources = sourcesByObj.get(doc.objectId) ?? [];
+      const primarySourceUrl =
+        objSources.find((s) => s.versionId === row.primary_version_id)?.url ?? objSources.at(0)?.url ?? null;
+      const resolvedName = repairCorruptedSkillName(
+        row.name,
+        row.skill_md,
+        null,
+        row.entry_path,
+        primarySourceUrl,
+      );
+      const installSummary = deriveInstallSummaryFromSources(
+        objSources,
+        row.primary_version_id,
+        null,
+        resolvedName,
+      );
+      const overlay: Stage2HydratedOverlay = {
+        hidden,
+        name: resolvedName,
+        installReadiness: installSummary.readiness,
+        cardDistilledMd: distillSkillMd(row.skill_md, MAX_STAGE2_SKILL_MD_CHARS) || undefined,
+        skillMdHead: (row.skill_md || "").slice(0, 500),
+        securityStatus,
+        implementationQuality,
+      };
+      if (!hidden) {
+        this.setStage2Overlay(key, overlay);
+      }
+      windowOverlays.set(doc.objectId, overlay);
+    }
+    return windowOverlays;
+  }
+
+  private applyOverlay(
+    doc: SearchDocumentSummary,
+    overlay: Stage2HydratedOverlay | undefined,
+  ): SearchDocumentSummary | undefined {
+    if (!overlay) return doc;
+    if (overlay.hidden) return undefined;
+    return {
+      ...doc,
+      name: overlay.name,
+      installReadiness: overlay.installReadiness,
+      cardDistilledMd: overlay.cardDistilledMd,
+      skillMdHead: overlay.skillMdHead,
+      securityStatus: overlay.securityStatus,
+      implementationQuality: overlay.implementationQuality,
+    };
+  }
+
+  private buildEffectiveDocsMap(
+    hits: readonly SearchHit[],
+    sessionOverlays: ReadonlyMap<string, Stage2HydratedOverlay>,
+  ): ReadonlyMap<string, SearchDocumentSummary> {
+    if (sessionOverlays.size === 0 && this.stage2HydratedByKey.size === 0) return this.docsById;
+    const map = new Map<string, SearchDocumentSummary>();
+    for (const h of hits) {
+      const doc = this.docsById.get(h.objectId);
+      if (!doc) continue;
+      if (!doc.isLean) {
+        map.set(h.objectId, doc);
+        continue;
+      }
+      const overlay = sessionOverlays.get(h.objectId) ?? this.stage2HydratedByKey.get(this.stage2CacheKey(doc));
+      const effective = this.applyOverlay(doc, overlay);
+      if (effective) map.set(h.objectId, effective);
+    }
+    return map;
   }
 
   private cacheKey(query: string, filters: SearchFilters, pageSize: number): string {
@@ -838,9 +1193,15 @@ export class HybridSearchEngine {
     query: string,
     windowCandidates: readonly PoolCandidate[],
     queryLang: string | null,
-  ): Promise<{ survivors: SearchHit[]; nearMatches: SearchHit[]; latencyMs: number; inputTokens: number }> {
+  ): Promise<{
+    survivors: SearchHit[];
+    nearMatches: SearchHit[];
+    survivorOverlays: Map<string, Stage2HydratedOverlay>;
+    latencyMs: number;
+    inputTokens: number;
+  }> {
     if (windowCandidates.length === 0) {
-      return { survivors: [], nearMatches: [], latencyMs: 0, inputTokens: 0 };
+      return { survivors: [], nearMatches: [], survivorOverlays: new Map(), latencyMs: 0, inputTokens: 0 };
     }
 
     const lines: string[] = [
@@ -858,11 +1219,16 @@ export class HybridSearchEngine {
       "Candidates:",
     ];
 
+    const windowOverlays = this.hydrateStage2Window(windowCandidates);
+    const hydratedDocs = new Map<number, SearchDocumentSummary>();
     const questions: Record<string, DecisionQuestion> = {};
     for (let i = 0; i < windowCandidates.length; i += 1) {
       const c = windowCandidates[i];
-      const doc = this.docsById.get(c.objectId);
+      const rawDoc = this.docsById.get(c.objectId);
+      if (!rawDoc) continue;
+      const doc = rawDoc.isLean ? this.applyOverlay(rawDoc, windowOverlays.get(c.objectId)) : rawDoc;
       if (!doc) continue;
+      hydratedDocs.set(i, doc);
       lines.push(formatVerifyCandidateLine(i, doc));
       questions[`c${i}`] = {
         type: "noul",
@@ -876,20 +1242,32 @@ export class HybridSearchEngine {
       };
     }
 
+    if (Object.keys(questions).length === 0) {
+      return { survivors: [], nearMatches: [], survivorOverlays: new Map(), latencyMs: 0, inputTokens: 0 };
+    }
+
     const res = await this.client.decide(lines.join("\n"), questions);
+    const postVisibleIds = this.hasLeanDocs
+      ? this.queryLiveVisibleObjectIds([...hydratedDocs.values()].filter((d) => d.isLean).map((d) => d.objectId))
+      : null;
     const survivors: SearchHit[] = [];
     const nearMatches: SearchHit[] = [];
+    const survivorOverlays = new Map<string, Stage2HydratedOverlay>();
     const NEAR_MATCH_FLOOR = 0.03;
 
     for (let i = 0; i < windowCandidates.length; i += 1) {
       const c = windowCandidates[i];
-      const doc = this.docsById.get(c.objectId);
+      const doc = hydratedDocs.get(i);
       const ans = res.answers[`c${i}`];
       const rawAnswer = ans as { type?: unknown; noul?: unknown } | undefined;
       const rawNoul = rawAnswer?.type === "noul" ? rawAnswer.noul : 0;
       const likelihood =
         typeof rawNoul === "number" && Number.isFinite(rawNoul) && rawNoul >= 0 && rawNoul <= 1 ? rawNoul : 0;
       if (!doc) continue;
+      if (postVisibleIds && doc.isLean && !postVisibleIds.has(doc.objectId)) {
+        this.stage2HydratedByKey.delete(this.stage2CacheKey(doc));
+        continue;
+      }
       const rankScore = Number(computeHitRankScore(likelihood, doc, queryLang).toFixed(4));
       const demotedReason = computeDemotedReasons(doc);
       const hit: SearchHit = {
@@ -904,6 +1282,8 @@ export class HybridSearchEngine {
       };
       if (likelihood >= this.config.relevanceThreshold) {
         survivors.push(hit);
+        const ov = windowOverlays.get(c.objectId);
+        if (ov) survivorOverlays.set(c.objectId, ov);
       } else if (likelihood >= NEAR_MATCH_FLOOR) {
         nearMatches.push(hit);
       }
@@ -914,6 +1294,7 @@ export class HybridSearchEngine {
     return {
       survivors,
       nearMatches: nearMatches.slice(0, 5),
+      survivorOverlays,
       latencyMs: res.latencyMs,
       inputTokens: res.usage.total_input_tokens,
     };
@@ -926,6 +1307,7 @@ export class HybridSearchEngine {
     const key = this.cacheKey(boundedQuery, filters, pageSize);
     const session = this.sessionCache.get(key);
     if (!session || Date.now() - session.createdAt >= this.config.cacheTtlMs) return false;
+    this.pruneHiddenSessionHits(session);
     return session.verified.length >= page * pageSize || session.tailExhausted;
   }
 
@@ -960,6 +1342,7 @@ export class HybridSearchEngine {
             verified: [],
             servedCount: 0,
             nearMatches: [],
+            hydratedOverlays: new Map(),
             tailExhausted: built.pool.length === 0,
             lock: Promise.resolve(),
           };
@@ -986,6 +1369,7 @@ export class HybridSearchEngine {
     let decisionInputTokens = 0;
 
     const runLocked = async (): Promise<void> => {
+      this.pruneHiddenSessionHits(activeSession);
       const diversifyUnserved = (): void => {
         if (activeSession.verified.length <= activeSession.servedCount + MAX_SINGLE_PROVIDER_PER_PAGE) return;
         const unserved = activeSession.verified.slice(activeSession.servedCount);
@@ -1032,13 +1416,19 @@ export class HybridSearchEngine {
           continue;
         }
         activeSession.verified.push(...verifiedWin.survivors);
+        for (const [id, ov] of verifiedWin.survivorOverlays) {
+          activeSession.hydratedOverlays.set(id, ov);
+        }
         if (activeSession.verified.length > activeSession.servedCount + 1) {
           const tail = activeSession.verified.slice(activeSession.servedCount);
           tail.sort((a, b) => this.compareHits(a, b, activeSession.queryLang));
           activeSession.verified.splice(activeSession.servedCount, tail.length, ...tail);
         }
         const servedPrefix = activeSession.verified.slice(0, activeSession.servedCount);
-        const dedupedAll = deduplicateSearchHits(activeSession.verified, this.docsById);
+        const dedupedAll = deduplicateSearchHits(
+          activeSession.verified,
+          this.buildEffectiveDocsMap(activeSession.verified, activeSession.hydratedOverlays),
+        );
         const dedupedTail = dedupedAll.filter((h) => !servedPrefix.some((s) => s.objectId === h.objectId));
         activeSession.verified.splice(activeSession.servedCount, activeSession.verified.length - activeSession.servedCount, ...dedupedTail);
         if (activeSession.nextWindowOffset >= activeSession.pool.length) {
@@ -1062,6 +1452,7 @@ export class HybridSearchEngine {
       ) {
         diversifyUnserved();
       }
+      this.pruneHiddenSessionHits(activeSession);
     };
 
     const nextLock = activeSession.lock.then(runLocked, runLocked);

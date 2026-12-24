@@ -20,6 +20,7 @@ import {
   isLowTrustMirrorUrl,
   mergeNullableStars,
   parseIsoTimestampMs,
+  resolveTrustedVersionPublishedAt,
 } from "../core/skill-card.js";
 export { extractSkillHubPair };
 import { normalizeForChecksum, sha256Hex } from "../crawlers/package.js";
@@ -47,6 +48,7 @@ export interface SourceRepairSummary {
   orphanPrimariesFixed: number;
   primaryFlagsFixed: number;
   sourceCountsSynced: number;
+  crawlTimestampsCleared: number;
   objectsUpdated: number;
 }
 
@@ -236,6 +238,7 @@ interface VersionCandidateRow {
   object_id: string;
   version_label: string;
   published_at: string;
+  root_dir: string;
   downloads: number;
   is_primary: number;
   file_tree_json: string;
@@ -347,6 +350,7 @@ export function repairV3Sources(
       orphanPrimariesFixed: 0,
       primaryFlagsFixed: 0,
       sourceCountsSynced: 0,
+      crawlTimestampsCleared: 0,
       objectsUpdated: 0,
     };
 
@@ -670,7 +674,7 @@ export function repairV3Sources(
     const fileTreeCol = verCols.has("file_tree_json") ? "file_tree_json" : "file_tree";
     const objMetaRows = db
       .prepare(
-        `SELECT object_id, name, summary, primary_version_id, source_count, version_count${hasStarsCol ? ", stars" : ""}
+        `SELECT object_id, name, summary, primary_version_id, source_count, version_count, last_updated${hasStarsCol ? ", stars" : ""}
          FROM objects`,
       )
       .all() as {
@@ -680,16 +684,19 @@ export function repairV3Sources(
       primary_version_id: string;
       source_count: number;
       version_count: number;
+      last_updated: string;
       stars?: number;
     }[];
     const allVersions = db
       .prepare(
-        `SELECT version_id, object_id, version_label, published_at, downloads, is_primary, ${fileTreeCol} AS file_tree_json
+        `SELECT version_id, object_id, version_label, published_at, root_dir, downloads, is_primary, ${fileTreeCol} AS file_tree_json
          FROM object_versions`,
       )
       .all() as unknown as VersionCandidateRow[];
     const survivingByObj = new Map<string, { url: string; stars: number | null; platform: string }[]>();
     const urlsByObjVer = new Map<string, string[]>();
+    const sourcesByVer = new Map<string, { platform: string; url: string; fetchedAt: string }[]>();
+    const sourcesByObj = new Map<string, { platform: string; url: string; fetchedAt: string }[]>();
     for (const sr of finalSurviving) {
       let list = survivingByObj.get(sr.objectId);
       if (!list) {
@@ -697,15 +704,32 @@ export function repairV3Sources(
         survivingByObj.set(sr.objectId, list);
       }
       list.push({ url: sr.url, stars: sr.stars !== null && sr.stars > 0 ? sr.stars : null, platform: sr.platform });
+      const objSrcs = sourcesByObj.get(sr.objectId) ?? [];
+      objSrcs.push({ platform: sr.platform, url: sr.url, fetchedAt: sr.fetchedAt });
+      sourcesByObj.set(sr.objectId, objSrcs);
       if (sr.versionId) {
         const vKey = `${sr.objectId}|${sr.versionId}`;
         const vUrls = urlsByObjVer.get(vKey) ?? [];
         vUrls.push(sr.url);
         urlsByObjVer.set(vKey, vUrls);
+        const vSrcs = sourcesByVer.get(sr.versionId) ?? [];
+        vSrcs.push({ platform: sr.platform, url: sr.url, fetchedAt: sr.fetchedAt });
+        sourcesByVer.set(sr.versionId, vSrcs);
       }
     }
+    const clearVersionPublishedAts: string[] = [];
     const versionsByObj = new Map<string, VersionCandidateRow[]>();
     for (const v of allVersions) {
+      const rawPub = (v.published_at || "").trim();
+      if (rawPub.length > 0) {
+        const verSrcs = sourcesByVer.get(v.version_id) ?? sourcesByObj.get(v.object_id) ?? [];
+        if (resolveTrustedVersionPublishedAt(rawPub, verSrcs, v.root_dir) === null) {
+          clearVersionPublishedAts.push(v.version_id);
+          v.published_at = "";
+          summary.crawlTimestampsCleared += 1;
+          touchedObjects.add(v.object_id);
+        }
+      }
       let list = versionsByObj.get(v.object_id);
       if (!list) {
         list = [];
@@ -717,6 +741,7 @@ export function repairV3Sources(
     const primaryReassigns: { objectId: string; name: string; summary: string; newPrimaryVersionId: string }[] = [];
     const primaryFlagFixes: { objectId: string; primaryVersionId: string }[] = [];
     const countSyncs: { objectId: string; sourceCount: number; versionCount: number; stars?: number }[] = [];
+    const lastUpdatedSyncs: { objectId: string; lastUpdated: string }[] = [];
 
     for (const obj of objMetaRows) {
       const vers = versionsByObj.get(obj.object_id) ?? [];
@@ -794,6 +819,27 @@ export function repairV3Sources(
         }
         touchedObjects.add(obj.object_id);
       }
+
+      const effectivePrimaryVer = vers.find((v) => v.version_id === effectivePrimaryId);
+      const cleanedPrimaryPub = (effectivePrimaryVer?.published_at ?? "").trim();
+      const rawObjLastUpdated = (obj.last_updated || "").trim();
+      const effectivePrimarySrcs =
+        sourcesByVer.get(effectivePrimaryId) ?? sourcesByObj.get(obj.object_id) ?? [];
+      const objLastUpdatedIsInvalid =
+        rawObjLastUpdated.length > 0 &&
+        resolveTrustedVersionPublishedAt(
+          rawObjLastUpdated,
+          effectivePrimarySrcs,
+          effectivePrimaryVer?.root_dir,
+        ) === null;
+      const primaryChanged = effectivePrimaryId !== obj.primary_version_id;
+      const shouldSyncLastUpdated =
+        rawObjLastUpdated !== cleanedPrimaryPub &&
+        (cleanedPrimaryPub.length > 0 || objLastUpdatedIsInvalid || primaryChanged);
+      if (shouldSyncLastUpdated) {
+        lastUpdatedSyncs.push({ objectId: obj.object_id, lastUpdated: cleanedPrimaryPub });
+        touchedObjects.add(obj.object_id);
+      }
     }
 
     summary.objectsUpdated = touchedObjects.size;
@@ -807,7 +853,9 @@ export function repairV3Sources(
       statMerges.size > 0 ||
       primaryReassigns.length > 0 ||
       primaryFlagFixes.length > 0 ||
-      countSyncs.length > 0
+      countSyncs.length > 0 ||
+      clearVersionPublishedAts.length > 0 ||
+      lastUpdatedSyncs.length > 0
     ) {
       const updStmt = db.prepare("UPDATE object_sources SET url = ?, author = ? WHERE id = ?");
       const updWithRawStmt = db.prepare("UPDATE object_sources SET url = ?, author = ?, raw_id = ? WHERE id = ?");
@@ -827,6 +875,12 @@ export function repairV3Sources(
       const updObjCountsStmt = hasStarsCol
         ? db.prepare("UPDATE objects SET source_count = ?, version_count = ?, stars = ? WHERE object_id = ?")
         : db.prepare("UPDATE objects SET source_count = ?, version_count = ? WHERE object_id = ?");
+      const clearVerPublishedAtStmt = db.prepare(
+        "UPDATE object_versions SET published_at = '' WHERE version_id = ?",
+      );
+      const updObjLastUpdatedStmt = db.prepare(
+        "UPDATE objects SET last_updated = ? WHERE object_id = ?",
+      );
       const getVerV4FtsStmt = db.prepare(
         "SELECT skill_md, capabilities, expected_input, credentials, config_env_vars FROM object_versions WHERE version_id = ?",
       );
@@ -898,6 +952,13 @@ export function repairV3Sources(
         } else {
           updObjCountsStmt.run(c.sourceCount, c.versionCount, c.objectId);
         }
+      }
+      for (const verId of clearVersionPublishedAts) {
+        clearVerPublishedAtStmt.run(verId);
+      }
+      for (const l of lastUpdatedSyncs) {
+        touchedObjectIds.add(l.objectId);
+        updObjLastUpdatedStmt.run(l.lastUpdated, l.objectId);
       }
     }
 

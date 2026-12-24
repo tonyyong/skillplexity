@@ -1,5 +1,13 @@
 import type { CanonicalSkill } from "../identity/types.js";
 import {
+  isDedicatedSingleSkillGithubSource,
+  isInstalledCopyMirrorUrl,
+  isLowTrustMirrorUrl,
+  isTrustedRegistryPlatform,
+  resolveUpstreamUpdatedAt,
+} from "../core/skill-card.js";
+export { isDedicatedSingleSkillGithubSource };
+import {
   loadCorpus as storeLoad,
   saveCorpus as storeSave,
   upsertSkills as storeUpsert,
@@ -63,10 +71,112 @@ export function syncDeclaredVersion(skill: CanonicalSkill, declared: string | nu
   return true;
 }
 
+const GITHUB_HOSTED_PLATFORMS = new Set(["github", "skillssh", "agentskill", "skillsmp"]);
+const PLACEHOLDER_LABEL_SOURCES = new Set(["placeholder", "crawl-sequence"]);
+
+function isGithubUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    return host === "github.com" || host === "www.github.com";
+  } catch {
+    return false;
+  }
+}
+
+function toIsoString(v: unknown): string | null {
+  if (v == null) return null;
+  if (v instanceof Date) {
+    const t = v.getTime();
+    return Number.isFinite(t) ? v.toISOString() : null;
+  }
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (!trimmed) return null;
+    const t = Date.parse(trimmed);
+    return Number.isFinite(t) ? new Date(t).toISOString() : null;
+  }
+  return null;
+}
+
+export function resolveTrustedSkillPublishedAt(skill: CanonicalSkill): string | null {
+  const srcs = skill.provenance?.sources ?? [];
+  const crawlIsos = srcs
+    .map((s) => toIsoString(s.crawledAt))
+    .filter((v): v is string => Boolean(v));
+  const pickLatestTrusted = (candidates: readonly unknown[]): string | null => {
+    let bestMs = -Infinity;
+    let bestIso: string | null = null;
+    for (const c of candidates) {
+      const iso = toIsoString(c);
+      if (!iso) continue;
+      const safe = resolveUpstreamUpdatedAt(iso, crawlIsos);
+      if (!safe) continue;
+      const ms = Date.parse(safe);
+      if (Number.isFinite(ms) && ms > bestMs) {
+        bestMs = ms;
+        bestIso = safe;
+      }
+    }
+    return bestIso;
+  };
+
+  const registryCandidates: unknown[] = [];
+  for (const s of srcs) {
+    if (!isTrustedRegistryPlatform(s.platform)) continue;
+    if (isGithubUrl(s.url)) continue;
+    const gm = s.githubMeta;
+    if (!gm) continue;
+    registryCandidates.push(gm.latestReleaseAt, gm.pushedAt, gm.updatedAt);
+  }
+  const fromRegistry = pickLatestTrusted(registryCandidates);
+  if (fromRegistry) return fromRegistry;
+
+  const verCandidates: unknown[] = [];
+  for (const v of skill.versions ?? []) {
+    const vFromRegistry = isTrustedRegistryPlatform(v.source);
+    const vFromDedicatedGh =
+      !vFromRegistry &&
+      (!v.labelSource || !PLACEHOLDER_LABEL_SOURCES.has(v.labelSource)) &&
+      srcs.some(
+        (s) =>
+          (s.platform || "").toLowerCase() === (v.source || "").toLowerCase() &&
+          isDedicatedSingleSkillGithubSource(s, skill.package?.rootDir),
+      );
+    if (!vFromRegistry && !vFromDedicatedGh) continue;
+    verCandidates.push(v.publishedAt);
+  }
+  const fromVersion = pickLatestTrusted(verCandidates);
+  if (fromVersion) return fromVersion;
+
+  const dedicatedGhCandidates: unknown[] = [];
+  for (const s of srcs) {
+    if (!isDedicatedSingleSkillGithubSource(s, skill.package?.rootDir)) continue;
+    const gm = s.githubMeta;
+    if (!gm) continue;
+    dedicatedGhCandidates.push(gm.latestReleaseAt, gm.pushedAt);
+  }
+  return pickLatestTrusted(dedicatedGhCandidates);
+}
+
+export function syncTrustedVersionPublishedAt(skill: CanonicalSkill): void {
+  const v0 = skill.versions?.[0];
+  if (!v0) return;
+  const resolved = resolveTrustedSkillPublishedAt(skill);
+  if (resolved) {
+    v0.publishedAt = new Date(resolved);
+  } else if (v0.labelSource && PLACEHOLDER_LABEL_SOURCES.has(v0.labelSource)) {
+    v0.publishedAt = null;
+  }
+}
+
 export function recomputeAggregatedStats(skill: CanonicalSkill): void {
   const srcs = skill.provenance?.sources ?? [];
   const num = (n: number | null | undefined) => (typeof n === "number" && n > 0 ? n : 0);
   const toMs = (v: unknown): number => (v instanceof Date ? v.getTime() : Date.parse(String(v ?? "")));
+  const crawlIsos = srcs
+    .map((s) => toIsoString(s.crawledAt))
+    .filter((v): v is string => Boolean(v));
 
   let totalDownloads = 0;
   let totalInstalls = 0;
@@ -85,16 +195,22 @@ export function recomputeAggregatedStats(skill: CanonicalSkill): void {
         earliestCreated = created;
       }
 
-      const isGithubHosted =
-        s.platform === "github" ||
-        s.platform === "skillssh" ||
-        s.platform === "agentskill" ||
-        s.platform === "skillsmp";
+      const plat = (s.platform || "").toLowerCase();
+      const isGithubHosted = GITHUB_HOSTED_PLATFORMS.has(plat) && (plat !== "agentskill" || isGithubUrl(s.url));
+      const skipMirrorGithubPush =
+        isGithubHosted &&
+        (isLowTrustMirrorUrl(s.url) ||
+          isInstalledCopyMirrorUrl(s.url) ||
+          !isDedicatedSingleSkillGithubSource(s, skill.package?.rootDir));
       const candidates = isGithubHosted
-        ? [gm.pushedAt, gm.latestReleaseAt]
+        ? skipMirrorGithubPush
+          ? []
+          : [gm.pushedAt, gm.latestReleaseAt]
         : [gm.pushedAt, gm.latestReleaseAt, gm.updatedAt];
       for (const act of candidates) {
-        const ms = toMs(act);
+        const iso = toIsoString(act);
+        const safe = iso ? resolveUpstreamUpdatedAt(iso, crawlIsos) : null;
+        const ms = safe ? Date.parse(safe) : NaN;
         if (Number.isFinite(ms) && (latest === null || ms > latest)) latest = ms;
       }
     }
@@ -106,7 +222,19 @@ export function recomputeAggregatedStats(skill: CanonicalSkill): void {
   }
 
   for (const v of skill.versions ?? []) {
-    const ms = toMs(v.publishedAt);
+    const vFromRegistry = isTrustedRegistryPlatform(v.source);
+    const vFromDedicatedGh =
+      !vFromRegistry &&
+      (!v.labelSource || !PLACEHOLDER_LABEL_SOURCES.has(v.labelSource)) &&
+      srcs.some(
+        (s) =>
+          (s.platform || "").toLowerCase() === (v.source || "").toLowerCase() &&
+          isDedicatedSingleSkillGithubSource(s, skill.package?.rootDir),
+      );
+    if (!vFromRegistry && !vFromDedicatedGh) continue;
+    const iso = toIsoString(v.publishedAt);
+    const safe = iso ? resolveUpstreamUpdatedAt(iso, crawlIsos) : null;
+    const ms = safe ? Date.parse(safe) : NaN;
     if (Number.isFinite(ms) && (latest === null || ms > latest)) latest = ms;
   }
 

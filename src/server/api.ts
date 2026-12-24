@@ -36,11 +36,13 @@ import {
   deriveInstallSummaryFromSources,
   filterUserFacingConfigEnvVars,
   normalizeDataProviders,
+  resolveTrustedVersionPublishedAt,
 } from "../core/skill-card.js";
 import {
   HybridSearchEngine,
+  isAtOrAfterCutoff,
   tokenizeForFts,
-  updatedSinceCutoffIso,
+  updatedSinceCutoffMs,
   type SearchFilters,
 } from "../core/search-engine.js";
 import {
@@ -988,37 +990,24 @@ export function createV3App(opts: V3AppOptions = {}): {
       };
     }
     const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
-    const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
+    const cutoffMs = updatedSinceCutoffMs(filters.updatedWithin);
     const visibleWhere = visibleV4ObjectWhere(db);
-    const ftsIds = (
-      cutoffIso
-        ? db
-            .prepare(
-              `SELECT objects_fts.object_id
-               FROM objects_fts
-               JOIN objects o ON o.object_id = objects_fts.object_id
-               JOIN object_versions v ON v.version_id = o.primary_version_id
-               WHERE objects_fts MATCH ? AND o.last_updated >= ?
-                 AND ${visibleWhere}
-               ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
-            )
-            .all(expr, cutoffIso)
-        : db
-            .prepare(
-              `SELECT objects_fts.object_id
-               FROM objects_fts
-               JOIN objects o ON o.object_id = objects_fts.object_id
-               JOIN object_versions v ON v.version_id = o.primary_version_id
-               WHERE objects_fts MATCH ?
-                 AND ${visibleWhere}
-               ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
-            )
-            .all(expr)
-    ) as { object_id: string }[];
+    const ftsIds = db
+      .prepare(
+        `SELECT objects_fts.object_id
+         FROM objects_fts
+         JOIN objects o ON o.object_id = objects_fts.object_id
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE objects_fts MATCH ?
+           AND ${visibleWhere}
+         ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
+      )
+      .all(expr) as { object_id: string }[];
     const allMatched = hydrateV3CardsByIds(
       db,
       ftsIds.map((r) => r.object_id),
     ).filter((c) => {
+      if (cutoffMs !== null && !isAtOrAfterCutoff(c.lastUpdated, cutoffMs)) return false;
       if (filters.executionMode && c.executionMode !== filters.executionMode) return false;
       if (filters.accessTier && c.accessTier !== filters.accessTier) return false;
       if (filters.language && c.language !== filters.language) return false;
@@ -1254,11 +1243,15 @@ export function createV3App(opts: V3AppOptions = {}): {
       .all(obj.object_id) as unknown as SourceRow[];
     const activeSources = installResolver.filterActiveSources(db, obj.object_id, sources);
     const platformsByVer = new Map<string, string[]>();
+    const sourcesByVer = new Map<string, SourceRow[]>();
     for (const s of activeSources) {
       if (!s.version_id) continue;
       const arr = platformsByVer.get(s.version_id) ?? [];
       if (!arr.includes(s.platform)) arr.push(s.platform);
       platformsByVer.set(s.version_id, arr);
+      const sArr = sourcesByVer.get(s.version_id) ?? [];
+      sArr.push(s);
+      sourcesByVer.set(s.version_id, sArr);
     }
 
     let skillCard: ReturnType<typeof projectSkillCardFromV4> | null = null;
@@ -1345,7 +1338,11 @@ export function createV3App(opts: V3AppOptions = {}): {
         skillId: v.skill_id,
         versionLabel: v.version_label || "",
         labelSource: v.label_source,
-        publishedAt: v.published_at || null,
+        publishedAt: resolveTrustedVersionPublishedAt(
+          v.published_at || null,
+          sourcesByVer.get(v.version_id) ?? activeSources,
+          v.root_dir,
+        ),
         selectionReason: v.selection_reason || null,
         isPrimary: v.is_primary === 1,
         downloads: v.downloads,
@@ -1496,6 +1493,16 @@ export function createV3App(opts: V3AppOptions = {}): {
     const { obj, version, allVersions } = resolved;
     const facets = getFacetsForObject(db, obj.object_id, version.version_id);
     const markets = facets.get("market") ?? [];
+    const wikiSrcRows = db
+      .prepare("SELECT version_id, platform, url, fetched_at FROM object_sources WHERE object_id = ?")
+      .all(obj.object_id) as { version_id: string | null; platform: string; url: string; fetched_at: string | null }[];
+    const wikiSourcesByVer = new Map<string, typeof wikiSrcRows>();
+    for (const s of wikiSrcRows) {
+      if (!s.version_id) continue;
+      const arr = wikiSourcesByVer.get(s.version_id) ?? [];
+      arr.push(s);
+      wikiSourcesByVer.set(s.version_id, arr);
+    }
     telemetry.emitFromHeaders(
       "skill_view",
       c.req.raw.headers,
@@ -1517,7 +1524,11 @@ export function createV3App(opts: V3AppOptions = {}): {
         versionId: v.version_id,
         skillId: v.skill_id,
         versionLabel: v.version_label || "",
-        publishedAt: v.published_at || null,
+        publishedAt: resolveTrustedVersionPublishedAt(
+          v.published_at || null,
+          wikiSourcesByVer.get(v.version_id) ?? wikiSrcRows,
+          v.root_dir,
+        ),
         selectionReason: v.selection_reason || null,
         isPrimary: v.is_primary === 1,
         entryPath: resolvePrimaryEntryPath(v),
@@ -1677,6 +1688,19 @@ export function createV3App(opts: V3AppOptions = {}): {
     );
     const verSources = allObjSources.filter((s) => s.version_id === version.version_id);
     const sources = verSources.length > 0 ? verSources : allObjSources;
+    const skillSourcesByVer = new Map<string, SourceRow[]>();
+    for (const s of allObjSources) {
+      if (!s.version_id) continue;
+      const arr = skillSourcesByVer.get(s.version_id) ?? [];
+      arr.push(s);
+      skillSourcesByVer.set(s.version_id, arr);
+    }
+    const isPrimaryResolved = version.version_id === obj.primary_version_id;
+    const safeSkillUpdatedAt = resolveTrustedVersionPublishedAt(
+      isPrimaryResolved ? version.published_at || obj.last_updated || null : version.published_at || null,
+      sources,
+      version.root_dir,
+    );
 
     return c.json({
       id: version.skill_id,
@@ -1700,7 +1724,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       },
       stats: {
         firstSeen: obj.first_seen || null,
-        lastUpdated: version.published_at || obj.last_updated || null,
+        lastUpdated: safeSkillUpdatedAt,
         sourceCount: sources.length,
         totalDownloads: obj.downloads,
         totalInstalls: obj.installs,
@@ -1708,7 +1732,11 @@ export function createV3App(opts: V3AppOptions = {}): {
       versions: allVersions.map((v) => ({
         versionId: v.version_id,
         versionLabel: v.version_label,
-        publishedAt: v.published_at || null,
+        publishedAt: resolveTrustedVersionPublishedAt(
+          v.published_at || null,
+          skillSourcesByVer.get(v.version_id) ?? allObjSources,
+          v.root_dir,
+        ),
       })),
       package: version.zip_key || files.length > 0 || version.skill_md.length > 0
         ? {

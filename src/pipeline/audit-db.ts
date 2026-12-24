@@ -4,7 +4,11 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveV3DbPath } from "../core/db.js";
 import { hasTable } from "../core/schema-v4.js";
-import { canonicalGithubTargetKey, detectInvalidFrontmatterYaml } from "../core/skill-card.js";
+import {
+  canonicalGithubTargetKey,
+  detectInvalidFrontmatterYaml,
+  resolveTrustedVersionPublishedAt,
+} from "../core/skill-card.js";
 import { isPlaceholderSkillName } from "../parser/formats/generic.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 
@@ -141,14 +145,15 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
   );
 
   const allSources = db
-    .prepare("SELECT object_id, version_id, platform, url, author FROM object_sources")
-    .all() as { object_id: string; version_id: string | null; platform: string; url: string; author: string }[];
+    .prepare("SELECT object_id, version_id, platform, url, author, fetched_at FROM object_sources")
+    .all() as { object_id: string; version_id: string | null; platform: string; url: string; author: string; fetched_at: string | null }[];
 
   const ghRepoGroups = new Map<string, { object_id: string; version_id: string | null; platform: string; repo: string; count: number }>();
   const invalidUrls: Record<string, unknown>[] = [];
   const legacySkillhub: Record<string, unknown>[] = [];
   const legacyClawhub: Record<string, unknown>[] = [];
   const sourcesByObj = new Map<string, typeof allSources>();
+  const sourcesByVer = new Map<string, typeof allSources>();
 
   for (const s of allSources) {
     let objList = sourcesByObj.get(s.object_id);
@@ -157,6 +162,11 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
       sourcesByObj.set(s.object_id, objList);
     }
     objList.push(s);
+    if (s.version_id) {
+      const verList = sourcesByVer.get(s.version_id) ?? [];
+      verList.push(s);
+      sourcesByVer.set(s.version_id, verList);
+    }
 
     const plat = s.platform.trim().toLowerCase();
     const url = s.url || "";
@@ -372,6 +382,22 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
   pushCheck("legacy_clawhub_slug_urls", "warn", legacyClawhub);
   pushCheck("primary_zero_install_commands", "warn", zeroInstallPrimary);
   pushCheck("cjk_name_tagged_en", "warn", cjkEnNames);
+  const allVersionTimestamps = db
+    .prepare("SELECT object_id, version_id, version_label, published_at, root_dir FROM object_versions WHERE published_at IS NOT NULL AND trim(published_at) != ''")
+    .all() as { object_id: string; version_id: string; version_label: string; published_at: string; root_dir: string }[];
+  const untrustedPublishedAt: Record<string, unknown>[] = [];
+  for (const v of allVersionTimestamps) {
+    const verSrcs = sourcesByVer.get(v.version_id) ?? sourcesByObj.get(v.object_id) ?? [];
+    if (resolveTrustedVersionPublishedAt(v.published_at, verSrcs, v.root_dir) === null) {
+      untrustedPublishedAt.push({
+        object_id: v.object_id,
+        version_id: v.version_id,
+        version_label: v.version_label,
+        published_at: v.published_at,
+      });
+    }
+  }
+  pushCheck("untrusted_version_published_at", "warn", untrustedPublishedAt);
   if (!isPublicMetadataIndex) {
     const fmRows = db
       .prepare(

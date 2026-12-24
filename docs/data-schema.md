@@ -36,7 +36,7 @@ Single source of truth for the Skillplexity SQLite catalog schema, column length
 | `source_count` | `INTEGER NOT NULL` | Int (`>= 0`) | Crawler aggregation | Distinct active `(platform, url)` listings in `object_sources`. | `2` |
 | `version_count` | `INTEGER NOT NULL` | Int (`>= 1`) | Crawler aggregation | Distinct indexed rows in `object_versions`. | `2` |
 | `first_seen` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) | Crawler (`crawledAt`) | First-indexed timestamp (`indexedAt`, validated `>= 2025-01-01`; never upstream repo `createdAt`). | `"2026-01-07T08:12:00.000Z"` |
-| `last_updated` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) | Crawler | Index record refresh timestamp. | `"2026-12-18T00:00:00.000Z"` |
+| `last_updated` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) or `""` | Crawler + version resolver | Primary version's trusted upstream publish timestamp (`""` when unknown; never crawl time or monorepo/mirror repo-level `pushedAt`). | `"2026-06-15T10:00:00.000Z"` |
 | `embedding` | `BLOB NOT NULL` | Fixed 772 bytes *(4-byte Float32 scale + 768 Int8 dims; DB `CHECK`)* | `gemini-embedding-2` | Int8-quantized 768-dim vector over deduplicated structured header + `distillSkillMd(skill_md, 5000)`. | `<Buffer 772 bytes>` |
 
 #### Upstream Popularity Metric Mapping (`downloads` vs. `installs` vs. `stars`)
@@ -65,7 +65,7 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | | `object_id` | `TEXT NOT NULL FK` | Fixed 20 chars | Version resolver | Parent `objects.object_id` (`ON DELETE CASCADE`). | `"obj:2e2cb75f0293d076"` |
 | | `skill_id` | `TEXT NOT NULL` | `<= 128` chars | Crawler | Legacy/single-source skill identifier. | `"skill:24mlight-yahoo-finance"` |
 | | `version_label` | `TEXT NOT NULL` | `<= 64` chars *(DB `CHECK`)* | Crawler | Semantic version or commit/release tag (`<= 40` chars rendered). | `"v1.0.0"` |
-| | `published_at` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) | Crawler | Upstream release timestamp (validated `<= fetched_at` as `upstreamUpdatedAt`). | `"2026-06-15T10:00:00Z"` |
+| | `published_at` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) or `""` | Crawler | Trusted upstream release timestamp (registry release date or dedicated single-skill GitHub `latestReleaseAt`/`pushedAt`, validated via `resolveTrustedVersionPublishedAt` against version sources, `root_dir`, and `object_sources.fetched_at`; `""` when unknown, never `crawledAt` or monorepo/mirror repo `pushedAt`). | `"2026-06-15T10:00:00Z"` |
 | | `is_primary` | `INTEGER NOT NULL` | `0` or `1` | Version resolver | `1` for primary version, `0` otherwise. | `1` |
 | | `downloads` | `INTEGER NOT NULL` | Int (`>= 0`) | Crawler | Version-level download count. | `22949` |
 | | `entry_path` | `TEXT` | Relative path (`<= 256` chars) | Crawler | Entry document path inside package (default `SKILL.md`). | `"SKILL.md"` |

@@ -30,6 +30,33 @@ export function updatedSinceCutoffIso(updatedWithin?: string, nowMs = Date.now()
   return new Date(nowMs - days * 86_400_000).toISOString();
 }
 
+export function updatedSinceCutoffMs(updatedWithin?: string, nowMs = Date.now()): number | null {
+  if (!updatedWithin) return null;
+  const days = UPDATED_WINDOW_DAYS[updatedWithin];
+  if (!days) return null;
+  return nowMs - days * 86_400_000;
+}
+
+export function isAtOrAfterCutoff(iso: string | null | undefined, cutoffMs: number): boolean {
+  if (!iso) return false;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && ms >= cutoffMs;
+}
+
+export function compareIsoTimestampsDesc(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): number {
+  const aMs = a ? Date.parse(a) : NaN;
+  const bMs = b ? Date.parse(b) : NaN;
+  const aValid = Number.isFinite(aMs);
+  const bValid = Number.isFinite(bMs);
+  if (!aValid && !bValid) return 0;
+  if (!aValid) return 1;
+  if (!bValid) return -1;
+  return bMs - aMs;
+}
+
 export interface SearchDocumentSummary {
   objectId: string;
   name: string;
@@ -734,7 +761,7 @@ export class HybridSearchEngine {
   }
 
   private getAllowedIds(filters: SearchFilters): Set<string> | null {
-    const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
+    const cutoffMs = updatedSinceCutoffMs(filters.updatedWithin);
     const hasFilter = Boolean(
       filters.market ||
         filters.executionMode ||
@@ -742,7 +769,7 @@ export class HybridSearchEngine {
         filters.accessTier ||
         filters.assetClass ||
         filters.language ||
-        cutoffIso,
+        cutoffMs !== null,
     );
     if (!hasFilter) return null;
 
@@ -751,7 +778,7 @@ export class HybridSearchEngine {
       if (filters.executionMode && (doc.cardMode || doc.executionMode) !== filters.executionMode) continue;
       if (filters.accessTier && doc.accessTier !== filters.accessTier) continue;
       if (filters.language && doc.language !== filters.language) continue;
-      if (cutoffIso && (!doc.lastUpdated || doc.lastUpdated < cutoffIso)) continue;
+      if (cutoffMs !== null && !isAtOrAfterCutoff(doc.lastUpdated, cutoffMs)) continue;
       if (filters.market && !doc.markets.includes(filters.market)) continue;
       if (filters.assetClass && !doc.assetClasses.includes(filters.assetClass)) continue;
       if (

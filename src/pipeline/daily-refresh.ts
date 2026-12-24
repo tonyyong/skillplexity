@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "../core/env.js";
+import { resolveTrustedSkillPublishedAt } from "../crawlers/corpus.js";
 import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import type { CanonicalSkill, PackageFile, SkillObject } from "../identity/types.js";
 import { GeminiV3Client, mapWithConcurrency, quantizeInt8 } from "../core/gemini-client.js";
@@ -40,17 +41,21 @@ import {
   type SinglePassProvider,
 } from "../core/single-pass-extractor.js";
 import {
+  canVersionHaveTrustedPublishedAt,
   classifyVersionProvenance,
   expandSkillHubExclusionAliases,
   extractStaticFacts,
   filterUserFacingConfigEnvVars,
   isLowTrustMirrorUrl,
+  isTrustedRegistryPlatform,
   MAX_SECURITY_NOTE_CHARS,
   MAX_SUMMARY_CHARS,
   mergeNullableStars,
   readPackageAuditFromZip,
   readPreStripEvidenceFromZip,
   resolvePackageZipFile,
+  resolveTrustedVersionPublishedAt,
+  resolveUpstreamUpdatedAt,
   sanitizeCardText,
   SCRIPT_EXT_RE,
   SKILL_CARD_SCANNER_VERSION,
@@ -432,9 +437,7 @@ function synthesizeSkillObject(skill: CanonicalSkill): SkillObject {
         .digest("hex")
     : null;
   const versionId = `ver:${hash16(`${skill.id}:${pkgSha ?? mdSha ?? skill.currentVersion}`)}`;
-  const publishedAt = latestVer?.publishedAt
-    ? new Date(latestVer.publishedAt).toISOString()
-    : new Date(skill.stats.lastUpdated).toISOString();
+  const publishedAt = resolveTrustedSkillPublishedAt(skill);
 
   return {
     objectId,
@@ -528,6 +531,34 @@ function buildVersionPayloads(
       : undefined;
     const freshMdSha = pkgSrc?.skillMdSha256 ?? chosen.provenance.sources.find((s) => s.skillMdSha256)?.skillMdSha256 ?? null;
     const freshPkgSha = pkgSrc?.packageSha ?? chosen.provenance.sources.find((s) => s.packageSha)?.packageSha ?? null;
+    const sourceCrawlIsos = mergedSources
+      .map((s) => toUtcIsoTimestamp(s.crawledAt))
+      .filter((ts) => ts.length > 0);
+    let resolvedPublishedAt = "";
+    if (
+      v.publishedAt &&
+      v.labelSource !== "placeholder" &&
+      v.labelSource !== "crawl-sequence" &&
+      canVersionHaveTrustedPublishedAt(mergedSources, chosen.package?.rootDir)
+    ) {
+      resolvedPublishedAt = resolveUpstreamUpdatedAt(v.publishedAt, sourceCrawlIsos) ?? "";
+    }
+    if (!resolvedPublishedAt) {
+      let bestMs = -Infinity;
+      for (const sid of mergedSkillIds) {
+        const s = skillsById.get(sid);
+        if (!s) continue;
+        const cand = resolveTrustedSkillPublishedAt(s);
+        if (!cand) continue;
+        const safe = resolveUpstreamUpdatedAt(cand, sourceCrawlIsos);
+        if (!safe) continue;
+        const ms = Date.parse(safe);
+        if (Number.isFinite(ms) && ms > bestMs) {
+          bestMs = ms;
+          resolvedPublishedAt = safe;
+        }
+      }
+    }
     out.push({
       versionId: v.versionId,
       skill: chosen,
@@ -538,7 +569,7 @@ function buildVersionPayloads(
       isPrimary: v.versionId === obj.primaryVersionId,
       versionLabel: fm.version ?? v.versionLabel ?? "",
       labelSource: fm.version ? "package-frontmatter" : v.labelSource,
-      publishedAt: v.publishedAt ?? "",
+      publishedAt: resolvedPublishedAt,
       selectionReason: v.selectionReason ?? "",
       downloads: v.downloads,
       skillMdSha256: freshMdSha ?? v.skillMdSha256 ?? sha256Text(ext.skillMd),
@@ -593,11 +624,14 @@ export function loadExistingV4Views(db: DatabaseSync): {
   knownCleanShasByObj: Map<string, Map<string, string>>;
   knownMdShasByObj: Map<string, Map<string, string>>;
   knownSecurityByVerId: Map<string, string>;
+  knownPublishedAtByVerId: Map<string, string>;
+  knownRootDirByVerId: Map<string, string>;
+  knownSourcesByVerId: Map<string, { platform: string; url: string; fetchedAt: string | null }[]>;
 } {
   const objRows = db
     .prepare(
       `SELECT o.object_id, o.name, o.downloads, o.stars, o.primary_version_id, o.embedding,
-              v.version_label, v.published_at, v.entry_path, v.skill_md, v.file_tree, v.clean_package_sha256
+              v.version_label, v.published_at, v.entry_path, v.root_dir, v.skill_md, v.file_tree, v.clean_package_sha256
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id`,
     )
@@ -611,13 +645,14 @@ export function loadExistingV4Views(db: DatabaseSync): {
       version_label: string;
       published_at: string;
       entry_path: string | null;
+      root_dir: string;
       skill_md: string;
       file_tree: string;
       clean_package_sha256: string | null;
     }[];
 
   const allVerShas = db
-    .prepare("SELECT object_id, version_id, is_primary, clean_package_sha256, skill_md, security_status FROM object_versions ORDER BY is_primary DESC")
+    .prepare("SELECT object_id, version_id, is_primary, clean_package_sha256, skill_md, security_status, published_at, root_dir FROM object_versions ORDER BY is_primary DESC")
     .all() as {
       object_id: string;
       version_id: string;
@@ -625,13 +660,19 @@ export function loadExistingV4Views(db: DatabaseSync): {
       clean_package_sha256: string | null;
       skill_md: string;
       security_status: string;
+      published_at: string;
+      root_dir: string;
     }[];
 
   const knownCleanShasByObj = new Map<string, Map<string, string>>();
   const knownMdShasByObj = new Map<string, Map<string, string>>();
   const knownSecurityByVerId = new Map<string, string>();
+  const knownPublishedAtByVerId = new Map<string, string>();
+  const knownRootDirByVerId = new Map<string, string>();
   for (const r of allVerShas) {
     knownSecurityByVerId.set(r.version_id, r.security_status || "clean");
+    knownPublishedAtByVerId.set(r.version_id, r.published_at || "");
+    knownRootDirByVerId.set(r.version_id, r.root_dir || "");
     if (r.clean_package_sha256) {
       const m = knownCleanShasByObj.get(r.object_id) ?? new Map<string, string>();
       if (!m.has(r.clean_package_sha256)) m.set(r.clean_package_sha256, r.version_id);
@@ -646,11 +687,12 @@ export function loadExistingV4Views(db: DatabaseSync): {
   }
 
   const srcRows = db
-    .prepare("SELECT object_id, version_id, platform, url, stars FROM object_sources")
-    .all() as { object_id: string; version_id: string | null; platform: string; url: string; stars: number | null }[];
+    .prepare("SELECT object_id, version_id, platform, url, stars, fetched_at FROM object_sources")
+    .all() as { object_id: string; version_id: string | null; platform: string; url: string; stars: number | null; fetched_at: string | null }[];
   const srcByObj = new Map<string, { platforms: Set<string>; sourceKeys: Set<string>; urls: Set<string> }>();
   const urlsByObjVer = new Map<string, string[]>();
   const starsByObjVer = new Map<string, number>();
+  const knownSourcesByVerId = new Map<string, { platform: string; url: string; fetchedAt: string | null }[]>();
   for (const s of srcRows) {
     let e = srcByObj.get(s.object_id);
     if (!e) {
@@ -665,6 +707,9 @@ export function loadExistingV4Views(db: DatabaseSync): {
       const list = urlsByObjVer.get(vKey) ?? [];
       list.push(s.url);
       urlsByObjVer.set(vKey, list);
+      const sList = knownSourcesByVerId.get(s.version_id) ?? [];
+      sList.push({ platform: s.platform, url: s.url, fetchedAt: s.fetched_at });
+      knownSourcesByVerId.set(s.version_id, sList);
     }
     if (
       s.version_id &&
@@ -685,11 +730,17 @@ export function loadExistingV4Views(db: DatabaseSync): {
     const sInfo = srcByObj.get(r.object_id);
     const stars = starsByObjVer.get(`${r.object_id}|${r.primary_version_id}`) ?? r.stars;
     const primaryVersionUrls = urlsByObjVer.get(`${r.object_id}|${r.primary_version_id}`) ?? [];
+    const safePublishedAt =
+      resolveTrustedVersionPublishedAt(
+        r.published_at,
+        knownSourcesByVerId.get(r.primary_version_id) ?? [],
+        r.root_dir,
+      ) ?? "";
     return {
       objectId: r.object_id,
       name: r.name,
       versionLabel: r.version_label || fm.version || "",
-      publishedAt: r.published_at || "",
+      publishedAt: safePublishedAt,
       downloads: r.downloads,
       stars,
       platforms: [...(sInfo?.platforms ?? [])],
@@ -713,6 +764,9 @@ export function loadExistingV4Views(db: DatabaseSync): {
     knownCleanShasByObj,
     knownMdShasByObj,
     knownSecurityByVerId,
+    knownPublishedAtByVerId,
+    knownRootDirByVerId,
+    knownSourcesByVerId,
   };
 }
 
@@ -956,6 +1010,9 @@ export async function syncIncrementalObjects(opts: {
     knownCleanShasByObj,
     knownMdShasByObj,
     knownSecurityByVerId,
+    knownPublishedAtByVerId,
+    knownRootDirByVerId,
+    knownSourcesByVerId,
   } = loadExistingV4Views(db);
 
   const existingInstallsByObj = new Map<string, number>();
@@ -1039,6 +1096,7 @@ export async function syncIncrementalObjects(opts: {
     objLegacySkillIds: string[];
     versionBindings: {
       matchedVersionId: string;
+      publishedAtUpdate: string | null;
       legacySkillIds: string[];
       sources: {
         platform: string;
@@ -1183,10 +1241,11 @@ export async function syncIncrementalObjects(opts: {
           detMatch.target.upstreamUrls[0] ?? null,
         );
         const nameNeedsRepair = repairedExistingName !== detMatch.target.name;
-        const versionBindings = versionMatches.map(({ v, matchedVersionId }) => ({
-          matchedVersionId: matchedVersionId ?? "",
-          legacySkillIds: [...new Set(v.legacySkillIds.filter(Boolean))],
-          sources: v.allSources.map((s) => ({
+        const versionBindings = versionMatches.map(({ v, matchedVersionId }) => {
+          const mvId = matchedVersionId ?? "";
+          const existingRawPub = knownPublishedAtByVerId.get(mvId) ?? "";
+          const existingVerSources = knownSourcesByVerId.get(mvId) ?? [];
+          const incomingNormalizedSources = v.allSources.map((s) => ({
             platform: s.platform.toLowerCase(),
             url: canonicalizeGitHubUrlPath(s.url) ?? s.url,
             upstreamUrl: s.upstreamUrl ?? null,
@@ -1196,8 +1255,60 @@ export async function syncIncrementalObjects(opts: {
             stars: s.githubMeta?.stars ?? null,
             license: s.githubMeta?.license ?? null,
             fetchedAt: toUtcIsoTimestamp(s.crawledAt),
-          })),
-        }));
+          }));
+          const combinedSources = [
+            ...existingVerSources,
+            ...incomingNormalizedSources.map((s) => ({
+              platform: s.platform,
+              url: s.url,
+              fetchedAt: s.fetchedAt,
+            })),
+          ];
+          const allFetches = combinedSources
+            .map((s) => s.fetchedAt)
+            .filter((ts): ts is string => Boolean(ts));
+          const verRootDir = knownRootDirByVerId.get(mvId) ?? v.skill.package?.rootDir ?? "";
+          const existingCanHaveDate =
+            existingVerSources.length === 0 ||
+            canVersionHaveTrustedPublishedAt(existingVerSources, verRootDir);
+          const verCanHaveDate =
+            combinedSources.length === 0 || canVersionHaveTrustedPublishedAt(combinedSources, verRootDir);
+          const existingSafePub = existingCanHaveDate
+            ? resolveUpstreamUpdatedAt(existingRawPub, allFetches)
+            : null;
+          const incomingSafePub = v.publishedAt
+            ? resolveUpstreamUpdatedAt(v.publishedAt, allFetches)
+            : null;
+          const incomingHasRegistry = incomingNormalizedSources.some((s) =>
+            isTrustedRegistryPlatform(s.platform),
+          );
+          const existingHasRegistry = existingVerSources.some((s) =>
+            isTrustedRegistryPlatform(s.platform),
+          );
+          let publishedAtUpdate: string | null = null;
+          if (!verCanHaveDate) {
+            if (existingRawPub.trim().length > 0) {
+              publishedAtUpdate = "";
+            }
+          } else if (incomingSafePub) {
+            if (!existingSafePub) {
+              publishedAtUpdate = incomingSafePub;
+            } else if (incomingHasRegistry || !existingHasRegistry) {
+              if (incomingSafePub !== existingSafePub) {
+                publishedAtUpdate = incomingSafePub;
+              }
+            }
+          } else if (existingRawPub.trim().length > 0 && !existingSafePub) {
+            publishedAtUpdate = "";
+          }
+          return {
+            matchedVersionId: mvId,
+            publishedAtUpdate,
+            legacySkillIds: [...new Set(v.legacySkillIds.filter(Boolean))],
+            sources: incomingNormalizedSources,
+          };
+        });
+        const hasPublishedAtBackfill = versionBindings.some((b) => b.publishedAtUpdate !== null);
         const objLegacySkillIds = [...new Set(obj.legacySkillIds.filter(Boolean))];
         const allAliases = [
           ...new Set([
@@ -1230,7 +1341,8 @@ export async function syncIncrementalObjects(opts: {
           freshStars > (detMatch.target.stars ?? 0) ||
           nameNeedsRepair ||
           hasNewAlias ||
-          hasNewSource
+          hasNewSource ||
+          hasPublishedAtBackfill
         ) {
           metadataRefreshes.push({
             objectId: targetId,
@@ -1245,6 +1357,16 @@ export async function syncIncrementalObjects(opts: {
             objLegacySkillIds,
             versionBindings,
           });
+          for (const b of versionBindings) {
+            if (b.publishedAtUpdate !== null) {
+              knownPublishedAtByVerId.set(b.matchedVersionId, b.publishedAtUpdate);
+            }
+            const curVerSrcs = knownSourcesByVerId.get(b.matchedVersionId) ?? [];
+            for (const s of b.sources) {
+              curVerSrcs.push({ platform: s.platform, url: s.url, fetchedAt: s.fetchedAt });
+            }
+            knownSourcesByVerId.set(b.matchedVersionId, curVerSrcs);
+          }
           existingInstallsByObj.set(targetId, freshInstalls);
           for (const sid of allAliases) existingAliasesSet.add(sid);
           let set = existingSrcSetByObj.get(targetId);
@@ -1327,6 +1449,12 @@ export async function syncIncrementalObjects(opts: {
       "SELECT count(DISTINCT lower(platform) || '|' || url) AS c FROM object_sources WHERE object_id = ?",
     );
     const updObjName = db.prepare("UPDATE objects SET name = ? WHERE object_id = ?");
+    const updVerPublishedAt = db.prepare(
+      "UPDATE object_versions SET published_at = ? WHERE version_id = ?",
+    );
+    const updObjLastUpdated = db.prepare(
+      "UPDATE objects SET last_updated = ? WHERE object_id = ?",
+    );
     db.exec("BEGIN IMMEDIATE");
     try {
       const liveRefreshExclusions = loadLiveExclusions(db);
@@ -1369,6 +1497,12 @@ export async function syncIncrementalObjects(opts: {
             }
           | undefined;
         for (const b of m.versionBindings) {
+          if (b.publishedAtUpdate !== null) {
+            updVerPublishedAt.run(b.publishedAtUpdate, b.matchedVersionId);
+            if (info && b.matchedVersionId === info.primary_version_id) {
+              updObjLastUpdated.run(b.publishedAtUpdate, m.objectId);
+            }
+          }
           for (const sid of b.legacySkillIds) {
             insRefreshAlias.run(sid, m.objectId, b.matchedVersionId);
           }
@@ -2357,7 +2491,7 @@ export async function syncIncrementalObjects(opts: {
             c.obj.sources.length,
             c.versions.length,
             cleanFirstSeen,
-            c.primaryVer.publishedAt || String(ps.stats.lastUpdated),
+            c.primaryVer.publishedAt,
             emb,
           );
           const canonicalView = { ...c.view, objectId: targetObjectId, embedding: vec };

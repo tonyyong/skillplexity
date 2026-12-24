@@ -563,5 +563,12 @@ export function comparePrimaryVersion(
   if (aDownloads !== bDownloads) {
     return bDownloads - aDownloads;
   }
+  const aMs = a.publishedAt ? Date.parse(a.publishedAt) : NaN;
+  const bMs = b.publishedAt ? Date.parse(b.publishedAt) : NaN;
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    return bMs - aMs;
+  }
+  if (Number.isFinite(aMs)) return -1;
+  if (Number.isFinite(bMs)) return 1;
   return b.publishedAt.localeCompare(a.publishedAt);
 }

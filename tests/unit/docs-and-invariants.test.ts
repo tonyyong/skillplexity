@@ -56,7 +56,16 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(dailyRefresh).toContain("canonicalizeGitHubUrlPath(");
     expect(dailyRefresh).toContain("repairV3Sources(");
     expect(dailyRefresh).toContain("auditV3Db(");
+    expect(dailyRefresh).toContain("resolveTrustedSkillPublishedAt(");
+    expect(dailyRefresh).toContain("resolveUpstreamUpdatedAt(");
     expect(dailyRefresh).toContain("package archive missing or unreadable; will retry next run");
+
+    const dedupSrc = fs.readFileSync(path.join(PROJECT_ROOT, "src/identity/resolver/dedup.ts"), "utf8");
+    expect(dedupSrc).not.toMatch(/publishedAt:\s*(?:v|skill)\.raw\.crawledAt/);
+    const auditSrc = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/audit-db.ts"), "utf8");
+    expect(auditSrc).toContain("untrusted_version_published_at");
+    const pipelineDoc = fs.readFileSync(path.join(PROJECT_ROOT, "docs/pipeline.md"), "utf8");
+    expect(pipelineDoc).toContain("untrusted_version_published_at");
     expect(dailyRefresh).not.toContain("accessProfileFor(");
     expect(dailyRefresh).not.toContain("scan-access");
 

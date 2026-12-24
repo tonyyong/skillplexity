@@ -212,7 +212,7 @@ skillplexity/
 
 * **[Architecture & Diagrams](./docs/architecture.md)** — System panorama, hybrid search flow, taxonomy & access-model matrix, version resolution, and data schema.
 * **[AI Models & Static Scanner I/O Spec](./docs/ai-pipeline-and-models.md)** — Complete input/output contracts for the full-ZIP static scanner and all 4 active offline/online AI call sites (Single-Pass LLM, Document Embedding, Query Embedding, Decision API, plus 0-LLM card projection).
-* **[Data Schema (Clean-Slate v4)](./docs/data-schema.md)** — Canonical SQLite tables, length/truncation caps, popularity rules, MECE taxonomy, and `distillSkillMd` specification.
+* **[Data Schema (Clean-Slate v4)](./docs/data-schema.md)** — Canonical SQLite tables, length/truncation caps, popularity & upstream timestamp hygiene rules, MECE taxonomy, and `distillSkillMd` specification.
 * **[Daily Pipeline Guide](./docs/pipeline.md)** — Incremental crawling, staging-to-production sync, structured classification, and takedown CLI.
 * **[HTTP API & MCP Reference](./docs/api.md)** — Full REST specification, 11-agent `/api/objects/:objectId/install` resolution, remote `/mcp` tools, and downstream service contracts.
 * **[Skill Lab API Specification](./docs/skill-lab-api.md)** — Design specification for agent discovery, source resolution, consent-gated local installation, and MCP delivery.

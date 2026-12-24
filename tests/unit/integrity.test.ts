@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { browseV3Objects, countVisibleV4Objects, getV3Facets, openV3Db } from "../../src/core/db.js";
+import { compareIsoTimestampsDesc, isAtOrAfterCutoff } from "../../src/core/search-engine.js";
+import { resolveUpstreamUpdatedAt } from "../../src/core/skill-card.js";
 import { auditV3Db } from "../../src/pipeline/audit-db.js";
 import { probeUpstreamUrl, runCanaryLinks } from "../../src/pipeline/canary-links.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
@@ -461,6 +463,76 @@ describe("canary link probe and corpus verification matrix", () => {
       expect(countVisibleV4Objects(db)).toBe(2);
       expect(getV3Facets(db).total).toBe(2);
       expect(browseV3Objects(db, {}, 1, 24).total).toBe(2);
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("flags and repairs crawl timestamps stored as published_at and syncs objects.last_updated", async () => {
+    expect(resolveUpstreamUpdatedAt("2026-06-27T00:00:00.000Z", [])).toBe("2026-06-27T00:00:00.000Z");
+    expect(resolveUpstreamUpdatedAt("2026-12-15T10:00:00.000Z", ["2026-12-15T10:00:01.000Z"])).toBeNull();
+    expect(resolveUpstreamUpdatedAt("2099-01-01T00:00:00.000Z", [])).toBeNull();
+    expect(isAtOrAfterCutoff("2026-12-23T12:00:00Z", Date.parse("2026-12-23T12:00:00.500Z"))).toBe(false);
+    expect(isAtOrAfterCutoff("2026-12-23T12:00:00.500Z", Date.parse("2026-12-23T12:00:00Z"))).toBe(true);
+    expect(compareIsoTimestampsDesc("2026-12-23T12:00:00.500Z", "2026-12-23T12:00:00Z")).toBeLessThan(0);
+
+    const { dir, dbPath } = createTempDbPath();
+    try {
+      const db = openV3Db(dbPath);
+      seedObject(db, { objectId: "obj:ts1", name: "Equity Analyst", primaryVersionId: "ver:ts_primary" });
+      db.prepare("UPDATE objects SET last_updated = '2026-12-15T10:00:00.000Z' WHERE object_id = 'obj:ts1'").run();
+      seedVersion(db, {
+        versionId: "ver:ts_primary",
+        objectId: "obj:ts1",
+        skillId: "s:ts_primary",
+        versionLabel: "1.0.7",
+        isPrimary: 1,
+      });
+      seedVersion(db, {
+        versionId: "ver:ts_secondary",
+        objectId: "obj:ts1",
+        skillId: "s:ts_secondary",
+        versionLabel: "v1.0.0",
+        isPrimary: 0,
+      });
+      db.prepare("UPDATE object_versions SET published_at = '2026-06-27T08:00:00.000Z' WHERE version_id = 'ver:ts_primary'").run();
+      db.prepare("UPDATE object_versions SET published_at = '2026-12-15T10:00:00.000Z' WHERE version_id = 'ver:ts_secondary'").run();
+      seedSource(db, {
+        objectId: "obj:ts1",
+        versionId: "ver:ts_primary",
+        platform: "clawhub",
+        url: "https://clawhub.ai/alice/equity-analyst",
+      });
+      seedSource(db, {
+        objectId: "obj:ts1",
+        versionId: "ver:ts_secondary",
+        platform: "github",
+        url: "https://github.com/mirror/skills/blob/main/skills/equity-analyst/SKILL.md",
+      });
+      db.prepare("UPDATE object_sources SET fetched_at = '2026-12-24T10:00:00.000Z' WHERE object_id = 'obj:ts1'").run();
+
+      const beforeAudit = auditV3Db(db);
+      expect(beforeAudit.checks.find((c) => c.id === "untrusted_version_published_at")?.count).toBe(1);
+
+      const summary = await repairV3Sources(db, {});
+      expect(summary.crawlTimestampsCleared).toBe(1);
+
+      const secRow = db
+        .prepare("SELECT published_at FROM object_versions WHERE version_id = 'ver:ts_secondary'")
+        .get() as { published_at: string };
+      const primRow = db
+        .prepare("SELECT published_at FROM object_versions WHERE version_id = 'ver:ts_primary'")
+        .get() as { published_at: string };
+      const objRow = db
+        .prepare("SELECT last_updated FROM objects WHERE object_id = 'obj:ts1'")
+        .get() as { last_updated: string };
+      expect(secRow.published_at).toBe("");
+      expect(primRow.published_at).toBe("2026-06-27T08:00:00.000Z");
+      expect(objRow.last_updated).toBe("2026-06-27T08:00:00.000Z");
+
+      const afterAudit = auditV3Db(db);
+      expect(afterAudit.checks.find((c) => c.id === "untrusted_version_published_at")?.count).toBe(0);
       db.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

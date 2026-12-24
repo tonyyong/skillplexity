@@ -3965,6 +3965,56 @@ function isValidIsoTimestamp(raw: string): boolean {
   return check.getUTCFullYear() === year && check.getUTCMonth() + 1 === month && check.getUTCDate() === day;
 }
 
+const TRUSTED_REGISTRY_PLATFORMS = new Set(["clawhub", "skillhub", "modelscope", "agentskill"]);
+const GITHUB_HOSTED_PLATFORMS_SET = new Set(["github", "skillssh", "agentskill", "skillsmp"]);
+const MULTI_SKILL_COLLECTION_REPO_RE =
+  /^(?:(?:my-|ai-|agent-|claude-|codex-|cursor-|openclaw-|awesome-)?skills|skills-[a-z0-9_-]+|skill-?library(?:-[a-z0-9_-]+)?|marketplace)$/i;
+
+export function isTrustedRegistryPlatform(platform: string | null | undefined): boolean {
+  return TRUSTED_REGISTRY_PLATFORMS.has((platform || "").trim().toLowerCase());
+}
+
+export function isDedicatedSingleSkillGithubSource(
+  src: { platform: string; url: string; path?: string | null },
+  rootDir?: string | null,
+): boolean {
+  const plat = (src.platform || "").trim().toLowerCase();
+  if (!GITHUB_HOSTED_PLATFORMS_SET.has(plat)) return false;
+  const rawUrl = (src.url || "").trim();
+  if (!rawUrl || isLowTrustMirrorUrl(rawUrl) || isInstalledCopyMirrorUrl(rawUrl)) return false;
+  const normRoot = (rootDir ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (normRoot.length > 0) return false;
+  const normPath = (src.path ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (normPath.includes("/")) return false;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return false;
+    const segs = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (segs.length < 2) return false;
+    const repoName = (segs[1] ?? "").replace(/\.git$/i, "");
+    if (MULTI_SKILL_COLLECTION_REPO_RE.test(repoName)) return false;
+    if (segs.length === 2) return true;
+    if ((segs[2] === "blob" || segs[2] === "tree") && segs.length >= 4) {
+      const relSegs = segs.slice(4);
+      if (relSegs.length === 0) return true;
+      return relSegs.length === 1 && /\.md(?:own)?$/i.test(relSegs[0] ?? "");
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function canVersionHaveTrustedPublishedAt(
+  sources: readonly { platform: string; url: string; path?: string | null }[],
+  rootDir?: string | null,
+): boolean {
+  return sources.some(
+    (s) => isTrustedRegistryPlatform(s.platform) || isDedicatedSingleSkillGithubSource(s, rootDir),
+  );
+}
+
 export function resolveUpstreamUpdatedAt(
   publishedAt: string | null | undefined,
   fetchedAtValues: readonly (string | null | undefined)[],
@@ -3972,21 +4022,44 @@ export function resolveUpstreamUpdatedAt(
   if (!publishedAt) return null;
   const trimmed = publishedAt.trim();
   if (!isValidIsoTimestamp(trimmed)) return null;
+  const pubMs = Date.parse(trimmed);
+  if (!Number.isFinite(pubMs)) return null;
   const validFetches = fetchedAtValues
     .map((v) => v?.trim() ?? "")
     .filter((v) => isValidIsoTimestamp(v));
-  if (validFetches.length === 0) return null;
-  const pubMs = Date.parse(trimmed);
+  if (validFetches.length === 0) {
+    return pubMs <= Date.now() + 86_400_000 ? trimmed : null;
+  }
   const maxFetchMs = Math.max(...validFetches.map((f) => Date.parse(f)));
   const maxAllowedMs = Math.min(Date.now(), maxFetchMs) + 86_400_000;
-  if (!Number.isFinite(pubMs) || pubMs > maxAllowedMs) return null;
+  if (pubMs > maxAllowedMs) return null;
   const matchesAnyCrawlTime = validFetches.some((f) => {
     if (f === trimmed) return true;
     const fMs = Date.parse(f);
-    return Number.isFinite(pubMs) && Number.isFinite(fMs) && Math.abs(pubMs - fMs) <= 5000;
+    return Number.isFinite(fMs) && Math.abs(pubMs - fMs) <= 5000;
   });
   if (matchesAnyCrawlTime) return null;
   return trimmed;
+}
+
+export function resolveTrustedVersionPublishedAt(
+  publishedAt: string | null | undefined,
+  sources: readonly {
+    platform: string;
+    url: string;
+    fetchedAt?: string | null;
+    fetched_at?: string | null;
+    path?: string | null;
+  }[],
+  rootDir?: string | null,
+): string | null {
+  if (sources.length > 0 && !canVersionHaveTrustedPublishedAt(sources, rootDir)) {
+    return null;
+  }
+  const fetches = sources
+    .map((s) => s.fetchedAt ?? s.fetched_at ?? null)
+    .filter((v): v is string => Boolean(v));
+  return resolveUpstreamUpdatedAt(publishedAt, fetches);
 }
 
 const GENERIC_INSTALL_SLUGS = new Set([

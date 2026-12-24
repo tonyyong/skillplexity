@@ -293,6 +293,8 @@ function invalidateTableColumnsCache(db: DatabaseSync): void {
   tableColumnsCache.delete(db);
 }
 
+const v4DbCache = new WeakMap<DatabaseSync, boolean>();
+
 export function initV4Schema(db: DatabaseSync): void {
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -666,8 +668,6 @@ export function hasTable(db: DatabaseSync, tableName: string): boolean {
     return false;
   }
 }
-
-const v4DbCache = new WeakMap<DatabaseSync, boolean>();
 
 export function hasV4SchemaMeta(db: DatabaseSync): boolean {
   try {

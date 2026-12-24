@@ -2693,7 +2693,7 @@ export function extractStaticFacts(params: {
     companionDocsForSecurity,
   );
   const preStrip = params.preStripEvidence;
-  if (preStrip?.status === "incomplete") {
+  if (preStrip && (preStrip.status === "incomplete" || Boolean(preStrip.incompleteReason))) {
     staticWarnings.add("incomplete_pre_strip_inspection");
   }
   const securitySignals = preStrip
@@ -3623,6 +3623,8 @@ export function classifyVersionProvenance(urls: readonly string[]): {
 }
 
 const SUPPORTED_AGENT_SET: ReadonlySet<string> = new Set(SUPPORTED_AGENTS);
+const HOSTILE_URL_CHARS_RE = /[\u0000-\u001f\u007f\s;&|`$<>(){}'"!\\*?[\]]/;
+const ENCODED_TRAVERSAL_URL_RE = /%(?:2e|2f|5c|00)/i;
 
 function isSafeClawhubSlug(candidate: string): boolean {
   return SAFE_SLUG_RE.test(candidate) && !candidate.includes("..") && !candidate.startsWith("-");
@@ -3850,9 +3852,6 @@ function extractModelscopeTarget(url: string): { owner: string | null; slug: str
     return { owner: null, slug: null, canonicalUrl: null };
   }
 }
-
-const HOSTILE_URL_CHARS_RE = /[\u0000-\u001f\u007f\s;&|`$<>(){}'"!\\*?[\]]/;
-const ENCODED_TRAVERSAL_URL_RE = /%(?:2e|2f|5c|00)/i;
 
 function extractGithubInstallTarget(url: string): {
   owner: string;

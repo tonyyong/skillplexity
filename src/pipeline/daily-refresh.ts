@@ -40,6 +40,7 @@ import {
   type SinglePassProvider,
 } from "../core/single-pass-extractor.js";
 import {
+  classifyVersionProvenance,
   expandSkillHubExclusionAliases,
   extractStaticFacts,
   filterUserFacingConfigEnvVars,
@@ -630,6 +631,7 @@ export function loadExistingV4Views(db: DatabaseSync): {
     .prepare("SELECT object_id, version_id, platform, url, stars FROM object_sources")
     .all() as { object_id: string; version_id: string | null; platform: string; url: string; stars: number | null }[];
   const srcByObj = new Map<string, { platforms: Set<string>; sourceKeys: Set<string>; urls: Set<string> }>();
+  const urlsByObjVer = new Map<string, string[]>();
   const starsByObjVer = new Map<string, number>();
   for (const s of srcRows) {
     let e = srcByObj.get(s.object_id);
@@ -640,6 +642,12 @@ export function loadExistingV4Views(db: DatabaseSync): {
     e.platforms.add(s.platform);
     e.sourceKeys.add(canonicalSourceKey(s.platform, s.url));
     e.urls.add(s.url);
+    if (s.version_id) {
+      const vKey = `${s.object_id}|${s.version_id}`;
+      const list = urlsByObjVer.get(vKey) ?? [];
+      list.push(s.url);
+      urlsByObjVer.set(vKey, list);
+    }
     if (
       s.version_id &&
       typeof s.stars === "number" &&
@@ -658,6 +666,7 @@ export function loadExistingV4Views(db: DatabaseSync): {
     const fm = extractFrontmatterSignals(r.skill_md);
     const sInfo = srcByObj.get(r.object_id);
     const stars = starsByObjVer.get(`${r.object_id}|${r.primary_version_id}`) ?? r.stars;
+    const primaryVersionUrls = urlsByObjVer.get(`${r.object_id}|${r.primary_version_id}`) ?? [];
     return {
       objectId: r.object_id,
       name: r.name,
@@ -668,6 +677,7 @@ export function loadExistingV4Views(db: DatabaseSync): {
       platforms: [...(sInfo?.platforms ?? [])],
       sourceKeys: [...(sInfo?.sourceKeys ?? [])],
       upstreamUrls: [...(sInfo?.urls ?? [])],
+      primaryVersionUrls,
       skillMdSha256: sha256Text(r.skill_md),
       cleanPackageSha256: r.clean_package_sha256,
       frontmatterName: fm.name,
@@ -914,6 +924,7 @@ export async function syncIncrementalObjects(opts: {
       platforms,
       sourceKeys,
       upstreamUrls,
+      primaryVersionUrls: [...new Set(primaryVer.skill.provenance.sources.map((s) => s.url).filter(Boolean))],
       skillMdSha256: primaryVer.skillMdSha256,
       cleanPackageSha256: primaryVer.cleanPackageSha256,
       frontmatterName: primaryVer.frontmatterName,
@@ -950,8 +961,20 @@ export async function syncIncrementalObjects(opts: {
       });
       const allMatched =
         versionMatches.length > 0 && versionMatches.every((m) => m.matchedVersionId !== null);
+      const hasRawArchivePreStripChange =
+        allMatched &&
+        versions.some((v) => {
+          const zp = v.ext.zipPath ? resolvePackageZipFile(v.ext.zipPath, pkgDir) : null;
+          if (!zp || !fs.existsSync(zp)) return false;
+          try {
+            const audit = readPackageAuditFromZip(zp, v.skill.package?.rootDir ?? "");
+            return audit.preStripEvidence.status !== "completed";
+          } catch {
+            return true;
+          }
+        });
 
-      if (allMatched) {
+      if (allMatched && !hasRawArchivePreStripChange) {
         const primaryMatch =
           versionMatches.find((m) => m.v === primaryVer)?.matchedVersionId ??
           versionMatches[0].matchedVersionId ??
@@ -2008,9 +2031,19 @@ export async function syncIncrementalObjects(opts: {
 
         const existingTarget = byObjectId.get(targetObjectId);
         let incomingWinsPrimary = true;
-        if (isCrossPlatformMerge && existingTarget) {
+        if (existingTarget) {
           const incAuthorCount = c.primaryVer.ext.files.filter((f) => !isPlatformWrapperFile(f.path)).length;
           const exAuthorCount = existingTarget.files.filter((f) => !isPlatformWrapperFile(f.path)).length;
+          const incProv = classifyVersionProvenance(
+            c.view.primaryVersionUrls && c.view.primaryVersionUrls.length > 0
+              ? c.view.primaryVersionUrls
+              : c.view.upstreamUrls,
+          );
+          const exProv = classifyVersionProvenance(
+            existingTarget.primaryVersionUrls && existingTarget.primaryVersionUrls.length > 0
+              ? existingTarget.primaryVersionUrls
+              : existingTarget.upstreamUrls,
+          );
           incomingWinsPrimary =
             comparePrimaryVersion(
               {
@@ -2019,6 +2052,8 @@ export async function syncIncrementalObjects(opts: {
                 downloads: c.obj.downloads,
                 stars: c.view.stars ?? 0,
                 publishedAt: c.primaryVer.publishedAt,
+                isLowTrustMirror: incProv.isLowTrustMirror,
+                isInstalledCopyMirror: incProv.isInstalledCopyMirror,
               },
               {
                 versionLabel: existingTarget.versionLabel,
@@ -2026,6 +2061,8 @@ export async function syncIncrementalObjects(opts: {
                 downloads: existingTarget.downloads,
                 stars: existingTarget.stars ?? 0,
                 publishedAt: existingTarget.publishedAt,
+                isLowTrustMirror: exProv.isLowTrustMirror,
+                isInstalledCopyMirror: exProv.isInstalledCopyMirror,
               },
               decisionNewerHint,
             ) < 0;
@@ -2102,7 +2139,12 @@ export async function syncIncrementalObjects(opts: {
                 .get(targetObjectId) as { primary_version_id: string } | undefined)
             : undefined;
         for (const v of c.versions) {
-          const isPrimary = incomingWinsPrimary && v.isPrimary;
+          const isReinspectedExistingPrimary =
+            existingPrimaryRow !== undefined && v.versionId === existingPrimaryRow.primary_version_id;
+          if (isReinspectedExistingPrimary && !v.isPrimary) {
+            continue;
+          }
+          const isPrimary = (incomingWinsPrimary && v.isPrimary) || isReinspectedExistingPrimary;
           const secondaryScriptsCount = v.isPrimary ? staticFacts.scriptsCount : countScriptsInFiles(v.ext.files);
           const versionExecutionMode: V4ExecutionMode = v.isPrimary
             ? extracted.executionMode
@@ -2125,9 +2167,6 @@ export async function syncIncrementalObjects(opts: {
           if (zipKey) {
             const resolvedCommittedZip = resolvePackageZipFile(zipKey, pkgDir);
             if (resolvedCommittedZip) referencedZipRealpaths.add(resolvedCommittedZip);
-          }
-          if (existingPrimaryRow && v.versionId === existingPrimaryRow.primary_version_id) {
-            continue;
           }
 
           upsertVer.run(

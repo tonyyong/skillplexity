@@ -13,6 +13,7 @@ import {
 } from "../core/schema-v4.js";
 import {
   canonicalGithubTargetKey,
+  classifyVersionProvenance,
   expandSkillHubExclusionAliases,
   extractSkillHubPair,
   filterUserFacingConfigEnvVars,
@@ -688,6 +689,7 @@ export function repairV3Sources(
       )
       .all() as unknown as VersionCandidateRow[];
     const survivingByObj = new Map<string, { url: string; stars: number | null; platform: string }[]>();
+    const urlsByObjVer = new Map<string, string[]>();
     for (const sr of finalSurviving) {
       let list = survivingByObj.get(sr.objectId);
       if (!list) {
@@ -695,6 +697,12 @@ export function repairV3Sources(
         survivingByObj.set(sr.objectId, list);
       }
       list.push({ url: sr.url, stars: sr.stars !== null && sr.stars > 0 ? sr.stars : null, platform: sr.platform });
+      if (sr.versionId) {
+        const vKey = `${sr.objectId}|${sr.versionId}`;
+        const vUrls = urlsByObjVer.get(vKey) ?? [];
+        vUrls.push(sr.url);
+        urlsByObjVer.set(vKey, vUrls);
+      }
     }
     const versionsByObj = new Map<string, VersionCandidateRow[]>();
     for (const v of allVersions) {
@@ -718,14 +726,18 @@ export function repairV3Sources(
       if (sourcedSet && sourcedSet.size > 0 && !sourcedSet.has(effectivePrimaryId)) {
         const sourcedVers = vers.filter((v) => sourcedSet.has(v.version_id));
         if (sourcedVers.length > 0) {
-          sourcedVers.sort((a, b) =>
-            comparePrimaryVersion(
+          sourcedVers.sort((a, b) => {
+            const aProv = classifyVersionProvenance(urlsByObjVer.get(`${obj.object_id}|${a.version_id}`) ?? []);
+            const bProv = classifyVersionProvenance(urlsByObjVer.get(`${obj.object_id}|${b.version_id}`) ?? []);
+            return comparePrimaryVersion(
               {
                 versionLabel: a.version_label,
                 authorFileCount: countAuthorFiles(a.file_tree_json),
                 downloads: a.downloads,
                 stars: maxStarsByObjVer.get(`${obj.object_id}|${a.version_id}`) ?? 0,
                 publishedAt: a.published_at,
+                isLowTrustMirror: aProv.isLowTrustMirror,
+                isInstalledCopyMirror: aProv.isInstalledCopyMirror,
               },
               {
                 versionLabel: b.version_label,
@@ -733,9 +745,11 @@ export function repairV3Sources(
                 downloads: b.downloads,
                 stars: maxStarsByObjVer.get(`${obj.object_id}|${b.version_id}`) ?? 0,
                 publishedAt: b.published_at,
+                isLowTrustMirror: bProv.isLowTrustMirror,
+                isInstalledCopyMirror: bProv.isInstalledCopyMirror,
               },
-            ),
-          );
+            );
+          });
           effectivePrimaryId = sourcedVers[0].version_id;
           primaryReassigns.push({
             objectId: obj.object_id,

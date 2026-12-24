@@ -7,7 +7,13 @@ import { DEFAULT_DECISION_MODEL } from "../../src/core/gemini-client.js";
 import { initV4Schema } from "../../src/core/schema-v4.js";
 import { DEFAULT_SEARCH_CONFIG } from "../../src/core/search-engine.js";
 import { LINEAGE_THRESHOLD } from "../../src/core/version-resolver.js";
-import { AGENT_SKILLS_DIR, BENCHMARK_MIRROR_RE } from "../../src/core/skill-card.js";
+import {
+  AGENT_SKILLS_DIR,
+  AGGREGATOR_OR_BACKUP_MIRROR_RE,
+  BENCHMARK_MIRROR_RE,
+  INSTALLED_COPY_DIR_RE,
+  WARNING_LABELS,
+} from "../../src/core/skill-card.js";
 import { SUPPORTED_AGENTS } from "../../src/server/install.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -250,8 +256,15 @@ describe("repo-wide call-site invariants and docs parity", () => {
     const cliJs = fs.readFileSync(path.join(PROJECT_ROOT, "packages/cli/lib/cli.js"), "utf8");
     expect(cliJs).not.toContain('"quality"');
     const mcpTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/server/mcp.ts"), "utf8");
+    const repairSourcesTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/repair-sources.ts"), "utf8");
+    const apiTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/server/api.ts"), "utf8");
     expect(webApp).not.toContain("function buildSourceInstallOptions");
     expect(cliJs).toContain(BENCHMARK_MIRROR_RE.source);
+    expect(cliJs).toContain(AGGREGATOR_OR_BACKUP_MIRROR_RE.source);
+    expect(cliJs).toContain(INSTALLED_COPY_DIR_RE.source);
+    expect(dailyRefresh).toContain("classifyVersionProvenance(");
+    expect(repairSourcesTs).toContain("classifyVersionProvenance(");
+    expect(apiTs).toContain("visibleV4ObjectWhere(");
     expect(mcpTs).not.toContain("code_and_doc");
     expect(mcpTs).not.toContain("static_only");
 
@@ -299,10 +312,15 @@ describe("repo-wide call-site invariants and docs parity", () => {
       expect(readmeZh, `MCP client ${tabLabel} missing from README.zh-CN.md`).toContain(tabLabel);
     }
     const zhJson = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "web/i18n/zh.json"), "utf8")) as {
+      card: { warningLabels: Record<string, string> };
       types: Record<string, string>;
       investmentPhilosophies: Record<string, string>;
       accessTiers: Record<string, string>;
     };
+    for (const warnKey of Object.keys(WARNING_LABELS)) {
+      expect(webApp, `warning label "${warnKey}" missing from web/app.js`).toContain(`${warnKey}:`);
+      expect(zhJson.card.warningLabels[warnKey], `ZH warning label "${warnKey}" missing from web/i18n/zh.json`).toBeTruthy();
+    }
     for (const k of ["runnable_script", "api_or_cli_guide", "methodology_guide"]) {
       const label = zhJson.types[k];
       expect(readmeZh, `ZH type label "${label}" missing from README.zh-CN.md`).toContain(label);

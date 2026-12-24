@@ -44,7 +44,7 @@ describe("structured access telemetry and event logging", () => {
     expect(extractTraceTag(new Headers({ "x-skillplexity-trace": "tony-cline:run1" }))).toBe(
       "tony-cline:run1",
     );
-    expect(extractTraceTag(new Headers({ "x-trace-tag": "gemini-dev" }))).toBe("gemini-dev");
+    expect(extractTraceTag(new Headers({ "x-trace-tag": "gemini-dev" }))).toBeUndefined();
     expect(extractTraceTag(new Headers({ "x-skillplexity-trace": "bad tag with spaces" }))).toBeUndefined();
     expect(extractTraceTag(new Headers({ "x-skillplexity-trace": "a".repeat(64) }))).toBe("a".repeat(64));
     expect(extractTraceTag(new Headers({ "x-skillplexity-trace": "a".repeat(65) }))).toBeUndefined();

@@ -214,6 +214,8 @@ export const QUERY_LANGUAGE_BOOST = 0.02;
 export const MAX_STARS_BOOST = 0.02;
 export const STARS_LOG_HALF_POINT = 2.5;
 export const DUPLICATE_SEARCH_COSINE_FLOOR = 0.96;
+export const EXACT_NAME_DUPLICATE_COSINE_FLOOR = 0.92;
+export const MAX_SINGLE_PROVIDER_PER_PAGE = 3;
 
 export function cosineInt8(a: Uint8Array, b: Uint8Array): number {
   if (a.byteLength <= 4 || a.byteLength !== b.byteLength) return 0;
@@ -250,9 +252,12 @@ function areDocsCompatibleForDedup(
   if (modeA && modeB && modeA !== modeB) return false;
   if (a.cardDataInput && b.cardDataInput && a.cardDataInput !== b.cardDataInput) return false;
   if (a.accessTier && b.accessTier && a.accessTier !== b.accessTier) return false;
-  const ltA = (a.liveTrading || "").trim();
-  const ltB = (b.liveTrading || "").trim();
-  if (ltA && ltB && ltA !== ltB) return false;
+  const ltA = (a.liveTrading || "none").trim();
+  const ltB = (b.liveTrading || "none").trim();
+  if (ltA !== ltB) return false;
+  const iqA = (a.implementationQuality || "").trim();
+  const iqB = (b.implementationQuality || "").trim();
+  if (iqA && iqB && iqA !== iqB) return false;
   const mkA = a.markets;
   const mkB = b.markets;
   if (mkA.length > 0 && mkB.length > 0) {
@@ -292,12 +297,13 @@ export function deduplicateSearchHits(
       if (!docA) continue;
       if (!areDocsCompatibleForDedup(docA, docB)) continue;
       const nameA = foldSkillNameForDedup(docA.name);
+      if (!nameA || !nameB) continue;
+      const exactName = nameA === nameB;
       const minLen = Math.min(nameA.length, nameB.length);
-      const nameMatch =
-        Boolean(nameA && nameB) &&
-        (nameA === nameB || (minLen >= 6 && (nameA.includes(nameB) || nameB.includes(nameA))));
-      if (!nameMatch) continue;
-      if (cosineInt8(docA.embedding, docB.embedding) >= DUPLICATE_SEARCH_COSINE_FLOOR) {
+      const subName = !exactName && minLen >= 6 && (nameA.includes(nameB) || nameB.includes(nameA));
+      if (!exactName && !subName) continue;
+      const floor = exactName ? EXACT_NAME_DUPLICATE_COSINE_FLOOR : DUPLICATE_SEARCH_COSINE_FLOOR;
+      if (cosineInt8(docA.embedding, docB.embedding) >= floor) {
         isDup = true;
         break;
       }
@@ -305,6 +311,64 @@ export function deduplicateSearchHits(
     if (!isDup) kept.push(h);
   }
   return kept;
+}
+
+export function diversifySearchHitsByProvider(
+  hits: readonly SearchHit[],
+  docsById: ReadonlyMap<string, SearchDocumentSummary>,
+  maxPerProvider = MAX_SINGLE_PROVIDER_PER_PAGE,
+  pageSize = 12,
+): SearchHit[] {
+  if (hits.length <= maxPerProvider || maxPerProvider < 1) return [...hits];
+  const primaryProviderOf = (hit: SearchHit): string | null => {
+    const dp = docsById.get(hit.objectId)?.dataProviders ?? [];
+    if (dp.length !== 1) return null;
+    const key = dp[0]?.trim().toLowerCase() ?? "";
+    return key || null;
+  };
+  const distinctKeys = new Set<string>();
+  let hasUncapped = false;
+  for (const h of hits) {
+    const p = primaryProviderOf(h);
+    if (p) distinctKeys.add(p);
+    else hasUncapped = true;
+  }
+  if (distinctKeys.size === 0 || (distinctKeys.size === 1 && !hasUncapped)) {
+    return [...hits];
+  }
+  const chunkSize = Math.max(maxPerProvider, pageSize);
+  let remaining = [...hits];
+  const out: SearchHit[] = [];
+  while (remaining.length > 0) {
+    const counts = new Map<string, number>();
+    const chunk: SearchHit[] = [];
+    const nextRemaining: SearchHit[] = [];
+    for (const h of remaining) {
+      if (chunk.length >= chunkSize) {
+        nextRemaining.push(h);
+        continue;
+      }
+      const p = primaryProviderOf(h);
+      if (!p) {
+        chunk.push(h);
+        continue;
+      }
+      const used = counts.get(p) ?? 0;
+      if (used < maxPerProvider) {
+        counts.set(p, used + 1);
+        chunk.push(h);
+      } else {
+        nextRemaining.push(h);
+      }
+    }
+    if (chunk.length < chunkSize && nextRemaining.length > 0) {
+      const need = chunkSize - chunk.length;
+      chunk.push(...nextRemaining.splice(0, need));
+    }
+    out.push(...chunk);
+    remaining = nextRemaining;
+  }
+  return out;
 }
 
 const QUERY_HANGUL_RE = /[\uac00-\ud7af]/gu;
@@ -640,7 +704,7 @@ export class HybridSearchEngine {
     }
   }
 
-  private cacheKey(query: string, filters: SearchFilters): string {
+  private cacheKey(query: string, filters: SearchFilters, pageSize: number): string {
     return JSON.stringify([
       query.trim().toLowerCase(),
       filters.market ?? "",
@@ -650,6 +714,7 @@ export class HybridSearchEngine {
       filters.assetClass ?? "",
       filters.language ?? "",
       filters.updatedWithin ?? "",
+      pageSize,
     ]);
   }
 
@@ -831,7 +896,7 @@ export class HybridSearchEngine {
     const boundedQuery = query.trim().slice(0, this.config.maxQueryChars);
     const page = Math.max(1, Math.min(this.config.maxPage, opts.page ?? 1));
     const pageSize = Math.max(1, Math.min(50, opts.pageSize ?? 24));
-    const key = this.cacheKey(boundedQuery, filters);
+    const key = this.cacheKey(boundedQuery, filters, pageSize);
     const session = this.sessionCache.get(key);
     if (!session || Date.now() - session.createdAt >= this.config.cacheTtlMs) return false;
     return session.verified.length >= page * pageSize || session.tailExhausted;
@@ -845,7 +910,7 @@ export class HybridSearchEngine {
     const boundedQuery = query.trim().slice(0, this.config.maxQueryChars);
     const page = Math.max(1, Math.min(this.config.maxPage, opts.page ?? 1));
     const pageSize = Math.max(1, Math.min(50, opts.pageSize ?? 24));
-    const key = this.cacheKey(boundedQuery, filters);
+    const key = this.cacheKey(boundedQuery, filters, pageSize);
 
     let session = this.sessionCache.get(key);
     const hadFreshSession = Boolean(session && Date.now() - session.createdAt < this.config.cacheTtlMs);
@@ -894,6 +959,17 @@ export class HybridSearchEngine {
     let decisionInputTokens = 0;
 
     const runLocked = async (): Promise<void> => {
+      const diversifyUnserved = (): void => {
+        if (activeSession.verified.length <= activeSession.servedCount + MAX_SINGLE_PROVIDER_PER_PAGE) return;
+        const unserved = activeSession.verified.slice(activeSession.servedCount);
+        const diversified = diversifySearchHitsByProvider(
+          unserved,
+          this.docsById,
+          MAX_SINGLE_PROVIDER_PER_PAGE,
+          pageSize,
+        );
+        activeSession.verified.splice(activeSession.servedCount, unserved.length, ...diversified);
+      };
       while (
         activeSession.verified.length < neededEnd &&
         !activeSession.tailExhausted &&
@@ -934,12 +1010,19 @@ export class HybridSearchEngine {
           tail.sort((a, b) => this.compareHits(a, b, activeSession.queryLang));
           activeSession.verified.splice(activeSession.servedCount, tail.length, ...tail);
         }
-        const deduped = deduplicateSearchHits(activeSession.verified, this.docsById);
-        if (deduped.length !== activeSession.verified.length) {
-          activeSession.verified.splice(0, activeSession.verified.length, ...deduped);
-        }
+        const servedPrefix = activeSession.verified.slice(0, activeSession.servedCount);
+        const dedupedAll = deduplicateSearchHits(activeSession.verified, this.docsById);
+        const dedupedTail = dedupedAll.filter((h) => !servedPrefix.some((s) => s.objectId === h.objectId));
+        activeSession.verified.splice(activeSession.servedCount, activeSession.verified.length - activeSession.servedCount, ...dedupedTail);
         if (activeSession.nextWindowOffset >= activeSession.pool.length) {
           activeSession.tailExhausted = true;
+        }
+        const fullPagesReady = Math.floor(activeSession.verified.length / pageSize) * pageSize;
+        if (fullPagesReady > activeSession.servedCount) {
+          diversifyUnserved();
+          activeSession.servedCount = fullPagesReady;
+        } else if (activeSession.tailExhausted) {
+          diversifyUnserved();
         }
         if (activeSession.verified.length >= neededEnd) {
           break;
@@ -950,7 +1033,7 @@ export class HybridSearchEngine {
         activeSession.verified.length < neededEnd &&
         decisionCalls >= this.config.maxDecisionCallsPerSearch
       ) {
-        activeSession.tailExhausted = true;
+        diversifyUnserved();
       }
     };
 
@@ -960,8 +1043,13 @@ export class HybridSearchEngine {
 
     const start = (page - 1) * pageSize;
     const items = activeSession.verified.slice(start, neededEnd);
-    activeSession.servedCount = Math.max(activeSession.servedCount, start + items.length);
-    const hasMore = page < this.config.maxPage && (activeSession.verified.length > neededEnd || !activeSession.tailExhausted);
+    if (items.length > 0) {
+      activeSession.servedCount = Math.max(activeSession.servedCount, start + items.length);
+    }
+    const hasMore =
+      page < this.config.maxPage &&
+      (activeSession.verified.length > neededEnd ||
+        (!activeSession.tailExhausted && activeSession.verified.length >= neededEnd));
 
     const abstained = page === 1 && items.length === 0;
     return {

@@ -310,7 +310,53 @@ export async function fetchGithubSubdirPackage(
           incompleteReason ??= "partial-fetch";
           continue;
         }
-        const text = await res.text();
+        const MAX_NM_SCAN_BYTES = 512 * 1024;
+        const cl = Number.parseInt(res.headers.get("content-length") ?? "", 10);
+        if (Number.isFinite(cl) && cl > MAX_NM_SCAN_BYTES) {
+          omittedFileCount++;
+          incompleteReason ??= "subdir-cap";
+          continue;
+        }
+        let text = "";
+        if (res.body) {
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let received = 0;
+          let exceeded = false;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              received += value.byteLength;
+              if (received > MAX_NM_SCAN_BYTES) {
+                exceeded = true;
+                await reader.cancel().catch(() => {});
+                break;
+              }
+              chunks.push(value);
+            }
+          }
+          if (exceeded) {
+            omittedFileCount++;
+            incompleteReason ??= "subdir-cap";
+            continue;
+          }
+          const combined = new Uint8Array(received);
+          let pos = 0;
+          for (const ch of chunks) {
+            combined.set(ch, pos);
+            pos += ch.byteLength;
+          }
+          text = new TextDecoder("utf-8").decode(combined);
+        } else {
+          const rawBuf = new Uint8Array(await res.arrayBuffer());
+          if (rawBuf.byteLength > MAX_NM_SCAN_BYTES) {
+            omittedFileCount++;
+            incompleteReason ??= "subdir-cap";
+            continue;
+          }
+          text = new TextDecoder("utf-8").decode(rawBuf);
+        }
         if (isSuspiciousNodeModulesLoaderCode(text).matched) {
           return { kind: "failed", status: 403, permanent: true };
         }

@@ -15,6 +15,7 @@ import {
   loadV3SearchDocuments,
   openV3Db,
   resolveV3DbPath,
+  visibleV4ObjectWhere,
   type V3ObjectCard,
 } from "../core/db.js";
 import { GeminiV3Client } from "../core/gemini-client.js";
@@ -61,6 +62,7 @@ import {
 import {
   compactFilters,
   parseClientEventPayload,
+  sanitizeLogString,
   TelemetryLogger,
   type TelemetryRecord,
 } from "./telemetry.js";
@@ -75,7 +77,7 @@ const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const WEBAPP_DIR = path.resolve(MODULE_ROOT, "web");
 
 const GATE_REJECTION_REASON_RE =
-  /^(?:empty-or-tiny-skill-md$|gemini-prohibited-content$|non-investment(?:$|\s|\()|non-substantive(?:$|\s|\())/;
+  /^(?:empty-or-tiny-skill-md$|non_markdown_source_code_file$|pure-mcp-server-wrapper$|gemini-prohibited-content$|non-investment(?:$|\s|\()|non-substantive(?:$|\s|\())/;
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === "object" && !Array.isArray(val);
@@ -784,7 +786,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       { route: reqPath, errorCode: "internal_error" },
       { status: 500 },
     );
-    console.error("[api] unhandled error:", err);
+    console.error("[api] unhandled error:", sanitizeLogString(err instanceof Error ? err.message : String(err), 300));
     return c.json({ error: { code: "internal_error", message: "Internal server error" } }, 500);
   });
 
@@ -810,7 +812,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     }
     const facets = getCachedFacets();
     const metaRows = db.prepare("SELECT key, value FROM meta").all() as { key: string; value: string }[];
-    const privateMetaKeyRe = /bucket|token|secret|credential/i;
+    const privateMetaKeyRe = /bucket|token|secret|credential|private|internal/i;
     const meta = Object.fromEntries(
       metaRows.filter((r) => !privateMetaKeyRe.test(r.key)).map((r) => [r.key, r.value]),
     );
@@ -958,7 +960,10 @@ export function createV3App(opts: V3AppOptions = {}): {
         };
       } catch (err) {
         fallbackReason = "hybrid_error";
-        console.error("[v3/search] Gemini hybrid search fallback to FTS5:", err);
+        console.error(
+          "[v3/search] Gemini hybrid search fallback to FTS5:",
+          sanitizeLogString(err instanceof Error ? err.message : String(err), 300),
+        );
       }
     }
 
@@ -984,8 +989,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     }
     const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
     const cutoffIso = updatedSinceCutoffIso(filters.updatedWithin);
-    const verCols = getV4TableColumns(db, "object_versions");
-    const secGuard = verCols.has("security_status") ? "AND v.security_status != 'suspicious'" : "";
+    const visibleWhere = visibleV4ObjectWhere(db);
     const ftsIds = (
       cutoffIso
         ? db
@@ -995,8 +999,7 @@ export function createV3App(opts: V3AppOptions = {}): {
                JOIN objects o ON o.object_id = objects_fts.object_id
                JOIN object_versions v ON v.version_id = o.primary_version_id
                WHERE objects_fts MATCH ? AND o.last_updated >= ?
-                 ${secGuard}
-                 AND v.implementation_quality != 'stub_or_mock'
+                 AND ${visibleWhere}
                ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
             )
             .all(expr, cutoffIso)
@@ -1007,8 +1010,7 @@ export function createV3App(opts: V3AppOptions = {}): {
                JOIN objects o ON o.object_id = objects_fts.object_id
                JOIN object_versions v ON v.version_id = o.primary_version_id
                WHERE objects_fts MATCH ?
-                 ${secGuard}
-                 AND v.implementation_quality != 'stub_or_mock'
+                 AND ${visibleWhere}
                ORDER BY bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0) ASC`,
             )
             .all(expr)

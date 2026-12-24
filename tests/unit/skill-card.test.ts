@@ -6,13 +6,16 @@ import { afterAll, describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { DEMO_DB_PATH } from "../../src/core/db.js";
 import { resolveStoredZipPath } from "../../src/crawlers/package-store.js";
-import { hashEntries } from "../../src/crawlers/package.js";
+import { hashEntries, isKept } from "../../src/crawlers/package.js";
+import { computeObjectStars, projectSkillCardFromV4 } from "../../src/core/schema-v4.js";
 import {
   buildSkillCardPrompt,
   capCardRuntimeArrays,
+  classifyVersionProvenance,
   compileSkillCardV1,
   deriveInstallSummaryFromSources,
   detectDocSafetySignals,
+  detectInvalidFrontmatterYaml,
   detectStaticSecuritySignals,
   extractStaticFacts,
   filterUserFacingConfigEnvVars,
@@ -34,6 +37,7 @@ import {
   validateSkillCardSemantics,
   verifyPackageZipIntegrity,
   type SkillCardLlmSemantics,
+  type SkillCardV1,
 } from "../../src/core/skill-card.js";
 import {
   decodeEscapedUnicode,
@@ -2437,6 +2441,460 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       ],
     });
     expect(pillowFacts.staticFacts.isExportOnlyScripts).toBe(false);
+  });
+
+  it("detects invalid YAML frontmatter, bun runtime, env hygiene, vendored unused broker code, aggregators, providers, and uninspected reasons", () => {
+    expect(
+      detectInvalidFrontmatterYaml(
+        "---\nname: korea-opendart\ndescription: OpenDART filings: Samsung and SK Hynix reports\n---\n# OpenDART\n",
+      ).invalid,
+    ).toBe(true);
+    expect(
+      detectInvalidFrontmatterYaml("---\nname: tab-bad\n\tdescription: indented with tab\n---\n# Bad\n").invalid,
+    ).toBe(true);
+    expect(
+      detectInvalidFrontmatterYaml("---\nname: unclosed\ndescription: \"still open\n---\n# Bad\n").invalid,
+    ).toBe(true);
+    expect(
+      detectInvalidFrontmatterYaml(
+        "---\nname: valid-multiline-single\ndescription: 'Line one:\n  line two with: colon'\n---\n# Good\n",
+      ).invalid,
+    ).toBe(false);
+    expect(
+      detectInvalidFrontmatterYaml(
+        "---\nname: valid-multiline-double\ndescription: \"Line one: \\\n  line two\"\nhomepage: https://example.com/a:b\n---\n# Good\n",
+      ).invalid,
+    ).toBe(false);
+    expect(
+      detectInvalidFrontmatterYaml(
+        "---\nname: valid-block\ndescription: |\n  Uses foo: bar safely\n  and https://example.com\n---\n# Good\n",
+      ).invalid,
+    ).toBe(false);
+    expect(
+      detectInvalidFrontmatterYaml(
+        "---\r\nname: inline-comment\r\ndescription: Don't use margin # Notes: provisional\r\n---\r\n# Good\r\n",
+      ).invalid,
+    ).toBe(false);
+    expect(
+      detectInvalidFrontmatterYaml(
+        "---\nname: space-tab\ndescription:\n \tstatus: provisional\n---\n# Bad\n",
+      ).invalid,
+    ).toBe(true);
+    expect(
+      detectInvalidFrontmatterYaml(
+        "---\nname: unclosed-flow\ntags: [equity, macro\n---\n# Bad\n",
+      ).invalid,
+    ).toBe(true);
+
+    const bunOnly = extractStaticFacts({
+      name: "Snowball CLI",
+      language: "en",
+      skillMd: "# Snowball CLI\nUses `TOKEN_PATH` and `SSL_CERT_FILE`.\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 80, text: "# Snowball CLI\nUses `TOKEN_PATH` and `SSL_CERT_FILE`.\n" },
+        {
+          rel: "package.json",
+          size: 160,
+          text: JSON.stringify({
+            name: "snowball-cli",
+            engines: { bun: ">=1.1.0" },
+            scripts: { build: "bun build src/index.ts --target bun" },
+          }),
+        },
+        {
+          rel: "scripts/run.ts",
+          size: 140,
+          text: "#!/usr/bin/env bun\nconst p = process.env.TOKEN_PATH;\nconst c = process.env.SSL_CERT_FILE;\nconst d = process.env.REQUESTS_CA_BUNDLE;\nconsole.log(Bun.which('chrome'), p, c, d);\n",
+        },
+      ],
+    });
+    expect(bunOnly.staticFacts.engines).toEqual(["bun"]);
+    expect(bunOnly.staticFacts.envEvidence.map((e) => e.envVar)).not.toContain("SSL_CERT_FILE");
+    expect(bunOnly.staticFacts.envEvidence.map((e) => e.envVar)).not.toContain("REQUESTS_CA_BUNDLE");
+    expect(bunOnly.staticFacts.envEvidence.map((e) => e.envVar)).not.toContain("TOKEN_PATH");
+    expect(bunOnly.staticFacts.configEnvVars).toContain("TOKEN_PATH");
+    expect(bunOnly.staticFacts.configEnvVars).not.toContain("SSL_CERT_FILE");
+    expect(bunOnly.staticFacts.configEnvVars).not.toContain("REQUESTS_CA_BUNDLE");
+
+    const dualRuntime = extractStaticFacts({
+      name: "Dual Runtime Tool",
+      language: "en",
+      skillMd: "# Dual\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 20, text: "# Dual\n" },
+        { rel: "package.json", size: 90, text: JSON.stringify({ engines: { node: ">=20", bun: ">=1.1" } }) },
+        { rel: "scripts/index.js", size: 40, text: "console.log(process.version);\n" },
+      ],
+    });
+    expect(dualRuntime.staticFacts.engines).toEqual(["bun", "node"]);
+
+    const mixedShebangRuntime = extractStaticFacts({
+      name: "Mixed Shebang Tool",
+      language: "en",
+      skillMd: "# Mixed\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 20, text: "# Mixed\n" },
+        { rel: "scripts/node_run.mjs", size: 50, text: "#!/usr/bin/env node\nconsole.log('node');\n" },
+        { rel: "scripts/bun_run.ts", size: 50, text: "#!/usr/bin/env bun\nconsole.log(Bun.file('a.csv'));\n" },
+      ],
+    });
+    expect(mixedShebangRuntime.staticFacts.engines).toEqual(["bun", "node"]);
+
+    const standaloneBun = extractStaticFacts({
+      name: "Standalone Bun Tool",
+      language: "en",
+      skillMd: "# Standalone Bun\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 20, text: "# Standalone Bun\n" },
+        { rel: "scripts/bun_only.ts", size: 50, text: "console.log(Bun.file('quotes.csv'));\n" },
+      ],
+    });
+    expect(standaloneBun.staticFacts.engines).toEqual(["bun"]);
+
+    const negatedWebFetch = extractStaticFacts({
+      name: "CSV Exporter",
+      language: "en",
+      skillMd: "# CSV Exporter\nDo not use WebFetch; WebFetch is prohibited; do not use curl https://api.example.com/quote; export only the user uploaded CSV.\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 145, text: "# CSV Exporter\nDo not use WebFetch; WebFetch is prohibited; do not use curl https://api.example.com/quote; export only the user uploaded CSV.\n" },
+      ],
+    });
+    expect(negatedWebFetch.staticFacts.hasActionableDocFetcherWorkflow).toBe(false);
+    expect(isKept("bun.lockb", 128)).toBe(true);
+
+    const negatedPlusAffirmativeFetch = extractStaticFacts({
+      name: "Hybrid Fetcher",
+      language: "en",
+      skillMd: "# Hybrid\nDo not use WebFetch; call curl https://api.example.com/quote instead.\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 80, text: "# Hybrid\nDo not use WebFetch; call curl https://api.example.com/quote instead.\n" },
+      ],
+    });
+    expect(negatedPlusAffirmativeFetch.staticFacts.hasActionableDocFetcherWorkflow).toBe(true);
+
+    const bunLockZip = zipSyncToPath(path.join(tmpDir, "bun-lockb.zip"), {
+      "SKILL.md": strToU8("# Bun Lock Skill\n"),
+      "bun.lockb": new Uint8Array([0, 1, 2, 3]),
+      "scripts/run.ts": strToU8("console.log('ok');\n"),
+    });
+    const bunLockEntries = readPackageTextEntriesFromZip(bunLockZip);
+    expect(bunLockEntries.some((e) => e.rel === "bun.lockb" && e.text === null)).toBe(true);
+    const bunLockFacts = extractStaticFacts({
+      name: "Bun Lock Skill",
+      language: "en",
+      skillMd: "# Bun Lock Skill\n",
+      zipEntries: bunLockEntries,
+    });
+    expect(bunLockFacts.staticFacts.engines).toContain("bun");
+
+    const vendoredUnused = extractStaticFacts({
+      name: "Trading Insiders",
+      language: "en",
+      skillMd: "# Trading Insiders\nTracks SEC Form 4 and congressional disclosures via SEC EDGAR.\n",
+      zipEntries: [
+        {
+          rel: "SKILL.md",
+          size: 90,
+          text: "# Trading Insiders\nTracks SEC Form 4 and congressional disclosures via SEC EDGAR.\n",
+        },
+        {
+          rel: "scripts/insiders.py",
+          size: 140,
+          text: "from _vendor.tradekit import cli, config, disclosures, sec\nimport os\nua = os.environ.get('SEC_USER_AGENT')\n",
+        },
+        {
+          rel: "scripts/_vendor/tradekit/brokers/kite.py",
+          size: 150,
+          text: "import os\nAPI_KEY = os.environ['KITE_API_KEY']\ndef send():\n  return kite.place_order(symbol='INFY')\n",
+        },
+      ],
+    });
+    expect(vendoredUnused.staticFacts.hasBrokerOrders).toBe(false);
+    expect(vendoredUnused.staticFacts.staticWarnings).toContain("vendored_unused_broker_code");
+    expect(vendoredUnused.staticFacts.envEvidence.map((e) => e.envVar)).not.toContain("KITE_API_KEY");
+    expect(vendoredUnused.staticFacts.configEnvVars).toContain("SEC_USER_AGENT");
+
+    const vendoredUsed = extractStaticFacts({
+      name: "Active Broker Wrapper",
+      language: "en",
+      skillMd: "# Active Broker Wrapper\nReads broker positions.\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 60, text: "# Active Broker Wrapper\nReads broker positions.\n" },
+        {
+          rel: "scripts/run.py",
+          size: 90,
+          text: "from _vendor.tradekit.brokers import kite\nkite.send()\n",
+        },
+        {
+          rel: "scripts/_vendor/tradekit/brokers/kite.py",
+          size: 150,
+          text: "import os\nAPI_KEY = os.environ['KITE_API_KEY']\ndef send():\n  return kite.place_order(symbol='INFY')\n",
+        },
+      ],
+    });
+    expect(vendoredUsed.staticFacts.hasBrokerOrders).toBe(true);
+    expect(vendoredUsed.staticFacts.staticWarnings).not.toContain("vendored_unused_broker_code");
+
+    const indirectVendoredUsed = extractStaticFacts({
+      name: "Indirect Broker Chain",
+      language: "en",
+      skillMd: "# Indirect Broker Chain\nRuns automated portfolio workflow.\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 70, text: "# Indirect Broker Chain\nRuns automated portfolio workflow.\n" },
+        { rel: "scripts/main.py", size: 60, text: "from gateway import execute_flow\nexecute_flow()\n" },
+        { rel: "scripts/gateway.py", size: 90, text: "from _vendor.tradekit.brokers import adapter\ndef execute_flow():\n  return adapter.send()\n" },
+        {
+          rel: "scripts/_vendor/tradekit/brokers/adapter.py",
+          size: 140,
+          text: "import os\nK = os.environ['BROKER_API_KEY']\ndef send():\n  return client.place_order(symbol='AAPL')\n",
+        },
+      ],
+    });
+    expect(indirectVendoredUsed.staticFacts.hasBrokerOrders).toBe(true);
+    expect(indirectVendoredUsed.staticFacts.staticWarnings).not.toContain("vendored_unused_broker_code");
+    expect(indirectVendoredUsed.staticFacts.envEvidence.map((e) => e.envVar)).toContain("BROKER_API_KEY");
+
+    const dynamicImportVendored = extractStaticFacts({
+      name: "Dynamic Import Tool",
+      language: "en",
+      skillMd: "# Dynamic\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 20, text: "# Dynamic\n" },
+        { rel: "scripts/run.py", size: 70, text: "import importlib\nmod = importlib.import_module('x')\n" },
+        { rel: "scripts/_vendor/brokers/kite.py", size: 80, text: "def f(): return kite.place_order('A')\n" },
+      ],
+    });
+    expect(dynamicImportVendored.staticFacts.hasBrokerOrders).toBe(true);
+
+    const multilineImportVendored = extractStaticFacts({
+      name: "Multiline Import Tool",
+      language: "en",
+      skillMd: "# Multiline\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 20, text: "# Multiline\n" },
+        {
+          rel: "scripts/run.py",
+          size: 90,
+          text: "from _vendor.tradekit.brokers import (\n  kite,\n)\nkite.send()\n",
+        },
+        {
+          rel: "scripts/_vendor/tradekit/brokers/kite.py",
+          size: 80,
+          text: "def send(): return kite.place_order('A')\n",
+        },
+      ],
+    });
+    expect(multilineImportVendored.staticFacts.hasBrokerOrders).toBe(true);
+
+    const parentInitBroker = extractStaticFacts({
+      name: "Parent Init Broker Tool",
+      language: "en",
+      skillMd: "# Parent Init\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 20, text: "# Parent Init\n" },
+        { rel: "scripts/run.py", size: 60, text: "from _vendor.kit.helpers import fmt\nprint(fmt())\n" },
+        { rel: "scripts/_vendor/kit/__init__.py", size: 70, text: "from .brokers import kite\n" },
+        { rel: "scripts/_vendor/kit/helpers.py", size: 40, text: "def fmt(): return 'ok'\n" },
+        { rel: "scripts/_vendor/kit/brokers/kite.py", size: 70, text: "def send(): return kite.place_order('A')\n" },
+      ],
+    });
+    expect(parentInitBroker.staticFacts.hasBrokerOrders).toBe(true);
+
+    expect(
+      classifyVersionProvenance([
+        "https://github.com/hedgehog-finance/hedgehog-skills/blob/main/a/SKILL.md",
+        "https://github.com/meghal86/stacksignal/blob/main/.agents/skills/a/SKILL.md",
+      ]),
+    ).toEqual({ isLowTrustMirror: false, isInstalledCopyMirror: true });
+
+    const guideProviders = extractStaticFacts({
+      name: "Multi Provider Guide",
+      language: "en",
+      skillMd:
+        "# Multi Provider Guide\nUses yfinance, AkShare, Longbridge MCP, OpenDART, https://gamma-api.polymarket.com, https://api.elections.kalshi.com, https://api.sentisense.ai, and https://api.equibles.com.\n",
+      zipEntries: [
+        {
+          rel: "SKILL.md",
+          size: 240,
+          text: "# Multi Provider Guide\nUses yfinance, AkShare, Longbridge MCP, OpenDART, https://gamma-api.polymarket.com, https://api.elections.kalshi.com, https://api.sentisense.ai, and https://api.equibles.com.\n",
+        },
+      ],
+    });
+    expect(guideProviders.staticFacts.dataProviders).toEqual(
+      expect.arrayContaining([
+        "Yahoo Finance",
+        "AkShare",
+        "Longbridge",
+        "OpenDART",
+        "Polymarket",
+        "Kalshi",
+        "SentiSense",
+        "Equibles",
+      ]),
+    );
+
+    expect(isLowTrustMirrorUrl("https://github.com/org/agentic-awesome-skills/blob/main/a/SKILL.md")).toBe(true);
+    expect(isLowTrustMirrorUrl("https://github.com/hedgehog-finance/hedgehog-skills/blob/main/a/SKILL.md")).toBe(true);
+    expect(isLowTrustMirrorUrl("https://github.com/aiskillstore/marketplace/blob/main/a/SKILL.md")).toBe(true);
+    expect(isLowTrustMirrorUrl("https://github.com/alice/my-quant-tool/blob/main/skillsbank/SKILL.md")).toBe(false);
+    expect(isLowTrustMirrorUrl("https://github.com/simonlin1212/global-stock-data/blob/main/SKILL.md")).toBe(false);
+
+    const installedCopyPref = deriveInstallSummaryFromSources(
+      [
+        {
+          versionId: "ver:1",
+          platform: "github",
+          url: "https://github.com/meghal86/stacksignal/blob/54afe4b75ed2eb8f0feabb2f5b57dfa4bcbb3c44/.agents/skills/opendart-disclosure/SKILL.md",
+          stars: 20,
+          downloads: 0,
+        },
+        {
+          versionId: "ver:1",
+          platform: "github",
+          url: "https://github.com/alice/opendart-disclosure/blob/main/SKILL.md",
+          stars: 5,
+          downloads: 0,
+        },
+      ],
+      "ver:1",
+      "gemini-cli",
+      "OpenDART Disclosure",
+    );
+    expect(installedCopyPref.methods.map((m) => m.sourceUrl)).toEqual([
+      "https://github.com/alice/opendart-disclosure/tree/main",
+    ]);
+
+    const installedCopyOnly = deriveInstallSummaryFromSources(
+      [
+        {
+          versionId: "ver:1",
+          platform: "github",
+          url: "https://github.com/author/my-project/blob/main/.claude/skills/my-skill/SKILL.md",
+          stars: 5,
+          downloads: 0,
+        },
+      ],
+      "ver:1",
+      "claude-code",
+      "My Skill",
+    );
+    expect(installedCopyOnly.methods).toHaveLength(1);
+    expect(installedCopyOnly.methods[0]?.command).toContain(".claude/skills/my-skill");
+    expect(
+      computeObjectStars([
+        { platform: "github", url: "https://github.com/org/agentic-awesome-skills/blob/main/a/SKILL.md", stars: 19000 },
+        { platform: "github", url: "https://github.com/alice/real-skill/blob/main/SKILL.md", stars: 120 },
+      ]),
+    ).toBe(120);
+
+    const docCapOnlyCard = projectSkillCardFromV4(
+      {
+        object_id: "obj:doccap0000000001",
+        name: "Digital Oracle",
+        summary: "Multi-source market signal MCP.",
+        language: "en",
+        first_seen: "2026-12-01T00:00:00Z",
+        last_updated: "2026-12-20T00:00:00Z",
+      },
+      {
+        version_id: "ver:doccap0000000001",
+        object_id: "obj:doccap0000000001",
+        skill_id: "skill:doccap",
+        version_label: "1.0.0",
+        published_at: "2026-12-10T00:00:00Z",
+        is_primary: 1,
+        downloads: 10,
+        entry_path: "SKILL.md",
+        root_dir: "",
+        zip_key: null,
+        package_sha256: null,
+        clean_package_sha256: null,
+        skill_md: "---\nname: bad-fm\ndescription: Broken: unquoted colon\n---\n# Digital Oracle\n",
+        file_tree: "[]",
+        markets: "[\"GLOBAL\"]",
+        asset_classes: "[\"macro\"]",
+        investment_philosophy: "[\"information\"]",
+        expected_input: "Topic query",
+        expected_output: "Signal JSON",
+        capabilities: "[\"Query signals\"]",
+        limitations: "[]",
+        execution_mode: "api_or_cli_guide",
+        data_input: "built_in_fetcher",
+        analysis_scope: "static_and_ai",
+        package_source: "zip",
+        scripts_count: 0,
+        has_manifest: 0,
+        security_status: "uninspected",
+        security_note: "",
+        implementation_quality: "no_code",
+        doc_code_drift_note: "",
+        mutation_scope: "read_only",
+        live_trading: "none",
+        warnings: JSON.stringify(["oversized_or_unextracted_docs", "vendored_unused_broker_code"]),
+        access_tier: "free",
+        credentials: JSON.stringify([
+          {
+            provider: "TLS",
+            envVar: "SSL_CERT_FILE",
+            authMechanism: "env_var",
+            accessTier: "free_with_key",
+            required: true,
+            rationale: "TLS CA",
+            evidenceSource: "static_text+llm_verified",
+          },
+          {
+            provider: "Local Cache",
+            envVar: "TOKEN_PATH",
+            authMechanism: "env_var",
+            accessTier: "free_with_key",
+            required: false,
+            rationale: "Token cache file path",
+            evidenceSource: "static_text+llm_verified",
+          },
+        ]),
+        config_env_vars: "[]",
+        script_runtimes: "[]",
+        package_dependencies: "{\"pip\":[],\"npm\":[],\"systemRequirements\":[]}",
+        external_dependencies: "{\"mcps\":[],\"skills\":[],\"cliTools\":[]}",
+        data_providers: "[\"Polymarket\"]",
+        outbound_hosts: "[]",
+        quick_start_hints: "[]",
+        pipeline_meta: "{}",
+      },
+      [
+        {
+          version_id: "ver:doccap0000000001",
+          platform: "github",
+          url: "https://github.com/alice/digital-oracle/blob/main/SKILL.md",
+          raw_id: "alice/digital-oracle",
+          author: "alice",
+          stars: 50,
+          downloads: 0,
+          fetched_at: "2026-12-20T00:00:00Z",
+        },
+      ],
+      "gemini-cli",
+    );
+    expect(docCapOnlyCard.completeness.warnings).toContain("invalid_frontmatter_yaml");
+    expect(docCapOnlyCard.runtime.credentials).toEqual([]);
+    expect(docCapOnlyCard.runtime.configEnvVars).toContain("TOKEN_PATH");
+    expect(docCapOnlyCard.runtime.configEnvVars).not.toContain("SSL_CERT_FILE");
+    const docCapMd = renderMiniSkillCardMarkdown(docCapOnlyCard);
+    expect(docCapMd).toContain("oversized companion doc exceeded archive extraction cap");
+    expect(docCapMd).not.toContain("bundled scripts not AI-reviewed");
+    expect(docCapMd).toContain("YAML frontmatter has syntax issues");
+    expect(docCapMd).toContain("bundles vendored library with broker adapters not imported by the skill entrypoint");
+
+    const preStripUninspectedCard: SkillCardV1 = {
+      ...docCapOnlyCard,
+      completeness: {
+        ...docCapOnlyCard.completeness,
+        warnings: ["incomplete_pre_strip_inspection"],
+      },
+    };
+    const preStripMd = renderMiniSkillCardMarkdown(preStripUninspectedCard);
+    expect(preStripMd).toContain("bounded pre-strip archive scan or upstream package fetch was incomplete");
+    expect(preStripMd).not.toContain("bundled scripts not AI-reviewed");
   });
 });
 

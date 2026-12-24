@@ -126,7 +126,12 @@ export function inspectModelscopeBlobPaths(entries: readonly ModelScopeFileEntry
       }
       continue;
     }
-    if (!isKept(p, size)) continue;
+    if (!isKept(p, undefined)) continue;
+    if (size !== undefined && size > MAX_FILE_BYTES) {
+      omittedCount += 1;
+      incompleteReason ??= "subdir-cap";
+      continue;
+    }
     keptPaths.push(p);
   }
   return {

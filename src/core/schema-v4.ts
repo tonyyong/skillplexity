@@ -8,7 +8,9 @@ import {
   capCardRuntimeArrays,
   cleanCardWarnings,
   deriveInstallSummaryFromSources,
+  detectInvalidFrontmatterYaml,
   filterUserFacingConfigEnvVars,
+  isConfigOnlyEnvVar,
   isLowTrustMirrorUrl,
   MAX_DRIFT_NOTE_CHARS,
   MAX_EXPECTED_INPUT_CHARS,
@@ -22,6 +24,7 @@ import {
   resolveUpstreamUpdatedAt,
   sanitizeQuickStartHint,
   SKILL_CARD_SCHEMA_VERSION,
+  SYSTEM_POSIX_ENV_VARS,
   truncateAtWordBoundary,
   type ExternalDependencies,
   type SkillCardAccessTier,
@@ -725,9 +728,12 @@ export function parseV4Credentials(raw: string | null | undefined): SkillCardCre
       const rationaleStatesRequired = /\b(?:required|mandatory|must)\b/i.test(rationale);
       const requiredByRationale =
         /^\s*(?:required|mandatory|must)\b/i.test(rationale) && !rationaleImpliesOptional;
+      const envVar = typeof rec.envVar === "string" && rec.envVar.trim() ? rec.envVar.trim() : null;
+      if (envVar && SYSTEM_POSIX_ENV_VARS.has(envVar.toUpperCase())) continue;
+      if (envVar && isConfigOnlyEnvVar(envVar)) continue;
       out.push({
         provider: rec.provider.trim(),
-        envVar: typeof rec.envVar === "string" && rec.envVar.trim() ? rec.envVar.trim() : null,
+        envVar,
         authMechanism:
           rec.authMechanism === "file_or_cookie" || rec.authMechanism === "oauth_or_cli"
             ? rec.authMechanism
@@ -892,8 +898,26 @@ export function projectSkillCardFromV4(
   const capabilities = parseStringArray(ver.capabilities);
   const limitations = parseStringArray(ver.limitations);
   const warnings = parseStringArray(ver.warnings);
+  const rawStoredCreds: unknown[] = (() => {
+    try {
+      const parsed = JSON.parse(ver.credentials || "[]") as unknown;
+      return Array.isArray(parsed) ? (parsed as unknown[]) : [];
+    } catch {
+      return [];
+    }
+  })();
+  const demotedConfigEnvVars = rawStoredCreds
+    .map((item) =>
+      item && typeof item === "object" && typeof (item as { envVar?: unknown }).envVar === "string"
+        ? (item as { envVar: string }).envVar.trim()
+        : "",
+    )
+    .filter((v) => v.length > 0 && isConfigOnlyEnvVar(v) && !SYSTEM_POSIX_ENV_VARS.has(v.toUpperCase()));
   const credentials = parseV4Credentials(ver.credentials);
-  const configEnvVars = filterUserFacingConfigEnvVars(parseStringArray(ver.config_env_vars));
+  const configEnvVars = filterUserFacingConfigEnvVars([
+    ...parseStringArray(ver.config_env_vars),
+    ...demotedConfigEnvVars,
+  ]);
   const scriptRuntimes = parseStringArray(ver.script_runtimes);
   const packageDependencies = parseV4PackageDependencies(ver.package_dependencies);
   const externalDependencies = parseV4ExternalDependencies(ver.external_dependencies);
@@ -991,6 +1015,9 @@ export function projectSkillCardFromV4(
         ? "uninspected"
         : "clean";
   const cleanedWarnings = cleanCardWarnings(warnings);
+  if (ver.skill_md && detectInvalidFrontmatterYaml(ver.skill_md).invalid && !cleanedWarnings.includes("invalid_frontmatter_yaml")) {
+    cleanedWarnings.push("invalid_frontmatter_yaml");
+  }
 
   const cappedRuntime = capCardRuntimeArrays({
     credentials,

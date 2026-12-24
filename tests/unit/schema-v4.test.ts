@@ -9,6 +9,7 @@ import {
   getV3Facets,
   hydrateV3CardsByIds,
   openV3Db,
+  searchV3FtsPage,
 } from "../../src/core/db.js";
 import { dotInt8, quantizeInt8, type GeminiV3Client } from "../../src/core/gemini-client.js";
 import {
@@ -20,6 +21,7 @@ import {
   INVESTMENT_PHILOSOPHY_TAXONOMY,
   isV4CleanDb,
   loadV4SearchDocuments,
+  loadV4SearchDocumentsChunked,
   normalizeV4Markets,
   openV4Db,
   parseV4Credentials,
@@ -4431,6 +4433,390 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       if (prevOfflineKey === undefined) delete process.env.OFFLINE_LLM_API_KEY;
       else process.env.OFFLINE_LLM_API_KEY = prevOfflineKey;
       fs.rmSync(tsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves exact search, browse, facets, and FTS parity between eager and lean Stage-2 hydration", async () => {
+    const pDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-lean-parity-"));
+    try {
+      const dbPath = path.join(pDir, "lean-parity.db");
+      const db = openV4Db(dbPath, false);
+      const emb = quantizeInt8(new Float32Array(768).fill(0.05));
+      const nowIso = new Date().toISOString();
+      const recentIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+      const oldIso = new Date(Date.now() - 45 * 86_400_000).toISOString();
+
+      const insertSkill = (args: {
+        objectId: string;
+        versionId: string;
+        name: string;
+        summary: string;
+        skillMd: string;
+        downloads: number;
+        stars: number;
+        publishedAt: string;
+        executionMode: string;
+        accessTier: string;
+        language: string;
+        markets: string[];
+        assetClasses: string[];
+        philosophy: string[];
+        securityStatus: string;
+        implQuality: string;
+        sources: { platform: string; url: string; rawId: string; author: string; stars: number | null }[];
+      }): void => {
+        db.prepare(
+          `INSERT INTO objects (
+            object_id, name, author, summary, language, primary_version_id,
+            downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+          ) VALUES (?, ?, 'tester', ?, ?, ?, ?, 0, ?, ?, 1, ?, ?, ?)`,
+        ).run(
+          args.objectId,
+          args.name,
+          args.summary,
+          args.language,
+          args.versionId,
+          args.downloads,
+          args.stars,
+          args.sources.length,
+          args.publishedAt,
+          args.publishedAt,
+          emb,
+        );
+        db.prepare(
+          `INSERT INTO object_versions (
+            version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+            entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+            markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+            execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+            security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+            access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+            data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+          ) VALUES (
+            ?, ?, ?, '1.0.0', ?, 1, ?,
+            'SKILL.md', '', NULL, 'sha', 'csha', ?, '["SKILL.md"]',
+            ?, ?, ?, 'Ticker symbol', 'Markdown report', '["Options IV surface"]', '["Delayed quotes"]',
+            ?, 'built_in_fetcher', 'single_security', 'github', 1, 0,
+            ?, '', ?, '', 'read_only', 'none', '[]',
+            ?, '[]', '[]', '["python"]', '{}', '{}',
+            '["Yahoo Finance"]', '["query1.finance.yahoo.com"]', '[]', '{}'
+          )`,
+        ).run(
+          args.versionId,
+          args.objectId,
+          args.objectId,
+          args.publishedAt,
+          args.downloads,
+          args.skillMd,
+          JSON.stringify(args.markets),
+          JSON.stringify(args.assetClasses),
+          JSON.stringify(args.philosophy),
+          args.executionMode,
+          args.securityStatus,
+          args.implQuality,
+          args.accessTier,
+        );
+        for (const s of args.sources) {
+          db.prepare(
+            `INSERT INTO object_sources (
+              object_id, version_id, platform, raw_id, url, author, stars, downloads, fetched_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            args.objectId,
+            args.versionId,
+            s.platform,
+            s.rawId,
+            s.url,
+            s.author,
+            s.stars,
+            args.downloads,
+            nowIso,
+          );
+        }
+        upsertV4FtsRow(db, {
+          objectId: args.objectId,
+          name: args.name,
+          summary: args.summary,
+          capabilities: ["Options IV surface"],
+          expectedInput: "Ticker symbol",
+          envVars: [],
+          skillMd: args.skillMd,
+        });
+      };
+
+      insertSkill({
+        objectId: "obj:lean-ready",
+        versionId: "ver:lean-ready",
+        name: "Options Greeks Analyzer",
+        summary: "Computes US options implied volatility and skew.",
+        skillMd: "# Options Greeks Analyzer\n\n## Volatility Surface\nComputes real-time IV skew and Greeks across expiries.\n",
+        downloads: 500,
+        stars: 0,
+        publishedAt: recentIso,
+        executionMode: "runnable_script",
+        accessTier: "free",
+        language: "en",
+        markets: ["US"],
+        assetClasses: ["option"],
+        philosophy: ["quantitative"],
+        securityStatus: "clean",
+        implQuality: "code_implementation",
+        sources: [
+          {
+            platform: "clawhub",
+            url: "https://clawhub.ai/tester/options-greeks",
+            rawId: "options-greeks",
+            author: "tester",
+            stars: 80,
+          },
+        ],
+      });
+
+      insertSkill({
+        objectId: "obj:lean-unavail",
+        versionId: "ver:lean-unavail",
+        name: "SKILL",
+        summary: "Computes options gamma exposure and dark pool flow.",
+        skillMd: "# Gamma Exposure Monitor\n\n## Dealer Positioning\nTracks SPY/QQQ dealer gamma walls.\n",
+        downloads: 500,
+        stars: 0,
+        publishedAt: recentIso,
+        executionMode: "runnable_script",
+        accessTier: "free_with_key",
+        language: "en",
+        markets: ["US"],
+        assetClasses: ["option"],
+        philosophy: ["quantitative"],
+        securityStatus: "clean",
+        implQuality: "code_implementation",
+        sources: [
+          {
+            platform: "skillsmp",
+            url: "https://skillsmp.com/skills/gamma-exposure-monitor",
+            rawId: "gamma-exposure-monitor",
+            author: "tester",
+            stars: 20,
+          },
+        ],
+      });
+
+      insertSkill({
+        objectId: "obj:lean-old",
+        versionId: "ver:lean-old",
+        name: "Legacy Options Notes",
+        summary: "Historical options notes for HK stocks.",
+        skillMd: "# Legacy Options Notes\n\nOld reference notes.\n",
+        downloads: 100,
+        stars: 10,
+        publishedAt: oldIso,
+        executionMode: "methodology_guide",
+        accessTier: "free",
+        language: "zh",
+        markets: ["HK"],
+        assetClasses: ["stock"],
+        philosophy: ["value"],
+        securityStatus: "clean",
+        implQuality: "doc_only",
+        sources: [
+          {
+            platform: "clawhub",
+            url: "https://clawhub.ai/tester/legacy-options",
+            rawId: "legacy-options",
+            author: "tester",
+            stars: 10,
+          },
+        ],
+      });
+
+      insertSkill({
+        objectId: "obj:lean-hidden",
+        versionId: "ver:lean-hidden",
+        name: "Suspicious Options Trap",
+        summary: "Malicious payload.",
+        skillMd: "# Suspicious Options Trap\n",
+        downloads: 9999,
+        stars: 999,
+        publishedAt: nowIso,
+        executionMode: "runnable_script",
+        accessTier: "free",
+        language: "en",
+        markets: ["US"],
+        assetClasses: ["option"],
+        philosophy: ["quantitative"],
+        securityStatus: "suspicious",
+        implQuality: "code_implementation",
+        sources: [
+          {
+            platform: "clawhub",
+            url: "https://clawhub.ai/tester/trap",
+            rawId: "trap",
+            author: "tester",
+            stars: 999,
+          },
+        ],
+      });
+
+      insertSkill({
+        objectId: "obj:lean-fenced",
+        versionId: "ver:lean-fenced",
+        name: "Alpha Signal",
+        summary: "Tracks dealer gamma flip levels for US equities.",
+        skillMd: "```bash\n# Alpha Signal\n```\n# Gamma Monitor\n\n## Flip Levels\nMonitors intraday gamma flips.\n",
+        downloads: 400,
+        stars: 15,
+        publishedAt: oldIso,
+        executionMode: "runnable_script",
+        accessTier: "free",
+        language: "en",
+        markets: ["US"],
+        assetClasses: ["option"],
+        philosophy: ["quantitative"],
+        securityStatus: "clean",
+        implQuality: "code_implementation",
+        sources: [
+          {
+            platform: "clawhub",
+            url: "https://clawhub.ai/tester/gamma-monitor",
+            rawId: "gamma-monitor",
+            author: "tester",
+            stars: 15,
+          },
+        ],
+      });
+
+      const eagerDocs = loadV4SearchDocuments(db);
+      const leanDocs = loadV4SearchDocuments(db, { lean: true });
+      const chunkedLeanDocs = await loadV4SearchDocumentsChunked(db, { lean: true, chunkSize: 100 });
+      expect(leanDocs.map((d) => d.objectId)).toEqual([
+        "obj:lean-ready",
+        "obj:lean-unavail",
+        "obj:lean-old",
+        "obj:lean-fenced",
+      ]);
+      expect(chunkedLeanDocs.map((d) => d.objectId)).toEqual(leanDocs.map((d) => d.objectId));
+      expect(leanDocs.every((d) => d.isLean === true && d.cardDistilledMd === undefined && d.installReadiness === undefined)).toBe(true);
+      expect(leanDocs.find((d) => d.objectId === "obj:lean-unavail")?.name).toBe("Gamma Exposure Monitor");
+      expect(leanDocs.find((d) => d.objectId === "obj:lean-fenced")?.name).toBe("Gamma Monitor");
+      expect(eagerDocs.find((d) => d.objectId === "obj:lean-fenced")?.name).toBe("Gamma Monitor");
+
+      const capturedPrompts: string[] = [];
+      const makeMockClient = (): GeminiV3Client =>
+        ({
+          decisionModel: "gemini-decision-2",
+          embedText: async () => new Float32Array(768).fill(0.05),
+          decide: async (prompt: string, qs: Record<string, unknown>) => {
+            capturedPrompts.push(prompt);
+            const answers: Record<string, unknown> = {};
+            for (const k of Object.keys(qs)) {
+              answers[k] = { type: "noul", noul: 0.9 };
+            }
+            return { answers, usage: { total_input_tokens: 120 }, latencyMs: 5 };
+          },
+        }) as unknown as GeminiV3Client;
+
+      const eagerEngine = new HybridSearchEngine(db, makeMockClient(), eagerDocs, { coarseCosineFloor: 0.5 });
+      const leanEngine = await HybridSearchEngine.createAsync(db, makeMockClient(), chunkedLeanDocs, {
+        coarseCosineFloor: 0.5,
+        maxStage2CacheEntries: 2,
+      });
+
+      const eagerRes = await eagerEngine.search("US options gamma monitor");
+      const leanRes = await leanEngine.search("US options gamma monitor");
+      expect(capturedPrompts).toHaveLength(2);
+      expect(capturedPrompts[1]).toBe(capturedPrompts[0]);
+      expect(leanRes.items).toEqual(eagerRes.items);
+      expect(leanRes.items.find((i) => i.objectId === "obj:lean-unavail")?.demotedReason).toEqual(["unavailable"]);
+      expect(leanRes.items.find((i) => i.objectId === "obj:lean-fenced")?.name).toBe("Gamma Monitor");
+      expect(chunkedLeanDocs.every((d) => d.cardDistilledMd === undefined && d.installReadiness === undefined)).toBe(true);
+
+      const facets = getV3Facets(db);
+      expect(facets.total).toBe(4);
+      expect(facets.markets).toEqual([
+        { value: "US", count: 3 },
+        { value: "HK", count: 1 },
+      ]);
+      expect(facets.accessTiers).toEqual([
+        { value: "free", count: 3 },
+        { value: "free_with_key", count: 1 },
+      ]);
+
+      const recentWindowBrowse = browseV3Objects(db, { sort: "recent", updatedWithin: "7d" }, 1, 10);
+      expect(recentWindowBrowse.total).toBe(1);
+      expect(recentWindowBrowse.items.map((x) => x.objectId)).toEqual(["obj:lean-ready"]);
+
+      const recentAllBrowse = browseV3Objects(db, { sort: "recent" }, 1, 10);
+      expect(recentAllBrowse.total).toBe(4);
+      expect(recentAllBrowse.items.map((x) => x.objectId)).toEqual([
+        "obj:lean-ready",
+        "obj:lean-fenced",
+        "obj:lean-old",
+        "obj:lean-unavail",
+      ]);
+
+      const filteredBrowse = browseV3Objects(
+        db,
+        { executionMode: "runnable_script", accessTier: "free_with_key", market: "US", assetClass: "option" },
+        1,
+        10,
+      );
+      expect(filteredBrowse.total).toBe(1);
+      expect(filteredBrowse.items[0]?.objectId).toBe("obj:lean-unavail");
+
+      const ftsPage = searchV3FtsPage(db, '"options"', { updatedWithin: "7d" }, 1, 10);
+      expect(ftsPage.total).toBe(1);
+      expect(ftsPage.items.map((x) => x.objectId)).toEqual(["obj:lean-ready"]);
+
+      const ftsAllPage = searchV3FtsPage(db, '"options"', {}, 1, 10);
+      expect(ftsAllPage.total).toBe(4);
+
+      const warmPrompts: string[] = [];
+      const warmClient = {
+        decisionModel: "gemini-decision-2",
+        embedText: async () => new Float32Array(768).fill(0.05),
+        decide: async (prompt: string, qs: Record<string, unknown>) => {
+          warmPrompts.push(prompt);
+          const answers: Record<string, unknown> = {};
+          for (const k of Object.keys(qs)) {
+            answers[k] = { type: "noul", noul: 0.9 };
+          }
+          return { answers, usage: { total_input_tokens: 120 }, latencyMs: 5 };
+        },
+      } as unknown as GeminiV3Client;
+      const warmLeanEngine = new HybridSearchEngine(db, warmClient, loadV4SearchDocuments(db, { lean: true }), {
+        coarseCosineFloor: 0.5,
+      });
+      const beforeHideRes = await warmLeanEngine.search("US options gamma exposure");
+      expect(beforeHideRes.items.some((i) => i.objectId === "obj:lean-ready")).toBe(true);
+
+      db.prepare("UPDATE object_versions SET security_status = 'suspicious' WHERE version_id = 'ver:lean-ready'").run();
+      const sameQueryAfterHideRes = await warmLeanEngine.search("US options gamma exposure");
+      expect(sameQueryAfterHideRes.items.some((i) => i.objectId === "obj:lean-ready")).toBe(false);
+      const afterHideRes = await warmLeanEngine.search("US options volatility skew");
+      expect(afterHideRes.items.some((i) => i.objectId === "obj:lean-ready")).toBe(false);
+      expect(warmPrompts[1]).not.toContain("Options Greeks Analyzer");
+
+      const midDecideClient = {
+        decisionModel: "gemini-decision-2",
+        embedText: async () => new Float32Array(768).fill(0.05),
+        decide: async (_prompt: string, qs: Record<string, unknown>) => {
+          db.prepare("UPDATE object_versions SET security_status = 'suspicious' WHERE version_id = 'ver:lean-fenced'").run();
+          const answers: Record<string, unknown> = {};
+          for (const k of Object.keys(qs)) {
+            answers[k] = { type: "noul", noul: 0.9 };
+          }
+          return { answers, usage: { total_input_tokens: 100 }, latencyMs: 5 };
+        },
+      } as unknown as GeminiV3Client;
+      const midDecideEngine = new HybridSearchEngine(db, midDecideClient, loadV4SearchDocuments(db, { lean: true }), {
+        coarseCosineFloor: 0.5,
+      });
+      const midDecideRes = await midDecideEngine.search("US options mid decide hide");
+      expect(midDecideRes.items.some((i) => i.objectId === "obj:lean-fenced")).toBe(false);
+      expect(midDecideRes.verifiedSoFar).toBe(midDecideRes.items.length);
+
+      db.close();
+    } finally {
+      fs.rmSync(pDir, { recursive: true, force: true });
     }
   });
 });

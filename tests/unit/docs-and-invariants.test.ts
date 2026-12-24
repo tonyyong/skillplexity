@@ -267,13 +267,15 @@ describe("repo-wide call-site invariants and docs parity", () => {
     const mcpTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/server/mcp.ts"), "utf8");
     const repairSourcesTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/repair-sources.ts"), "utf8");
     const apiTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/server/api.ts"), "utf8");
+    const dbTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/core/db.ts"), "utf8");
     expect(webApp).not.toContain("function buildSourceInstallOptions");
     expect(cliJs).toContain(BENCHMARK_MIRROR_RE.source);
     expect(cliJs).toContain(AGGREGATOR_OR_BACKUP_MIRROR_RE.source);
     expect(cliJs).toContain(INSTALLED_COPY_DIR_RE.source);
     expect(dailyRefresh).toContain("classifyVersionProvenance(");
     expect(repairSourcesTs).toContain("classifyVersionProvenance(");
-    expect(apiTs).toContain("visibleV4ObjectWhere(");
+    expect(apiTs).toContain("searchV3FtsPage(");
+    expect(dbTs).toContain("visibleV4ObjectWhere(");
     expect(mcpTs).not.toContain("code_and_doc");
     expect(mcpTs).not.toContain("static_only");
 

@@ -71,6 +71,7 @@ describe("deployment smoke tests", () => {
       ok: boolean;
       objects: number;
       hybridSearchReady: boolean;
+      hybridSearchWarmed: boolean;
       fileInspectionEnabled: boolean;
       packageStorageConfigured: boolean;
       gcsBucket?: unknown;
@@ -81,6 +82,7 @@ describe("deployment smoke tests", () => {
     expect(JSON.stringify(health)).not.toContain("/");
     expect(health.objects).toBe(15);
     expect(health.hybridSearchReady).toBe(false);
+    expect(health.hybridSearchWarmed).toBe(false);
     expect(health.fileInspectionEnabled).toBe(false);
 
     const indexRes = await fetch(`${baseUrl}/`);
@@ -240,6 +242,8 @@ describe("deployment smoke tests", () => {
 
     const dockerfile = fs.readFileSync(path.join(PROJECT_ROOT, "Dockerfile"), "utf8");
     expect(dockerfile).toContain("FROM node:24-bookworm-slim");
+    expect(dockerfile).toContain("npm run build");
+    expect(dockerfile).toContain("dist/server/index.js");
     expect(dockerfile).not.toContain("ENABLE_PACKAGE_DOWNLOAD");
     expect(dockerfile).toContain("ENABLE_FILE_INSPECTION=false");
     expect(dockerfile).not.toContain("atlas-builder");

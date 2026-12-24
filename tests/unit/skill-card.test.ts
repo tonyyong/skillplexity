@@ -3139,6 +3139,21 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     const largeDeflateEv = readPreStripEvidenceFromZip(largeDeflatePath);
     expect(largeDeflateEv.status).toBe("incomplete");
     expect(largeDeflateEv.incompleteReason).toBe("archive_unreadable");
+
+    const bunTextLockZip = zipSyncToPath(path.join(tmpDir, "bun-lock-fast-text.zip"), {
+      "SKILL.md": strToU8("# Bun Finance Helper\n"),
+      "bun.lock": strToU8('{"lockfileVersion": 1}\n'),
+      "scripts/run.ts": strToU8("console.log('ok');\n"),
+    });
+    const bunTextEntries = readPackageTextEntriesFromZip(bunTextLockZip);
+    expect(bunTextEntries.some((e) => e.rel === "bun.lock")).toBe(true);
+    const bunTextFacts = extractStaticFacts({
+      name: "Bun Finance Helper",
+      language: "en",
+      skillMd: "# Bun Finance Helper\n",
+      zipEntries: bunTextEntries,
+    }).staticFacts;
+    expect(bunTextFacts.engines).toContain("bun");
   });
 });
 

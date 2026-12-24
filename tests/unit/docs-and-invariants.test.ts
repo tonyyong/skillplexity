@@ -12,6 +12,7 @@ import {
   AGGREGATOR_OR_BACKUP_MIRROR_RE,
   BENCHMARK_MIRROR_RE,
   INSTALLED_COPY_DIR_RE,
+  STRUCTURAL_MIRROR_PATH_RE,
   WARNING_LABELS,
 } from "../../src/core/skill-card.js";
 import { SUPPORTED_AGENTS } from "../../src/server/install.js";
@@ -271,8 +272,10 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(webApp).not.toContain("function buildSourceInstallOptions");
     expect(cliJs).toContain(BENCHMARK_MIRROR_RE.source);
     expect(cliJs).toContain(AGGREGATOR_OR_BACKUP_MIRROR_RE.source);
+    expect(cliJs).toContain(STRUCTURAL_MIRROR_PATH_RE.source);
     expect(cliJs).toContain(INSTALLED_COPY_DIR_RE.source);
     expect(dailyRefresh).toContain("classifyVersionProvenance(");
+    expect(dailyRefresh).toContain("reconcileV4StaticFacts(");
     expect(repairSourcesTs).toContain("classifyVersionProvenance(");
     expect(apiTs).toContain("searchV3FtsPage(");
     expect(dbTs).toContain("visibleV4ObjectWhere(");

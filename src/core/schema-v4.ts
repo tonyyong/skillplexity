@@ -583,7 +583,7 @@ export function initV4Schema(db: DatabaseSync): void {
       `);
       const existingRows = db
         .prepare(
-          `SELECT o.object_id, o.name, o.summary, v.capabilities, v.expected_input, v.credentials, v.config_env_vars, v.skill_md
+          `SELECT o.object_id, o.name, o.summary, v.capabilities, v.expected_input, v.credentials, v.config_env_vars, v.data_providers, v.skill_md
            FROM objects o
            JOIN object_versions v ON v.version_id = o.primary_version_id`,
         )
@@ -595,6 +595,7 @@ export function initV4Schema(db: DatabaseSync): void {
         expected_input: string;
         credentials: string;
         config_env_vars: string;
+        data_providers: string;
         skill_md: string;
       }[];
       for (const r of existingRows) {
@@ -612,6 +613,7 @@ export function initV4Schema(db: DatabaseSync): void {
           capabilities: parseStringArray(r.capabilities),
           expectedInput: r.expected_input || "",
           envVars,
+          dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
           skillMd: r.skill_md || "",
         });
       }
@@ -1097,7 +1099,7 @@ export function projectSkillCardFromV4(
   };
 }
 
-const MAX_V4_FTS_SKILL_MD_CHARS = 6_000;
+export const MAX_V4_FTS_SKILL_MD_CHARS = 24_000;
 
 export function upsertV4FtsRow(
   db: DatabaseSync,
@@ -1108,9 +1110,12 @@ export function upsertV4FtsRow(
     capabilities: readonly string[];
     expectedInput: string;
     envVars: readonly string[];
+    dataProviders?: readonly string[];
     skillMd: string;
   },
 ): void {
+  const providerTokens = (doc.dataProviders ?? []).map((p) => tokenizeForFts(p)).filter(Boolean);
+  const envAndProviders = [...doc.envVars, ...providerTokens].join(" ").trim();
   db.prepare("DELETE FROM objects_fts WHERE object_id = ?").run(doc.objectId);
   db.prepare("INSERT INTO objects_fts (object_id, name, summary, capabilities, expected_input, env_vars, skill_md) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
     doc.objectId,
@@ -1118,7 +1123,7 @@ export function upsertV4FtsRow(
     tokenizeForFts(doc.summary),
     tokenizeForFts(doc.capabilities.join(" ")),
     tokenizeForFts(doc.expectedInput),
-    doc.envVars.join(" "),
+    envAndProviders,
     tokenizeForFts(doc.skillMd.slice(0, MAX_V4_FTS_SKILL_MD_CHARS)),
   );
 }

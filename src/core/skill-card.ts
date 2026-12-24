@@ -44,13 +44,14 @@ import {
   MAX_FILE_BYTES,
   MAX_TOTAL_DECOMPRESSED,
   scanPreStripEntries,
+  sha256Hex,
   streamingUnzipBounded,
   verifyZipPayloadsWithZlib,
   type PreStripSecurityEvidence,
 } from "../crawlers/package.js";
 
 export const SKILL_CARD_SCHEMA_VERSION = "skill-card@1";
-export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.8";
+export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.9";
 export const SKILL_CARD_SEMANTICS_VERSION = "card-sem@1.2";
 
 export const SKILL_CARD_ANALYSIS_SCOPES = [
@@ -477,11 +478,19 @@ const DOMAIN_TO_PROVIDER: readonly [RegExp, string][] = [
   [/(?:^|\.)coingecko\.com$/i, "CoinGecko"],
   [/(?:^|\.)binance\.(?:com|us)$/i, "Binance"],
   [/(?:^|\.)eastmoney\.com$/i, "EastMoney"],
-  [/(?:^|\.)gtimg\.cn$/i, "Tencent Finance"],
+  [/(?:^|\.)(?:gtimg\.cn|stockbuddy\.qq\.com)$/i, "Tencent Finance"],
   [/(?:^|\.)(?:sinajs\.cn|finance\.sina\.com(?:\.cn)?)$/i, "Sina Finance"],
   [/(?:^|\.)finviz\.com$/i, "Finviz"],
   [/(?:^|\.)hkexnews\.hk$/i, "HKEXnews"],
+  [/(?:^|\.)etnet\.com\.hk$/i, "ETNet"],
+  [/(?:^|\.)cninfo\.com\.cn$/i, "CNINFO"],
+  [/(?:^|\.)cls\.cn$/i, "Cailian Press (CLS)"],
+  [/(?:^|\.)data\.stats\.gov\.cn$/i, "China NBS"],
   [/(?:^|\.)hyperliquid\.xyz$/i, "Hyperliquid"],
+  [/(?:^|\.)defillama\.com$/i, "DeFiLlama"],
+  [/(?:^|\.)dune\.com$/i, "Dune Analytics"],
+  [/(?:^|\.)birdeye\.so$/i, "Birdeye"],
+  [/(?:^|\.)dexscreener\.com$/i, "DEX Screener"],
   [/(?:^|\.)tushare\.pro$/i, "Tushare Pro"],
   [/(?:^|\.)financialmodelingprep\.com$/i, "Financial Modeling Prep (FMP)"],
   [/(?:^|\.)polygon\.io$/i, "Polygon.io"],
@@ -494,10 +503,12 @@ const DOMAIN_TO_PROVIDER: readonly [RegExp, string][] = [
   [/(?:^|\.)coinmarketcap\.com$/i, "CoinMarketCap"],
   [/(?:^|\.)tradier\.com$/i, "Tradier"],
   [/(?:^|\.)alpaca\.markets$/i, "Alpaca"],
+  [/(?:^|\.)(?:interactivebrokers\.com|ibkr\.com)$/i, "Interactive Brokers (IBKR)"],
   [/(?:^|\.)(?:longbridge\.(?:com|hk|sg)|longportapp\.com)$/i, "Longbridge"],
   [/(?:^|\.)polymarket\.com$/i, "Polymarket"],
   [/(?:^|\.)kalshi\.com$/i, "Kalshi"],
   [/(?:^|\.)fss\.or\.kr$/i, "OpenDART"],
+  [/(?:^|\.)apewisdom\.io$/i, "ApeWisdom"],
   [/(?:^|\.)unusualwhales\.com$/i, "Unusual Whales"],
   [/(?:^|\.)sentisense\.ai$/i, "SentiSense"],
   [/(?:^|\.)equibles\.com$/i, "Equibles"],
@@ -988,9 +999,10 @@ export function readPreStripEvidenceFromZip(
   });
 }
 
-export function readPackageAuditFromZip(
+function readPackageFromZipInternal(
   zipPath: string,
-  rootDir = "",
+  rootDir: string,
+  includePreStrip: boolean,
 ): { textEntries: PackageTextEntry[]; preStripEvidence: PreStripSecurityEvidence } {
   const buf = new Uint8Array(fs.readFileSync(zipPath));
   const rootNorm = rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
@@ -1008,16 +1020,45 @@ export function readPackageAuditFromZip(
       },
     };
   }
+  const fastTextFilter = includePreStrip
+    ? undefined
+    : (rawName: string): boolean => {
+        const clean = cleanArchiveRelPath(rawName);
+        if (!clean) return false;
+        if (rootNorm && clean !== rootNorm && !clean.startsWith(`${rootNorm}/`) && !clean.includes(`/${rootNorm}/`)) {
+          return false;
+        }
+        const ext = path.extname(clean).toLowerCase();
+        const base = path.basename(clean);
+        const lowerBase = base.toLowerCase();
+        return (
+          TEXT_EXTS.has(ext) ||
+          base === "Pipfile" ||
+          base === "Makefile" ||
+          lowerBase === "bun.lock" ||
+          lowerBase === "bun.lockb"
+        );
+      };
   const { ok, entries, allArchivePaths, oversizedFiles, exceededTotal } = streamingUnzipBounded(buf, {
     maxFileBytes: 512 * 1024,
     maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
     failOnFileOversize: false,
+    ...(fastTextFilter ? { filter: fastTextFilter } : {}),
   });
-  const preStripEvidence = scanPreStripEntries(entries, allArchivePaths, rootNorm, {
-    oversizedFiles,
-    exceededTotal,
-    archiveUnreadable: !ok,
-  });
+  const preStripEvidence: PreStripSecurityEvidence = includePreStrip
+    ? scanPreStripEntries(entries, allArchivePaths, rootNorm, {
+        oversizedFiles,
+        exceededTotal,
+        archiveUnreadable: !ok,
+      })
+    : {
+        status: "completed",
+        signals: [],
+        snippets: [],
+        evidenceFiles: [],
+        scannedNodeModulesFiles: 0,
+        skippedEntries: 0,
+      };
   const wrapper = detectArchiveWrapper(allArchivePaths, rootNorm);
 
   const scopeRel = (rawName: string): string | null => {
@@ -1079,8 +1120,272 @@ export function readPackageAuditFromZip(
   };
 }
 
+export function readPackageAuditFromZip(
+  zipPath: string,
+  rootDir = "",
+): { textEntries: PackageTextEntry[]; preStripEvidence: PreStripSecurityEvidence } {
+  return readPackageFromZipInternal(zipPath, rootDir, true);
+}
+
 export function readPackageTextEntriesFromZip(zipPath: string, rootDir = ""): PackageTextEntry[] {
-  return readPackageAuditFromZip(zipPath, rootDir).textEntries;
+  return readPackageFromZipInternal(zipPath, rootDir, false).textEntries;
+}
+
+export interface StaticReconcileZipResult {
+  textEntries: PackageTextEntry[] | null;
+  complete: boolean;
+  integrityOk: boolean;
+  archiveOk: boolean;
+  exceededTotal: boolean;
+  hasUnextractedTextEntries: boolean;
+  missingExpectedPaths: string[];
+}
+
+function isStaticTextPath(rel: string): boolean {
+  const ext = path.extname(rel).toLowerCase();
+  const base = path.basename(rel);
+  const lowerBase = base.toLowerCase();
+  return (TEXT_EXTS.has(ext) || base === "Pipfile" || base === "Makefile" || lowerBase === "bun.lock") && lowerBase !== "bun.lockb";
+}
+
+function isStaticScannablePath(rel: string): boolean {
+  return isStaticTextPath(rel) || path.basename(rel).toLowerCase() === "bun.lockb";
+}
+
+export function readPackageForStaticReconcile(
+  zipPath: string,
+  opts: {
+    rootDir?: string | null;
+    entryPath?: string | null;
+    packageSha256?: string | null;
+    skillMdSha256?: string | null;
+    fileTreeJson?: string | null;
+  } = {},
+): StaticReconcileZipResult {
+  const rootNorm = (opts.rootDir ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (rootNorm && rootNorm.split("/").some((seg) => seg === "." || seg === "..")) {
+    return {
+      textEntries: null,
+      complete: false,
+      integrityOk: false,
+      archiveOk: false,
+      exceededTotal: false,
+      hasUnextractedTextEntries: false,
+      missingExpectedPaths: [],
+    };
+  }
+  let buf: Uint8Array;
+  try {
+    buf = new Uint8Array(fs.readFileSync(zipPath));
+  } catch {
+    return {
+      textEntries: null,
+      complete: false,
+      integrityOk: false,
+      archiveOk: false,
+      exceededTotal: false,
+      hasUnextractedTextEntries: false,
+      missingExpectedPaths: [],
+    };
+  }
+  const rootFilter = rootNorm
+    ? (rawName: string): boolean => {
+        const clean = cleanArchiveRelPath(rawName);
+        if (!clean) return false;
+        return clean === rootNorm || clean.startsWith(`${rootNorm}/`) || clean.includes(`/${rootNorm}/`);
+      }
+    : undefined;
+  const { ok, entries, allArchivePaths, oversizedFiles, exceededTotal } = streamingUnzipBounded(buf, {
+    maxFileBytes: MAX_FILE_BYTES,
+    maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
+    failOnFileOversize: false,
+    ...(rootFilter ? { filter: rootFilter } : {}),
+  });
+  if (!ok || exceededTotal) {
+    return {
+      textEntries: null,
+      complete: false,
+      integrityOk: false,
+      archiveOk: ok,
+      exceededTotal,
+      hasUnextractedTextEntries: false,
+      missingExpectedPaths: [],
+    };
+  }
+
+  let integrityOk = true;
+  if (opts.packageSha256 || opts.skillMdSha256) {
+    const hashed = hashEntries(entries, rootNorm, opts.entryPath, allArchivePaths);
+    if (opts.packageSha256) {
+      integrityOk = hashed.packageHash === opts.packageSha256;
+    } else if (opts.skillMdSha256) {
+      integrityOk = hashed.skillMdSha256 === opts.skillMdSha256;
+    }
+  }
+  if (!integrityOk) {
+    return {
+      textEntries: null,
+      complete: false,
+      integrityOk: false,
+      archiveOk: true,
+      exceededTotal: false,
+      hasUnextractedTextEntries: false,
+      missingExpectedPaths: [],
+    };
+  }
+
+  const wrapper = detectArchiveWrapper(allArchivePaths, rootNorm);
+  const scopeRel = (rawName: string): string | null => {
+    const clean = cleanArchiveRelPath(rawName);
+    if (!clean) return null;
+    let rel = wrapper && clean.startsWith(wrapper) ? clean.slice(wrapper.length) : clean;
+    if (!rel) return null;
+    if (rootNorm) {
+      if (rel === rootNorm) return null;
+      if (rel.startsWith(`${rootNorm}/`)) {
+        rel = rel.slice(rootNorm.length + 1);
+      } else {
+        return null;
+      }
+    }
+    if (!rel || isExcludedScopedRelPath(rel)) return null;
+    return rel;
+  };
+
+  const MAX_STATIC_TEXT_BYTES = 512 * 1024;
+  const out: PackageTextEntry[] = [];
+  const seenRel = new Set<string>();
+  const entryByRel = new Map<string, PackageTextEntry>();
+  const bytesByRel = new Map<string, Uint8Array>();
+  const oversizedSizeByRel = new Map<string, number>();
+  for (const rawName of Object.keys(entries)) {
+    const rel = scopeRel(rawName);
+    if (!rel) continue;
+    const bytes = entries[rawName];
+    const base = path.basename(rel);
+    const lowerBase = base.toLowerCase();
+    if (!isKept(rel, bytes.byteLength) && base !== "Pipfile" && lowerBase !== "bun.lockb") continue;
+    bytesByRel.set(rel, bytes);
+    if (!isStaticScannablePath(rel) && !SCRIPT_EXT_RE.test(rel) && !COMPANION_DOC_EXT_RE.test(rel)) continue;
+    seenRel.add(rel);
+    const isText = isStaticTextPath(rel) && bytes.byteLength <= MAX_STATIC_TEXT_BYTES;
+    const item: PackageTextEntry = {
+      rel,
+      size: bytes.byteLength,
+      text: isText ? Buffer.from(bytes).toString("utf8") : null,
+    };
+    out.push(item);
+    entryByRel.set(rel, item);
+  }
+  for (const skipped of oversizedFiles) {
+    const rel = scopeRel(skipped.rawName);
+    if (rel && !bytesByRel.has(rel)) {
+      oversizedSizeByRel.set(rel, skipped.size);
+    }
+    if (!SCRIPT_EXT_RE.test(skipped.rawName) && !COMPANION_DOC_EXT_RE.test(skipped.rawName)) continue;
+    if (!rel || seenRel.has(rel)) continue;
+    if (!isKept(rel) && path.basename(rel) !== "Pipfile") continue;
+    seenRel.add(rel);
+    const item: PackageTextEntry = { rel, size: skipped.size, text: null };
+    out.push(item);
+    entryByRel.set(rel, item);
+  }
+  out.sort((a, b) => a.rel.localeCompare(b.rel));
+
+  const hasUnextractedTextEntries = out.some(
+    (item) =>
+      item.text === null &&
+      (SCRIPT_EXT_RE.test(item.rel) || COMPANION_DOC_EXT_RE.test(item.rel) || isStaticTextPath(item.rel)),
+  );
+
+  const missingExpectedPaths: string[] = [];
+  let fileTreeValid = true;
+  let companionDigestMismatch = false;
+  if (opts.fileTreeJson && opts.fileTreeJson.trim().length > 0) {
+    try {
+      const parsedTree = JSON.parse(opts.fileTreeJson) as unknown;
+      if (!Array.isArray(parsedTree)) {
+        fileTreeValid = false;
+      } else {
+        for (const rawItem of parsedTree) {
+          const isValidString = typeof rawItem === "string" && rawItem.trim().length > 0;
+          const isValidObj =
+            rawItem !== null &&
+            typeof rawItem === "object" &&
+            !Array.isArray(rawItem) &&
+            typeof (rawItem as { path?: unknown }).path === "string" &&
+            (rawItem as { path: string }).path.trim().length > 0;
+          if (!isValidString && !isValidObj) {
+            fileTreeValid = false;
+            continue;
+          }
+          const rawPath = isValidString ? rawItem : (rawItem as { path: string }).path;
+          const normPath = cleanArchiveRelPath(rawPath.replace(/^\.\//, ""));
+          if (!normPath) {
+            fileTreeValid = false;
+            continue;
+          }
+          if (isExcludedScopedRelPath(normPath)) continue;
+          const base = path.basename(normPath);
+          const lowerBase = base.toLowerCase();
+          if (!isKept(normPath) && base !== "Pipfile" && lowerBase !== "bun.lockb") continue;
+
+          if (isValidObj) {
+            const rec = rawItem as { sha256?: unknown; size?: unknown };
+            const expectedSha = typeof rec.sha256 === "string" ? rec.sha256.trim().toLowerCase() : "";
+            const expectedSize =
+              typeof rec.size === "number" && Number.isFinite(rec.size) && rec.size >= 0 ? rec.size : null;
+            const actualBytes = bytesByRel.get(normPath);
+            const actualSize = actualBytes ? actualBytes.byteLength : oversizedSizeByRel.get(normPath);
+            if (expectedSha) {
+              if (!actualBytes || sha256Hex(actualBytes) !== expectedSha) {
+                companionDigestMismatch = true;
+              }
+            }
+            if (expectedSize !== null) {
+              if (actualSize === undefined || actualSize !== expectedSize) {
+                companionDigestMismatch = true;
+              }
+            }
+          }
+
+          if (!isStaticScannablePath(normPath) && !SCRIPT_EXT_RE.test(normPath) && !COMPANION_DOC_EXT_RE.test(normPath)) {
+            continue;
+          }
+          const found = entryByRel.get(normPath);
+          if (!found || (lowerBase !== "bun.lockb" && found.text === null)) {
+            missingExpectedPaths.push(normPath);
+          }
+        }
+      }
+    } catch {
+      fileTreeValid = false;
+    }
+  }
+
+  if (companionDigestMismatch) {
+    return {
+      textEntries: null,
+      complete: false,
+      integrityOk: false,
+      archiveOk: true,
+      exceededTotal: false,
+      hasUnextractedTextEntries: false,
+      missingExpectedPaths,
+    };
+  }
+
+  const complete =
+    out.length > 0 && !hasUnextractedTextEntries && missingExpectedPaths.length === 0 && fileTreeValid;
+  return {
+    textEntries: out.length > 0 ? out : null,
+    complete,
+    integrityOk: true,
+    archiveOk: true,
+    exceededTotal: false,
+    hasUnextractedTextEntries,
+    missingExpectedPaths,
+  };
 }
 
 export function verifyPackageZipIntegrity(
@@ -3618,10 +3923,35 @@ export const BENCHMARK_MIRROR_RE =
   /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
 
 export const AGGREGATOR_OR_BACKUP_MIRROR_RE =
-  /github\.com\/[^/]+\/(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+|agentic-awesome-skills|antigravity-awesome-skills|awesome-omni-skills|awesome-agent-skills[^/]*|openclaw-skills-marketplace|claude-skill-directory|skillsbank|skillsh-scraper|vibe-skills|awesome-skills-cn|hedgehog-skills|[a-z0-9._-]+-(?:bak\d*|backup))(?:\/|$)|github\.com\/aiskillstore\/marketplace(?:\/|$)/i;
+  /github\.com\/[^/]+\/(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+|agentic-awesome-skills[^/]*|antigravity-awesome-skills[^/]*|awesome-omni-skills|awesome-agent-skills[^/]*|awesome-openclaw-skills|awesome-ai-agent-skills|openclaw-awesome-skills|awesome-skills|openclaw-skills-marketplace|claude-skill-directory|claude-skills-collection|skills_collection|skillsbank|skillbank|skillsh-scraper|vibe-skills|awesome-skills-cn|hedgehog-skills|[a-z0-9._-]+-(?:bak\d*|backup))(?:\/|$)|github\.com\/aiskillstore\/marketplace(?:\/|$)/i;
+
+export const STRUCTURAL_MIRROR_PATH_RE =
+  /\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:mirrors?|backups?|_archived|archived[_-]skills|used-archive|perturbed)\//i;
 
 export const INSTALLED_COPY_DIR_RE =
   /\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*\.(?:agents|claude|cursor|windsurf|codex|hermes|opencode)\/skills\//i;
+
+const FOREIGN_AUTHOR_DUNDER_SEG_RE = /^([A-Za-z0-9](?:[A-Za-z0-9._-]{0,38}))__([A-Za-z0-9][A-Za-z0-9._-]+)$/;
+
+export function hasForeignAuthorDunderSegment(rawUrl: string): boolean {
+  const norm = normalizeUrlForMirrorCheck(rawUrl);
+  if (!norm) return false;
+  try {
+    const u = new URL(norm);
+    const host = u.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return false;
+    const parts = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.length < 5 || (parts[2] !== "tree" && parts[2] !== "blob")) return false;
+    const owner = parts[0].toLowerCase();
+    for (let i = 4; i < parts.length; i += 1) {
+      const m = FOREIGN_AUTHOR_DUNDER_SEG_RE.exec(parts[i]);
+      if (m && m[1].toLowerCase() !== owner) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function normalizeUrlForMirrorCheck(rawUrl: string): string {
   const trimmed = (rawUrl || "").trim();
@@ -3640,7 +3970,12 @@ function normalizeUrlForMirrorCheck(rawUrl: string): string {
 export function isLowTrustMirrorUrl(url: string): boolean {
   const norm = normalizeUrlForMirrorCheck(url);
   if (!norm) return false;
-  return BENCHMARK_MIRROR_RE.test(norm) || AGGREGATOR_OR_BACKUP_MIRROR_RE.test(norm);
+  return (
+    BENCHMARK_MIRROR_RE.test(norm) ||
+    AGGREGATOR_OR_BACKUP_MIRROR_RE.test(norm) ||
+    STRUCTURAL_MIRROR_PATH_RE.test(norm) ||
+    hasForeignAuthorDunderSegment(norm)
+  );
 }
 
 export function isInstalledCopyMirrorUrl(url: string): boolean {
@@ -4132,7 +4467,10 @@ export function deriveInstallSummaryFromSources(
     const matchesPrimary = src.versionId === primaryVersionId;
     const normMirrorUrl = normalizeUrlForMirrorCheck(src.url);
     const isBenchmark = BENCHMARK_MIRROR_RE.test(normMirrorUrl);
-    const isAggregatorOrBackup = AGGREGATOR_OR_BACKUP_MIRROR_RE.test(normMirrorUrl);
+    const isAggregatorOrBackup =
+      AGGREGATOR_OR_BACKUP_MIRROR_RE.test(normMirrorUrl) ||
+      STRUCTURAL_MIRROR_PATH_RE.test(normMirrorUrl) ||
+      hasForeignAuthorDunderSegment(normMirrorUrl);
     const isInstalledCopy = INSTALLED_COPY_DIR_RE.test(normMirrorUrl);
     const stars = typeof src.stars === "number" && Number.isFinite(src.stars) ? src.stars : 0;
     const downloads = typeof src.downloads === "number" && Number.isFinite(src.downloads) ? src.downloads : 0;

@@ -66,7 +66,12 @@ import { countVisibleV4Objects, DEFAULT_V3_DB_PATH, DEMO_DB_PATH } from "../core
 import type { PreStripSecurityEvidence } from "../crawlers/package.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
-import { canonicalizeGitHubUrlPath, extractSkillHubPair, repairV3Sources } from "./repair-sources.js";
+import {
+  canonicalizeGitHubUrlPath,
+  extractSkillHubPair,
+  reconcileV4StaticFacts,
+  repairV3Sources,
+} from "./repair-sources.js";
 import { isUrlExcluded } from "../crawlers/exclusions.js";
 import { isPureMcpServerWrapper } from "../crawlers/relevance.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
@@ -1400,7 +1405,7 @@ export async function syncIncrementalObjects(opts: {
 
   if (metadataRefreshes.length > 0 || directVersionEscalations.size > 0) {
     const selRefreshInfo = db.prepare(
-      `SELECT o.primary_version_id, o.summary, v.skill_md, v.capabilities, v.expected_input, v.credentials, v.config_env_vars
+      `SELECT o.primary_version_id, o.summary, v.skill_md, v.capabilities, v.expected_input, v.credentials, v.config_env_vars, v.data_providers
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id
        WHERE o.object_id = ?`,
@@ -1494,6 +1499,7 @@ export async function syncIncrementalObjects(opts: {
               expected_input: string;
               credentials: string;
               config_env_vars: string;
+              data_providers: string;
             }
           | undefined;
         for (const b of m.versionBindings) {
@@ -1634,6 +1640,12 @@ export async function syncIncrementalObjects(opts: {
                 ...filterUserFacingConfigEnvVars(cfgVars),
               ]),
             ];
+            let dataProviders: string[] = [];
+            try {
+              const p = JSON.parse(info.data_providers) as unknown;
+              if (Array.isArray(p)) dataProviders = p.filter((x): x is string => typeof x === "string");
+            } catch {
+            }
             upsertV4FtsRow(db, {
               objectId: m.objectId,
               name: cleanRepaired,
@@ -1641,6 +1653,7 @@ export async function syncIncrementalObjects(opts: {
               capabilities: caps,
               expectedInput: info.expected_input,
               envVars,
+              dataProviders,
               skillMd: info.skill_md,
             });
           }
@@ -1692,6 +1705,7 @@ export async function syncIncrementalObjects(opts: {
 
   if (candidates.length === 0) {
     const integrityRepair = repairV3Sources(db);
+    const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
     const integrityAudit = auditV3Db(db);
     const corpusAfter = countVisibleV4Objects(db);
     const rawCorpusAfter = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
@@ -1717,6 +1731,7 @@ export async function syncIncrementalObjects(opts: {
           errorCount: integrityAudit.errorCount,
           warnCount: integrityAudit.warnCount,
           repaired: integrityRepair,
+          staticReconcile,
         },
         classifiedNew: 0,
         newCount: 0,
@@ -2863,6 +2878,7 @@ export async function syncIncrementalObjects(opts: {
             capabilities: extracted.capabilities,
             expectedInput: extracted.expectedInput,
             envVars: envVarsForSearch,
+            dataProviders: staticFacts.dataProviders,
             skillMd: c.primaryVer.ext.skillMd,
           });
         }
@@ -2962,6 +2978,7 @@ export async function syncIncrementalObjects(opts: {
   }
 
   const integrityRepair = repairV3Sources(db);
+  const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
   const integrityAudit = auditV3Db(db);
   if (!integrityAudit.ok) {
     console.warn(
@@ -3012,6 +3029,7 @@ export async function syncIncrementalObjects(opts: {
       errorCount: integrityAudit.errorCount,
       warnCount: integrityAudit.warnCount,
       repaired: integrityRepair,
+      staticReconcile,
     },
     added: allAddedEntries,
     deleted: [],

@@ -8,6 +8,7 @@ import {
   canonicalGithubTargetKey,
   detectInvalidFrontmatterYaml,
   resolveTrustedVersionPublishedAt,
+  SKILL_CARD_SCANNER_VERSION,
 } from "../core/skill-card.js";
 import { isPlaceholderSkillName } from "../parser/formats/generic.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
@@ -417,6 +418,30 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
       }
     }
     pushCheck("invalid_frontmatter_yaml", "warn", invalidYamlSamples);
+    if (v4VerCols.has("pipeline_meta")) {
+      pushCheck(
+        "stale_static_scanner_version",
+        "warn",
+        queryRows(
+          `SELECT o.object_id, o.name, o.primary_version_id,
+                  CASE WHEN json_valid(v.pipeline_meta) THEN json_extract(v.pipeline_meta, '$.scannerVersion') ELSE NULL END AS scanner_version
+           FROM objects o
+           JOIN object_versions v ON v.version_id = o.primary_version_id
+           WHERE v.skill_md IS NOT NULL AND trim(v.skill_md) != ''
+             AND (
+               NOT json_valid(v.pipeline_meta)
+               OR (
+                 COALESCE(json_extract(v.pipeline_meta, '$.syntheticDemo'), 0) != 1
+                 AND (
+                   COALESCE(json_extract(v.pipeline_meta, '$.scannerVersion'), '') != ?
+                   OR json_extract(v.pipeline_meta, '$.staticReconcileIncomplete') IN (1, 'true')
+                 )
+               )
+             )`,
+          [SKILL_CARD_SCANNER_VERSION],
+        ),
+      );
+    }
   }
 
   const errorCount = checks.filter((c) => c.severity === "error" && c.count > 0).length;

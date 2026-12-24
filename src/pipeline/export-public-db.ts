@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { resolveV3DbPath } from "../core/db.js";
 import { isV4CleanDb, parseStringArray, parseV4Credentials, upsertV4FtsRow } from "../core/schema-v4.js";
-import { filterUserFacingConfigEnvVars } from "../core/skill-card.js";
+import { filterUserFacingConfigEnvVars, normalizeDataProviders } from "../core/skill-card.js";
 import { auditV3Db } from "./audit-db.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -104,8 +104,9 @@ export function exportPublicIndexDb(
 
     const capCol = verCols.has("capabilities") ? "capabilities" : "'[]' AS capabilities";
     const inCol = verCols.has("expected_input") ? "expected_input" : "'' AS expected_input";
+    const provCol = verCols.has("data_providers") ? "data_providers" : "'[]' AS data_providers";
     const verStmt = db.prepare(
-      `SELECT ${capCol}, ${inCol}, credentials, config_env_vars FROM object_versions WHERE version_id = ?`,
+      `SELECT ${capCol}, ${inCol}, credentials, config_env_vars, ${provCol} FROM object_versions WHERE version_id = ?`,
     );
     for (const obj of objs) {
       const ver = verStmt.get(obj.primary_version_id) as
@@ -114,6 +115,7 @@ export function exportPublicIndexDb(
             expected_input: string | null;
             credentials: string | null;
             config_env_vars: string | null;
+            data_providers: string | null;
           }
         | undefined;
       const envVars = [
@@ -129,6 +131,7 @@ export function exportPublicIndexDb(
         capabilities: parseStringArray(ver?.capabilities),
         expectedInput: ver?.expected_input ?? "",
         envVars,
+        dataProviders: normalizeDataProviders(parseStringArray(ver?.data_providers)),
         skillMd: "",
       });
     }

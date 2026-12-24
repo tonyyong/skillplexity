@@ -399,24 +399,60 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
   const BENCHMARK_MIRROR_RE =
     /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
   const AGGREGATOR_OR_BACKUP_MIRROR_RE =
-    /github\.com\/[^/]+\/(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+|agentic-awesome-skills|antigravity-awesome-skills|awesome-omni-skills|awesome-agent-skills[^/]*|openclaw-skills-marketplace|claude-skill-directory|skillsbank|skillsh-scraper|vibe-skills|awesome-skills-cn|hedgehog-skills|[a-z0-9._-]+-(?:bak\d*|backup))(?:\/|$)|github\.com\/aiskillstore\/marketplace(?:\/|$)/i;
+    /github\.com\/[^/]+\/(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+|agentic-awesome-skills[^/]*|antigravity-awesome-skills[^/]*|awesome-omni-skills|awesome-agent-skills[^/]*|awesome-openclaw-skills|awesome-ai-agent-skills|openclaw-awesome-skills|awesome-skills|openclaw-skills-marketplace|claude-skill-directory|claude-skills-collection|skills_collection|skillsbank|skillbank|skillsh-scraper|vibe-skills|awesome-skills-cn|hedgehog-skills|[a-z0-9._-]+-(?:bak\d*|backup))(?:\/|$)|github\.com\/aiskillstore\/marketplace(?:\/|$)/i;
+  const STRUCTURAL_MIRROR_PATH_RE =
+    /\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:mirrors?|backups?|_archived|archived[_-]skills|used-archive|perturbed)\//i;
   const INSTALLED_COPY_DIR_RE =
     /\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*\.(?:agents|claude|cursor|windsurf|codex|hermes|opencode)\/skills\//i;
-  const hasNonBenchmarkOption = options.some((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")));
+  const FOREIGN_AUTHOR_DUNDER_SEG_RE = /^([A-Za-z0-9](?:[A-Za-z0-9._-]{0,38}))__([A-Za-z0-9][A-Za-z0-9._-]+)$/;
+  const normalizeMirrorUrl = (raw) => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    let base = trimmed.split(/[?#]/, 1)[0] ?? trimmed;
+    try {
+      base = decodeURIComponent(base);
+    } catch {
+    }
+    return base
+      .split("/")
+      .map((seg) => seg.replace(/\.git$/i, ""))
+      .join("/");
+  };
+  const isStructuralMirrorUrl = (raw) => {
+    const norm = normalizeMirrorUrl(raw);
+    if (!norm) return false;
+    if (AGGREGATOR_OR_BACKUP_MIRROR_RE.test(norm) || STRUCTURAL_MIRROR_PATH_RE.test(norm)) return true;
+    try {
+      const parsed = new URL(norm);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== "github.com" && host !== "www.github.com") return false;
+      const parts = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (parts.length < 5 || (parts[2] !== "tree" && parts[2] !== "blob")) return false;
+      const owner = parts[0].toLowerCase();
+      for (let i = 4; i < parts.length; i += 1) {
+        const m = FOREIGN_AUTHOR_DUNDER_SEG_RE.exec(parts[i]);
+        if (m && m[1].toLowerCase() !== owner) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+  const hasNonBenchmarkOption = options.some((opt) => !BENCHMARK_MIRROR_RE.test(normalizeMirrorUrl(opt.sourceUrl)));
   const nonBenchmarkOptions = hasNonBenchmarkOption
-    ? options.filter((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")))
+    ? options.filter((opt) => !BENCHMARK_MIRROR_RE.test(normalizeMirrorUrl(opt.sourceUrl)))
     : options;
   const hasNonAggregatorOption = nonBenchmarkOptions.some(
-    (opt) => !AGGREGATOR_OR_BACKUP_MIRROR_RE.test(String(opt.sourceUrl || "")),
+    (opt) => !isStructuralMirrorUrl(opt.sourceUrl),
   );
   const nonAggregatorOptions = hasNonAggregatorOption
-    ? nonBenchmarkOptions.filter((opt) => !AGGREGATOR_OR_BACKUP_MIRROR_RE.test(String(opt.sourceUrl || "")))
+    ? nonBenchmarkOptions.filter((opt) => !isStructuralMirrorUrl(opt.sourceUrl))
     : nonBenchmarkOptions;
   const hasNonInstalledCopyOption = nonAggregatorOptions.some(
-    (opt) => !INSTALLED_COPY_DIR_RE.test(String(opt.sourceUrl || "")),
+    (opt) => !INSTALLED_COPY_DIR_RE.test(normalizeMirrorUrl(opt.sourceUrl)),
   );
   const preferredOptions = hasNonInstalledCopyOption
-    ? nonAggregatorOptions.filter((opt) => !INSTALLED_COPY_DIR_RE.test(String(opt.sourceUrl || "")))
+    ? nonAggregatorOptions.filter((opt) => !INSTALLED_COPY_DIR_RE.test(normalizeMirrorUrl(opt.sourceUrl)))
     : nonAggregatorOptions;
 
   const deduped = [];

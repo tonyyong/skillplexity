@@ -231,6 +231,7 @@ export function isKept(relPath: string, size?: number): boolean {
   if (EXCLUDE_FILES.includes(base)) return false;
   if (/\.bak([-._].*)?$/i.test(base)) return false;
   if (size !== undefined && size > MAX_FILE_BYTES) return false;
+  if (base.toLowerCase() === "bun.lockb") return true;
   const ext = extOf(relPath);
   if (ext === "") {
     return KEEP_NOEXT.has(base.toLowerCase().replace(/^\.+/, ""));

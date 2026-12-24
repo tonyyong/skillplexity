@@ -437,11 +437,18 @@ describe("canary link probe and corpus verification matrix", () => {
 
       db.prepare("UPDATE object_versions SET clean_package_sha256 = 'abc123', skill_md = '# Same Doc' WHERE version_id IN ('ver:dup1', 'ver:dup2')").run();
       db.prepare("UPDATE object_versions SET clean_package_sha256 = 'abc123', skill_md = '# Different Subskill' WHERE version_id = 'ver:multi'").run();
+      db.prepare("UPDATE object_versions SET skill_md = ? WHERE version_id = 'ver:ph1'").run(
+        "---\nname: broken-fm\ndescription: Broken: unquoted colon\n---\n# Broken\n",
+      );
 
       const report = auditV3Db(db);
       const countOf = (id: string): number => report.checks.find((c) => c.id === id)?.count ?? -1;
       expect(countOf("placeholder_object_name")).toBe(1);
       expect(countOf("duplicate_exact_package_entry")).toBe(1);
+      expect(countOf("invalid_frontmatter_yaml")).toBe(1);
+      const yamlSample = report.checks.find((c) => c.id === "invalid_frontmatter_yaml")?.samples[0] ?? {};
+      expect(JSON.stringify(yamlSample)).not.toContain("Broken:");
+      expect(JSON.stringify(yamlSample)).not.toContain("# Broken");
       const dupSample = report.checks.find((c) => c.id === "duplicate_exact_package_entry")?.samples[0] ?? {};
       expect("skill_md_head" in dupSample).toBe(false);
       expect(JSON.stringify(dupSample)).not.toContain("# Same Doc");

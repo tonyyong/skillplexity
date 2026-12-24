@@ -135,7 +135,9 @@
     "securityStatuses": {
       "clean": "未发现外泄或注入信号",
       "suspicious": "检测到可疑安全风险",
-      "uninspected": "未完全审查"
+      "uninspected": "未完全审查（内置脚本未经 AI 审查，运行前请先审计代码）",
+      "uninspectedPreStrip": "未完全审查（压缩包预扫描或上游抓包未完整完成，运行前请先审计）",
+      "uninspectedOversizedDocs": "未完全审查（超大附属文档超出提取上限；已存在的内置脚本已完成审查，但未覆盖整个压缩包）"
     },
     "implQualities": {
       "code_implementation": "完整代码实现",
@@ -166,6 +168,9 @@
       "mirror_missing_scripts": "上游镜像与索引主版本文件不一致",
       "oversized_or_unextracted_scripts": "包含超大或未完全解包的脚本",
       "oversized_or_unextracted_docs": "包含超大或未完全提取的附属文档",
+      "incomplete_pre_strip_inspection": "压缩包预扫描或上游抓包未完整完成",
+      "invalid_frontmatter_yaml": "SKILL.md 的 YAML Frontmatter 存在语法问题（如未加引号的冒号空格），严格安装器可能报错",
+      "vendored_unused_broker_code": "内嵌第三方库包含券商适配模块，但技能入口脚本未导入调用",
       "pinned_hash_requirements_risk": "依赖清单使用 hash 锁定",
       "references_hardcoded_local_path": "包含作者本地硬编码路径",
       "self_installs_packages_at_runtime": "运行时会自动通过 pip 安装 Python 依赖包",

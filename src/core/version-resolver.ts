@@ -249,6 +249,7 @@ export interface VersionRecordView {
   platforms: string[];
   sourceKeys: string[];
   upstreamUrls: string[];
+  primaryVersionUrls?: string[];
   skillMdSha256: string | null;
   cleanPackageSha256: string | null;
   frontmatterName: string | null;
@@ -501,23 +502,56 @@ export async function judgeCrossPlatformLineage(
 export const PRIMARY_VERSION_STAR_WEIGHT = 5;
 
 export function comparePrimaryVersion(
-  a: { versionLabel: string; authorFileCount: number; downloads: number; stars?: number; publishedAt: string },
-  b: { versionLabel: string; authorFileCount: number; downloads: number; stars?: number; publishedAt: string },
+  a: {
+    versionLabel: string;
+    authorFileCount: number;
+    downloads: number;
+    stars?: number;
+    publishedAt: string;
+    isLowTrustMirror?: boolean;
+    isInstalledCopyMirror?: boolean;
+  },
+  b: {
+    versionLabel: string;
+    authorFileCount: number;
+    downloads: number;
+    stars?: number;
+    publishedAt: string;
+    isLowTrustMirror?: boolean;
+    isInstalledCopyMirror?: boolean;
+  },
   decisionHint?: "a_newer" | "b_newer" | "same_or_unclear",
 ): number {
-  const semver = compareVersionLabels(a.versionLabel || null, b.versionLabel || null);
-  if (semver !== null && semver !== 0) {
-    return semver > 0 ? -1 : 1;
+  const aStars = typeof a.stars === "number" && Number.isFinite(a.stars) && a.stars > 0 ? a.stars : 0;
+  const bStars = typeof b.stars === "number" && Number.isFinite(b.stars) && b.stars > 0 ? b.stars : 0;
+  const aDownloads = Number.isFinite(a.downloads) && a.downloads > 0 ? a.downloads : 0;
+  const bDownloads = Number.isFinite(b.downloads) && b.downloads > 0 ? b.downloads : 0;
+  const aLowTrust = Boolean(a.isLowTrustMirror);
+  const bLowTrust = Boolean(b.isLowTrustMirror);
+  if (aLowTrust !== bLowTrust) {
+    return aLowTrust ? 1 : -1;
+  }
+  const aInstalledCopy = Boolean(a.isInstalledCopyMirror);
+  const bInstalledCopy = Boolean(b.isInstalledCopyMirror);
+  if (aInstalledCopy !== bInstalledCopy) {
+    return aInstalledCopy ? 1 : -1;
+  }
+  const aSemver = compareVersionLabels(a.versionLabel || null, "0.0.0") !== null;
+  const bSemver = compareVersionLabels(b.versionLabel || null, "0.0.0") !== null;
+  if (aSemver !== bSemver) {
+    return aSemver ? -1 : 1;
+  }
+  if (aSemver && bSemver) {
+    const semver = compareVersionLabels(a.versionLabel || null, b.versionLabel || null);
+    if (semver !== null && semver !== 0) {
+      return semver > 0 ? -1 : 1;
+    }
   }
   if (decisionHint === "a_newer") return -1;
   if (decisionHint === "b_newer") return 1;
   if (a.authorFileCount !== b.authorFileCount) {
     return b.authorFileCount - a.authorFileCount;
   }
-  const aStars = typeof a.stars === "number" && Number.isFinite(a.stars) && a.stars > 0 ? a.stars : 0;
-  const bStars = typeof b.stars === "number" && Number.isFinite(b.stars) && b.stars > 0 ? b.stars : 0;
-  const aDownloads = Number.isFinite(a.downloads) && a.downloads > 0 ? a.downloads : 0;
-  const bDownloads = Number.isFinite(b.downloads) && b.downloads > 0 ? b.downloads : 0;
   const aAuthority = aStars * PRIMARY_VERSION_STAR_WEIGHT + aDownloads;
   const bAuthority = bStars * PRIMARY_VERSION_STAR_WEIGHT + bDownloads;
   if (aAuthority !== bAuthority) {

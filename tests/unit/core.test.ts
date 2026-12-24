@@ -16,6 +16,7 @@ import {
   cosineInt8,
   deduplicateSearchHits,
   DEFAULT_SEARCH_CONFIG,
+  diversifySearchHitsByProvider,
   extractDocEntityTerms,
   extractExactIdentifiers,
   foldSkillNameForDedup,
@@ -166,6 +167,32 @@ describe("cross-platform version resolution", () => {
       { versionLabel: "1.0.0", authorFileCount: 3, publishedAt: "2026-06-01T00:00:00Z", downloads: 100, stars: 0 },
     );
     expect(equalAuthorityPrefersStars).toBeLessThan(0);
+
+    const canonicalBeatsHigherSemverAggregator = comparePrimaryVersion(
+      { versionLabel: "2.0.3", authorFileCount: 5, publishedAt: "2026-08-01T00:00:00Z", downloads: 0, stars: 2107, isLowTrustMirror: false },
+      { versionLabel: "2.3.1", authorFileCount: 5, publishedAt: "2026-10-01T00:00:00Z", downloads: 0, stars: 0, isLowTrustMirror: true },
+    );
+    expect(canonicalBeatsHigherSemverAggregator).toBeLessThan(0);
+
+    const threeVersionSort = [
+      { versionLabel: "2.3.1", authorFileCount: 5, publishedAt: "2026-10-01T00:00:00Z", downloads: 0, stars: 0, isLowTrustMirror: true },
+      { versionLabel: "2.2.0", authorFileCount: 5, publishedAt: "2026-09-01T00:00:00Z", downloads: 34, stars: 0, isLowTrustMirror: false },
+      { versionLabel: "2.0.3", authorFileCount: 5, publishedAt: "2026-08-01T00:00:00Z", downloads: 0, stars: 2107, isLowTrustMirror: false },
+    ].sort((a, b) => comparePrimaryVersion(a, b));
+    expect(threeVersionSort.map((v) => v.versionLabel)).toEqual(["2.2.0", "2.0.3", "2.3.1"]);
+
+    const cycA = { versionLabel: "2.0.0", authorFileCount: 1, publishedAt: "", downloads: 0 };
+    const cycB = { versionLabel: "1.0.0", authorFileCount: 3, publishedAt: "", downloads: 0 };
+    const cycC = { versionLabel: "unknown", authorFileCount: 2, publishedAt: "", downloads: 0 };
+    expect(comparePrimaryVersion(cycA, cycB)).toBeLessThan(0);
+    expect(comparePrimaryVersion(cycB, cycC)).toBeLessThan(0);
+    expect(comparePrimaryVersion(cycA, cycC)).toBeLessThan(0);
+
+    const installedCopyLosesToCanonical = comparePrimaryVersion(
+      { versionLabel: "1.0.0", authorFileCount: 3, publishedAt: "2026-08-01T00:00:00Z", downloads: 0, stars: 5, isInstalledCopyMirror: false },
+      { versionLabel: "2.0.0", authorFileCount: 3, publishedAt: "2026-10-01T00:00:00Z", downloads: 0, stars: 50, isInstalledCopyMirror: true },
+    );
+    expect(installedCopyLosesToCanonical).toBeLessThan(0);
   });
 
   it("evaluates investment relevance curation seeds cleanly", () => {
@@ -510,6 +537,122 @@ describe("cross-platform version resolution", () => {
     expect(p2.items.map((x) => x.objectId)).toEqual([templateIds[4], templateIds[2]]);
     const p1Again = await eng.search("options derivatives", {}, { page: 1, pageSize: 2 });
     expect(p1Again.items.map((x) => x.objectId)).toEqual(p1.items.map((x) => x.objectId));
+
+    const vMidExact = l2Normalize(Array.from(vBase, (x, i) => x * 0.94 + vDiff[i] * 0.34));
+    const qMidExact = quantizeInt8(vMidExact);
+    const exactCos = cosineInt8(qBase, qMidExact);
+    expect(exactCos).toBeGreaterThanOrEqual(0.92);
+    expect(exactCos).toBeLessThan(0.96);
+
+    const exactAndLiveDocs = new Map([
+      ["obj:yf1", mkDoc("obj:yf1", "yfinance", qBase, { liveTrading: "none", implementationQuality: "code_implementation", dataProviders: ["Yahoo Finance"] })],
+      ["obj:yf2", mkDoc("obj:yf2", "yfinance", qMidExact, { liveTrading: "none", implementationQuality: "code_implementation", dataProviders: ["Yahoo Finance"] })],
+      ["obj:yf-paper", mkDoc("obj:yf-paper", "yfinance", qBase, { liveTrading: "paper_or_backtest", implementationQuality: "code_implementation", dataProviders: ["Yahoo Finance"] })],
+      ["obj:yf-mismatch", mkDoc("obj:yf-mismatch", "yfinance", qBase, { liveTrading: "none", implementationQuality: "doc_code_mismatch", dataProviders: ["Yahoo Finance"] })],
+      ["obj:yf-live", mkDoc("obj:yf-live", "yfinance", qBase, { liveTrading: "live_broker_order", implementationQuality: "code_implementation", dataProviders: ["Yahoo Finance"] })],
+      ["obj:yf-sub", mkDoc("obj:yf-sub", "yfinance-pro", qMidExact, { liveTrading: "none", implementationQuality: "code_implementation", dataProviders: ["Yahoo Finance"] })],
+    ]);
+    const exactDeduped = deduplicateSearchHits(
+      [
+        { objectId: "obj:yf1", name: "yfinance", likelihood: 0.99, rankScore: 0.99, cosine: 0.9, ftsRank: null, rrfScore: 0.9 },
+        { objectId: "obj:yf2", name: "yfinance", likelihood: 0.98, rankScore: 0.98, cosine: 0.89, ftsRank: null, rrfScore: 0.89 },
+        { objectId: "obj:yf-paper", name: "yfinance", likelihood: 0.975, rankScore: 0.975, cosine: 0.89, ftsRank: null, rrfScore: 0.89 },
+        { objectId: "obj:yf-mismatch", name: "yfinance", likelihood: 0.974, rankScore: 0.974, cosine: 0.89, ftsRank: null, rrfScore: 0.89 },
+        { objectId: "obj:yf-live", name: "yfinance", likelihood: 0.97, rankScore: 0.97, cosine: 0.88, ftsRank: null, rrfScore: 0.88 },
+        { objectId: "obj:yf-sub", name: "yfinance-pro", likelihood: 0.96, rankScore: 0.96, cosine: 0.87, ftsRank: null, rrfScore: 0.87 },
+      ],
+      exactAndLiveDocs,
+    );
+    expect(exactDeduped.map((h) => h.objectId)).toEqual(["obj:yf1", "obj:yf-paper", "obj:yf-mismatch", "obj:yf-live", "obj:yf-sub"]);
+
+    const divDocs = new Map([
+      ["obj:ak1", mkDoc("obj:ak1", "AK 1", qBase, { dataProviders: ["AkShare"] })],
+      ["obj:ak2", mkDoc("obj:ak2", "AK 2", qBase, { dataProviders: ["AkShare"] })],
+      ["obj:ak3", mkDoc("obj:ak3", "AK 3", qBase, { dataProviders: ["AkShare"] })],
+      ["obj:ak4", mkDoc("obj:ak4", "AK 4", qBase, { dataProviders: ["AkShare"] })],
+      ["obj:ak5", mkDoc("obj:ak5", "AK 5", qBase, { dataProviders: ["AkShare"] })],
+      ["obj:ak6", mkDoc("obj:ak6", "AK 6", qBase, { dataProviders: ["AkShare"] })],
+      ["obj:ak7", mkDoc("obj:ak7", "AK 7", qBase, { dataProviders: ["AkShare"] })],
+      ["obj:edgar1", mkDoc("obj:edgar1", "EDGAR 1", qBase, { dataProviders: ["SEC EDGAR"] })],
+      ["obj:yf-a", mkDoc("obj:yf-a", "YF 1", qBase, { dataProviders: ["Yahoo Finance"] })],
+    ]);
+    const divHits = ["obj:ak1", "obj:ak2", "obj:ak3", "obj:ak4", "obj:ak5", "obj:ak6", "obj:ak7", "obj:edgar1", "obj:yf-a"].map((id, idx) => ({
+      objectId: id,
+      name: id,
+      likelihood: 0.99 - idx * 0.01,
+      rankScore: 0.99 - idx * 0.01,
+      cosine: 0.9,
+      ftsRank: null,
+      rrfScore: 0.9,
+    }));
+    const diversified = diversifySearchHitsByProvider(divHits, divDocs, 3, 4);
+    expect(diversified.slice(0, 4).map((h) => h.objectId)).toEqual([
+      "obj:ak1",
+      "obj:ak2",
+      "obj:ak3",
+      "obj:edgar1",
+    ]);
+    expect(diversified.slice(4, 8).map((h) => h.objectId)).toEqual([
+      "obj:ak4",
+      "obj:ak5",
+      "obj:ak6",
+      "obj:yf-a",
+    ]);
+    expect(diversified.slice(8).map((h) => h.objectId)).toEqual(["obj:ak7"]);
+
+    const singleProviderOnly = diversifySearchHitsByProvider(divHits.slice(0, 5), divDocs, 3, 4);
+    expect(singleProviderOnly.map((h) => h.objectId)).toEqual(["obj:ak1", "obj:ak2", "obj:ak3", "obj:ak4", "obj:ak5"]);
+
+    const multiWinDocs = [
+      ...Array.from({ length: 10 }, (_, i) =>
+        mkDoc(`obj:mw-a${i}`, `Alpha ${i}`, qBase, { dataProviders: ["Alpha"] }),
+      ),
+      ...Array.from({ length: 4 }, (_, i) =>
+        mkDoc(`obj:mw-b${i}`, `Beta ${i}`, qBase, { dataProviders: ["Beta"] }),
+      ),
+    ];
+    const mwClient = {
+      embedText: () => Promise.resolve(vBase),
+      decide: (prompt: string, questions: Record<string, unknown>) => {
+        const lines = prompt.split("\n");
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(questions)) {
+          const idx = Number(k.slice(1));
+          const line = lines.find((l) => l.startsWith(`[#${idx}] `)) ?? "";
+          const numMatch = /\b(?:Alpha|Beta) (\d+)\b/.exec(line);
+          const n = numMatch ? Number(numMatch[1]) : 0;
+          const isBeta = line.includes("Beta ");
+          answers[k] = { type: "noul", noul: isBeta ? 0.85 - n * 0.01 : 0.99 - n * 0.01, confidence: 0.9 };
+        }
+        return Promise.resolve({ answers, latencyMs: 1, usage: { total_input_tokens: 10, total_output_tokens: 5 } });
+      },
+    } as unknown as GeminiV3Client;
+    const order132 = new HybridSearchEngine(db, mwClient, multiWinDocs, { windowSize: 9 });
+    const a1 = await order132.search("alpha beta", {}, { page: 1, pageSize: 4 });
+    const a3 = await order132.search("alpha beta", {}, { page: 3, pageSize: 4 });
+    const a2 = await order132.search("alpha beta", {}, { page: 2, pageSize: 4 });
+    const order312 = new HybridSearchEngine(db, mwClient, multiWinDocs, { windowSize: 9 });
+    const b3 = await order312.search("alpha beta", {}, { page: 3, pageSize: 4 });
+    const b1 = await order312.search("alpha beta", {}, { page: 1, pageSize: 4 });
+    const b2 = await order312.search("alpha beta", {}, { page: 2, pageSize: 4 });
+    expect(b1.items.map((x) => x.objectId)).toEqual(a1.items.map((x) => x.objectId));
+    expect(b2.items.map((x) => x.objectId)).toEqual(a2.items.map((x) => x.objectId));
+    expect(b3.items.map((x) => x.objectId)).toEqual(a3.items.map((x) => x.objectId));
+
+    const seqEng = new HybridSearchEngine(db, mwClient, multiWinDocs, { windowSize: 4, maxDecisionCallsPerSearch: 1 });
+    const seq1 = await seqEng.search("alpha beta", {}, { page: 1, pageSize: 4 });
+    const seq2 = await seqEng.search("alpha beta", {}, { page: 2, pageSize: 4 });
+    const seq3 = await seqEng.search("alpha beta", {}, { page: 3, pageSize: 4 });
+
+    const deepEng = new HybridSearchEngine(db, mwClient, multiWinDocs, { windowSize: 4, maxDecisionCallsPerSearch: 1 });
+    const deepEarly = await deepEng.search("alpha beta", {}, { page: 3, pageSize: 4 });
+    expect(deepEarly.items).toEqual([]);
+    const deep1 = await deepEng.search("alpha beta", {}, { page: 1, pageSize: 4 });
+    const deep2 = await deepEng.search("alpha beta", {}, { page: 2, pageSize: 4 });
+    const deep3 = await deepEng.search("alpha beta", {}, { page: 3, pageSize: 4 });
+    expect(deep1.items.map((x) => x.objectId)).toEqual(seq1.items.map((x) => x.objectId));
+    expect(deep2.items.map((x) => x.objectId)).toEqual(seq2.items.map((x) => x.objectId));
+    expect(deep3.items.map((x) => x.objectId)).toEqual(seq3.items.map((x) => x.objectId));
     db.close();
   });
 });

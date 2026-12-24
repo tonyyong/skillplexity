@@ -190,7 +190,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
     {
       "name": "search_skills",
       "title": "Search Investment Skills",
-      "description": "Search investment AI skills by short core goal (market, asset, task; 3-12 words; no negative filters). Prefer 1-2 queries, then inspect_skills on top 2-3 hits. Returns compact triage cards (executionMode, dataInput, accessTier, markets, assetClasses, investmentPhilosophy, dataProviders, rankScore, demotedReason, warning flags). On abstained=true, inspect nearMatches directly.",
+      "description": "Search investment AI skills by short focused goal (market, asset, task; 3-12 words; no negative filters). Split multi-provider needs into separate calls; stop when hasMore=false. Inspect top 2-3 hits via inspect_skills. Returns triage cards (executionMode, dataInput, accessTier, markets, assetClasses, investmentPhilosophy, dataProviders, rankScore, demotedReason). On abstained=true, inspect nearMatches.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

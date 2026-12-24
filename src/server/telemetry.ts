@@ -258,7 +258,7 @@ function sanitizeLogValue(
 }
 
 export function extractTraceTag(headers: Headers): string | undefined {
-  const raw = headers.get("x-skillplexity-trace") ?? headers.get("x-trace-tag");
+  const raw = headers.get("x-skillplexity-trace");
   if (!raw) return undefined;
   const trimmed = raw.trim();
   if (!trimmed || !SAFE_TRACE_TAG_RE.test(trimmed)) return undefined;

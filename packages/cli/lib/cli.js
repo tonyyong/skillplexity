@@ -398,10 +398,26 @@ export function buildSourceInstallOptions(sources, frontmatterName, versionOpts 
 
   const BENCHMARK_MIRROR_RE =
     /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
+  const AGGREGATOR_OR_BACKUP_MIRROR_RE =
+    /github\.com\/[^/]+\/(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+|agentic-awesome-skills|antigravity-awesome-skills|awesome-omni-skills|awesome-agent-skills[^/]*|openclaw-skills-marketplace|claude-skill-directory|skillsbank|skillsh-scraper|vibe-skills|awesome-skills-cn|hedgehog-skills|[a-z0-9._-]+-(?:bak\d*|backup))(?:\/|$)|github\.com\/aiskillstore\/marketplace(?:\/|$)/i;
+  const INSTALLED_COPY_DIR_RE =
+    /\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*\.(?:agents|claude|cursor|windsurf|codex|hermes|opencode)\/skills\//i;
   const hasNonBenchmarkOption = options.some((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")));
-  const preferredOptions = hasNonBenchmarkOption
+  const nonBenchmarkOptions = hasNonBenchmarkOption
     ? options.filter((opt) => !BENCHMARK_MIRROR_RE.test(String(opt.sourceUrl || "")))
     : options;
+  const hasNonAggregatorOption = nonBenchmarkOptions.some(
+    (opt) => !AGGREGATOR_OR_BACKUP_MIRROR_RE.test(String(opt.sourceUrl || "")),
+  );
+  const nonAggregatorOptions = hasNonAggregatorOption
+    ? nonBenchmarkOptions.filter((opt) => !AGGREGATOR_OR_BACKUP_MIRROR_RE.test(String(opt.sourceUrl || "")))
+    : nonBenchmarkOptions;
+  const hasNonInstalledCopyOption = nonAggregatorOptions.some(
+    (opt) => !INSTALLED_COPY_DIR_RE.test(String(opt.sourceUrl || "")),
+  );
+  const preferredOptions = hasNonInstalledCopyOption
+    ? nonAggregatorOptions.filter((opt) => !INSTALLED_COPY_DIR_RE.test(String(opt.sourceUrl || "")))
+    : nonAggregatorOptions;
 
   const deduped = [];
   const bestGhByRepo = new Map();

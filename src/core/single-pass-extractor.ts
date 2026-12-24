@@ -34,6 +34,7 @@ import {
   reconcileCredentials,
   sanitizeCardText,
   SCRIPT_EXT_RE,
+  SYSTEM_POSIX_ENV_VARS,
   type PackageTextEntry,
   type SkillCardCredential,
   type SkillCardPromptContext,
@@ -41,7 +42,7 @@ import {
 } from "./skill-card.js";
 
 export const ONE_MB_BYTES = 1_000_000;
-export const SINGLE_PASS_SEMANTICS_VERSION = "v4-singlepass@2.5";
+export const SINGLE_PASS_SEMANTICS_VERSION = "v4-singlepass@2.6";
 export const DEFAULT_GLM_BASE_URL = "https://open.bigmodel.cn/api/anthropic";
 export const DEFAULT_GLM_MODEL = "glm-5.3-flash";
 export const DEFAULT_GEMINI_SINGLE_PASS_MODEL = "gemini-3.5-flash-lite";
@@ -228,7 +229,7 @@ export const SINGLE_PASS_SYSTEM_PROMPT = [
   "   - required: Core workflow fails without a user API key, account token, login, or wallet key.",
   "6. serviceTier (free|freemium|paid) — strictly one of these 3 tokens (NEVER output 'free_with_key' here):",
   "   - free: Free public/government/open data, pure methodology, OR free-account broker/exchange/skills-market API keys where NO paid subscription, commercial credit recharge, or paid upgrade tier is documented.",
-  "   - freemium: Commercial data/AI SaaS/terminal platforms offering a limited free tier/trial/quota/limited-time free access alongside paid plans, per-query paid units/credits, or paid upgrades, OR pairing free no-account sources with optional paid/commercial sources.",
+  "   - freemium: Commercial data/AI SaaS/terminal platforms offering a limited free tier/trial/quota/EOD-only subset/limited-time free access alongside paid plans (e.g. paid Plus/Pro required for intraday quotes, options, or higher quotas), per-query paid units/credits, or paid upgrades, OR pairing free no-account sources with optional paid/commercial sources.",
   "   - paid: Core explicitly requires a paid subscription, commercial financial terminal or paid MCP backend, paid credits/recharge balance, or per-call HTTP 402 / x402 crypto/fiat paywall with NO usable free tier.",
   `7. markets (string[]): 0..3 from [${V4_MARKETS.join(", ")}]. Use ["GLOBAL"] when market-agnostic or covering >=4 regions; never mix GLOBAL with specific regions. Leave markets as [] for single domestic markets outside this list—NEVER label a single unlisted domestic market as ["GLOBAL"]. Crypto is an assetClass, not a market.`,
   `8. assetClasses (string[]): 0+ from [${V4_ASSET_CLASSES.join(", ")}]. Tag ONLY asset classes directly supported by the skill; leave [] for general corporate-finance/infrastructure tools.`,
@@ -776,7 +777,7 @@ function groundSinglePassCredentials(
     const provider = cleanStr(rec.provider, 60);
     if (!provider) continue;
     const envVarRaw = typeof rec.envVar === "string" && rec.envVar.trim() ? rec.envVar.trim().slice(0, 64) : null;
-    if (envVarRaw && DUMMY_ENV_RE.test(envVarRaw)) continue;
+    if (envVarRaw && (DUMMY_ENV_RE.test(envVarRaw) || SYSTEM_POSIX_ENV_VARS.has(envVarRaw.toUpperCase()))) continue;
     const authMechanism =
       rec.authMechanism === "file_or_cookie" || rec.authMechanism === "oauth_or_cli"
         ? rec.authMechanism

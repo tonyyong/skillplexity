@@ -134,7 +134,12 @@ export function exportPublicIndexDb(
     }
 
     db.exec("INSERT INTO objects_fts(objects_fts) VALUES('rebuild')");
-    db.prepare("DELETE FROM meta WHERE key = 'gcs_bucket'").run();
+    const privateMetaKeyRe = /bucket|token|secret|credential|private|internal/i;
+    const metaKeys = (db.prepare("SELECT key FROM meta").all() as { key: string }[]).map((r) => r.key);
+    const delMeta = db.prepare("DELETE FROM meta WHERE key = ?");
+    for (const k of metaKeys) {
+      if (privateMetaKeyRe.test(k)) delMeta.run(k);
+    }
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('distribution_mode', 'public-metadata-index')").run();
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('exported_at', ?)").run(new Date().toISOString());
     db.exec("COMMIT");

@@ -411,7 +411,9 @@ const EN_DICT = {
     securityStatuses: {
       clean: "no exfiltration or injection signals detected",
       suspicious: "suspicious security risk detected",
-      uninspected: "uninspected",
+      uninspected: "uninspected (bundled scripts not AI-reviewed — audit code before running)",
+      uninspectedPreStrip: "uninspected (bounded pre-strip archive scan or upstream package fetch was incomplete — audit package before running)",
+      uninspectedOversizedDocs: "uninspected (oversized companion doc exceeded archive extraction cap; bundled scripts were inspected where present, but full archive was not reviewed)",
     },
     implQualities: {
       code_implementation: "code implementation",
@@ -442,6 +444,9 @@ const EN_DICT = {
       mirror_missing_scripts: "upstream mirror differs from indexed primary version",
       oversized_or_unextracted_scripts: "contains oversized or unextracted scripts",
       oversized_or_unextracted_docs: "contains oversized or unextracted companion docs",
+      incomplete_pre_strip_inspection: "bounded pre-strip archive scan or upstream fetch was incomplete",
+      invalid_frontmatter_yaml: "SKILL.md YAML frontmatter has syntax issues (e.g. unquoted ': ') that may fail strict installers",
+      vendored_unused_broker_code: "bundles vendored library with broker adapters not imported by the skill entrypoint",
       pinned_hash_requirements_risk: "requirements use hash pinning",
       references_hardcoded_local_path: "references hardcoded local file path",
       self_installs_packages_at_runtime: "auto-installs Python packages at runtime via pip",
@@ -668,7 +673,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=114`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=115`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -1553,14 +1558,21 @@ function buildSkillCardMarkdown(card, d) {
       : "";
   const caps = Array.isArray(purpose.capabilities) ? purpose.capabilities : [];
   const lims = Array.isArray(purpose.limitations) ? purpose.limitations : [];
+  const warnings = Array.isArray(comp.warnings) ? comp.warnings : [];
   const secStatus = comp.securityStatus || "clean";
-  const secText = cl.securityStatuses?.[secStatus] || secStatus;
+  const secText =
+    secStatus === "uninspected"
+      ? warnings.includes("incomplete_pre_strip_inspection")
+        ? cl.securityStatuses?.uninspectedPreStrip || EN_DICT.card.securityStatuses.uninspectedPreStrip
+        : warnings.includes("oversized_or_unextracted_docs") && !warnings.includes("oversized_or_unextracted_scripts")
+          ? cl.securityStatuses?.uninspectedOversizedDocs || EN_DICT.card.securityStatuses.uninspectedOversizedDocs
+          : cl.securityStatuses?.uninspected || secStatus
+      : cl.securityStatuses?.[secStatus] || secStatus;
   const implQ = comp.implementationQuality || "no_code";
   const implText = cl.implQualities?.[implQ] || implQ;
   const scopeText = cl.analysisScopes?.[comp.analysisScope] || comp.analysisScope || "";
   const mutText = cl.mutationScopes?.[rt.mutationScope] || rt.mutationScope || "";
   const liveText = cl.liveTradings?.[dom.liveTrading] || dom.liveTrading || "";
-  const warnings = Array.isArray(comp.warnings) ? comp.warnings : [];
   const creds = Array.isArray(rt.credentials) ? rt.credentials : [];
   const cfgVars = Array.isArray(rt.configEnvVars) ? rt.configEnvVars : [];
   const extDeps = rt.externalDependencies || {};

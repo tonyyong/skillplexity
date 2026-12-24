@@ -492,6 +492,13 @@ const DOMAIN_TO_PROVIDER: readonly [RegExp, string][] = [
   [/(?:^|\.)coinmarketcap\.com$/i, "CoinMarketCap"],
   [/(?:^|\.)tradier\.com$/i, "Tradier"],
   [/(?:^|\.)alpaca\.markets$/i, "Alpaca"],
+  [/(?:^|\.)(?:longbridge\.(?:com|hk|sg)|longportapp\.com)$/i, "Longbridge"],
+  [/(?:^|\.)polymarket\.com$/i, "Polymarket"],
+  [/(?:^|\.)kalshi\.com$/i, "Kalshi"],
+  [/(?:^|\.)fss\.or\.kr$/i, "OpenDART"],
+  [/(?:^|\.)unusualwhales\.com$/i, "Unusual Whales"],
+  [/(?:^|\.)sentisense\.ai$/i, "SentiSense"],
+  [/(?:^|\.)equibles\.com$/i, "Equibles"],
 ];
 
 export function normalizeDataProviders(providers: readonly string[]): string[] {
@@ -797,10 +804,11 @@ export function canonicalGithubTargetKey(rawUrl: string): string | null {
 
 const ENV_KEY_RE = /\b(?:[A-Z][A-Z0-9_]*(?:_API_KEY_ID|_ACCESS_KEY_ID|_KEY_ID|_API_KEY|_APIKEY|_TOKEN|_SECRET|_SECRET_KEY|_PASSWORD|_CREDENTIALS?|_USER_AGENT|_IDENTITY|_API_BASE|_BASE_URL|_URL|_ENDPOINT|_HOST|_PORT|_PATH|_DIR|_ENV_FILE|_USER_ID|_CHAT_ID|_CLIENT_ID|_APP_ID|_EMAIL)|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|USER_AGENT|API_BASE)\b/gu;
 const CODE_ENV_READ_RE = /(?:os\.environ(?:\.get)?|os\.getenv|process\.env)\s*(?:\[\s*["']|\(\s*["']|\.)([A-Z][A-Z0-9_]{2,60})\b/g;
-const SYSTEM_POSIX_ENV_VARS = new Set([
+export const SYSTEM_POSIX_ENV_VARS = new Set([
   "PATH", "HOME", "PWD", "SHELL", "USER", "PORT", "HOST", "LANG", "TERM", "TZ", "TMPDIR", "PYTHONPATH", "NODE_ENV",
   "FORCE_COLOR", "NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "COLORTERM",
   "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
   "LOG_LEVEL", "DEBUG", "VERBOSE", "CI", "GITHUB_ACTIONS",
 ]);
 const PLACEHOLDER_ENV_RE = /^(?:YOUR|MY|THE|EXAMPLE|TEST|DEMO|SAMPLE|REPLACE|INSERT|XXX|FOO|BAR|PASTE|DUMMY)_/u;
@@ -857,7 +865,8 @@ export const SKILL_CARD_SEMANTICS_SCHEMA = {
 
 function parseHostname(url: string): string | null {
   try {
-    const h = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    const cleanUrl = url.replace(/[.,;:!?]+$/, "");
+    const h = new URL(cleanUrl).hostname.toLowerCase().replace(/^www\./, "");
     if (
       !h ||
       !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(h) ||
@@ -993,11 +1002,11 @@ export function readPackageAuditFromZip(
     const rel = scopeRel(rawName);
     if (!rel) continue;
     const bytes = entries[rawName];
-    if (!isKept(rel, bytes.byteLength) && path.basename(rel) !== "Pipfile") continue;
+    if (!isKept(rel, bytes.byteLength) && path.basename(rel) !== "Pipfile" && path.basename(rel).toLowerCase() !== "bun.lockb") continue;
     seenRel.add(rel);
     const ext = path.extname(rel).toLowerCase();
     const base = path.basename(rel);
-    const isText = TEXT_EXTS.has(ext) || base === "Pipfile" || base === "Makefile";
+    const isText = (TEXT_EXTS.has(ext) || base === "Pipfile" || base === "Makefile") && base.toLowerCase() !== "bun.lockb";
     out.push({
       rel,
       size: bytes.byteLength,
@@ -1067,12 +1076,14 @@ function asPlainRecord(val: unknown): Record<string, unknown> | null {
 }
 
 const CONFIG_ONLY_ENV_RE = /(?:^|_)(?:USER_AGENT|IDENTITY|HOST|PORT|URL|BASE|BASE_URL|ENDPOINT|PATH|DIR|USER_ID|CHAT_ID|EMAIL)$/i;
+const FILE_PATH_NON_SECRET_ENV_RE = /(?:^|_)(?:TOKEN|COOKIE|SESSION|CACHE)_(?:PATH|DIR)$/i;
 const SECRET_BEARING_ENV_RE = /(?:^|_)(?:DATABASE|DB|POSTGRES|PG|MYSQL|REDIS|MONGO|AMQP|KAFKA|WEBHOOK|CALLBACK|SECRET|TOKEN|AUTH|PRIVATE|SIGNED|PASS|PASSWORD|KEY)(?:_|$)/i;
 const GENERIC_INTERNAL_CONFIG_EXACT = new Set([
   "HOST", "PORT", "URL", "BASE", "BASE_URL", "API_BASE", "API_URL", "RESOURCE_URL",
   "ENDPOINT", "USER_AGENT", "DB_PATH", "CONFIG_PATH",
   "FORCE_COLOR", "NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "COLORTERM",
   "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
   "LOG_LEVEL", "DEBUG", "VERBOSE", "CI", "GITHUB_ACTIONS",
 ]);
 const GENERIC_INTERNAL_DIR_PATH_RE = /^(?:(?:SKILL|SCRIPT|SCRIPTS|CLAUDE_SKILL|AGENT_SKILL|DATA|CACHE|OUTPUT|OUT|CONFIG|LOG|LOGS|ROOT|INSTALL|BASE|WORK|WORKSPACE|PROJECT|TEMP|TMP|HOME|REPORT|REPORTS|STATE|STORAGE|REPO|MODULE|PLUGIN|VENV|PYTHON|BIN|TEST|TESTS|DEFAULT_[A-Z0-9_]+)_(?:DIR|PATH)|DEFAULT_(?:API_URL|BASE_URL|ENDPOINT|URL|HOST|PORT)|XDG_[A-Z0-9_]+)$/i;
@@ -1080,7 +1091,142 @@ const GENERIC_INTERNAL_DIR_PATH_RE = /^(?:(?:SKILL|SCRIPT|SCRIPTS|CLAUDE_SKILL|A
 export function isConfigOnlyEnvVar(envVar: string): boolean {
   const trimmed = envVar.trim();
   if (!CONFIG_ONLY_ENV_RE.test(trimmed)) return false;
+  if (FILE_PATH_NON_SECRET_ENV_RE.test(trimmed)) return true;
   return !SECRET_BEARING_ENV_RE.test(trimmed);
+}
+
+const FRONTMATTER_KV_RE = /^([A-Za-z0-9_-]+):\s*(.*)$/;
+
+function hasUnescapedClosingQuote(line: string, quote: "\"" | "'", startIdx: number): boolean {
+  for (let i = startIdx; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote === "\"" && ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (quote === "'" && ch === "'" && line[i + 1] === "'") {
+      i += 1;
+      continue;
+    }
+    if (ch === quote) {
+      const rest = line.slice(i + 1).trim();
+      if (!rest || rest.startsWith("#")) return true;
+    }
+  }
+  return false;
+}
+
+function stripUnquotedInlineYamlComment(val: string): string {
+  return val.replace(/(?:^|\s)#.*$/, "").trimEnd();
+}
+
+function updateYamlFlowBalance(
+  line: string,
+  state: { bracket: number; brace: number },
+): void {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inDouble) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === "\"") inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && line[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === "\"") inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) break;
+    else if (ch === "[") state.bracket += 1;
+    else if (ch === "]") state.bracket = Math.max(0, state.bracket - 1);
+    else if (ch === "{") state.brace += 1;
+    else if (ch === "}") state.brace = Math.max(0, state.brace - 1);
+  }
+}
+
+export function detectInvalidFrontmatterYaml(skillMd: string): { invalid: boolean; reason: string } {
+  const cleaned = skillMd.replace(/^\uFEFF/, "");
+  const lines = cleaned.split(/\r?\n/);
+  if (lines[0]?.trim() !== "---") return { invalid: false, reason: "" };
+  let closingIdx = -1;
+  const limit = Math.min(lines.length, 200);
+  for (let i = 1; i < limit; i += 1) {
+    if (lines[i].trim() === "---") {
+      closingIdx = i;
+      break;
+    }
+  }
+  if (closingIdx < 0) return { invalid: false, reason: "" };
+
+  let blockScalarIndent = -1;
+  let openQuote: "\"" | "'" | null = null;
+  const flowState = { bracket: 0, brace: 0 };
+  for (let i = 1; i < closingIdx; i += 1) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (blockScalarIndent >= 0) {
+      if (!trimmed || indent > blockScalarIndent) continue;
+      blockScalarIndent = -1;
+    }
+    if (/^[ ]*\t/.test(rawLine)) {
+      return { invalid: true, reason: "tab indentation in YAML frontmatter" };
+    }
+    if (openQuote !== null) {
+      if (indent === 0 && FRONTMATTER_KV_RE.test(rawLine)) {
+        return { invalid: true, reason: "unclosed quoted scalar in YAML frontmatter" };
+      }
+      if (hasUnescapedClosingQuote(rawLine, openQuote, 0)) {
+        openQuote = null;
+      }
+      continue;
+    }
+    if (flowState.bracket > 0 || flowState.brace > 0) {
+      updateYamlFlowBalance(rawLine, flowState);
+      continue;
+    }
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const kv = FRONTMATTER_KV_RE.exec(rawLine.trimStart());
+    if (!kv) continue;
+    const val = kv[2].trim();
+    if (!val || val.startsWith("#")) continue;
+    if (/^[|>][+-]?\d*(?:\s+#.*)?$/.test(val)) {
+      blockScalarIndent = indent;
+      continue;
+    }
+    if (val.startsWith("[") || val.startsWith("{")) {
+      updateYamlFlowBalance(val, flowState);
+      continue;
+    }
+    if (val.startsWith("\"") || val.startsWith("'")) {
+      const q = val[0] as "\"" | "'";
+      if (!hasUnescapedClosingQuote(val, q, 1)) {
+        openQuote = q;
+      }
+      continue;
+    }
+    const scalarBody = stripUnquotedInlineYamlComment(val).trim();
+    if (/:\s/.test(scalarBody) && !/^https?:\/\/\S+$/i.test(scalarBody)) {
+      return { invalid: true, reason: "unquoted colon-space in YAML scalar" };
+    }
+  }
+  if (openQuote !== null) {
+    return { invalid: true, reason: "unclosed quoted scalar in YAML frontmatter" };
+  }
+  if (flowState.bracket > 0 || flowState.brace > 0) {
+    return { invalid: true, reason: "unclosed flow collection in YAML frontmatter" };
+  }
+  return { invalid: false, reason: "" };
 }
 
 export function isGenericInternalConfigEnvVar(envVar: string): boolean {
@@ -1943,6 +2089,59 @@ export function extractStaticFacts(params: {
     else if (/\.(js|mjs|cjs|ts|tsx|jsx)$/i.test(s)) engines.add("node");
     else if (/\.(sh|bash)$/i.test(s)) engines.add("bash");
   }
+  let hasBunSignal =
+    files.some((f) => /(?:^|\/)bun\.lockb?$/i.test(f.rel)) ||
+    fileTreeFromDb.some((f) => /(?:^|\/)bun\.lockb?$/i.test(f.path));
+  let hasBunManifestOnlySignal = false;
+  let hasNodeEngineDeclared = false;
+  let hasExplicitNodeScriptSignal = false;
+  let jsTsScriptsCount = 0;
+  let bunJsTsScriptsCount = 0;
+  for (const m of manifests) {
+    if (!m.text || !/package\.json$/i.test(m.rel)) continue;
+    try {
+      const parsed = JSON.parse(m.text) as Record<string, unknown>;
+      const engObj = asPlainRecord(parsed.engines);
+      if (engObj && typeof engObj.node === "string") hasNodeEngineDeclared = true;
+      if (engObj && typeof engObj.bun === "string") {
+        hasBunSignal = true;
+        if (typeof engObj.node !== "string") hasBunManifestOnlySignal = true;
+      }
+      const devDeps = asPlainRecord(parsed.devDependencies);
+      if (devDeps && "@types/bun" in devDeps) hasBunSignal = true;
+      const pkgScripts = asPlainRecord(parsed.scripts);
+      if (pkgScripts) {
+        for (const v of Object.values(pkgScripts)) {
+          if (typeof v !== "string") continue;
+          if (/\bbun\b/.test(v)) hasBunSignal = true;
+          if (/--target\s+bun\b/.test(v)) hasBunManifestOnlySignal = true;
+        }
+      }
+    } catch {
+    }
+  }
+  for (const s of scripts) {
+    if (!s.text || !/\.(js|mjs|cjs|ts|tsx|jsx)$/i.test(s.rel)) continue;
+    jsTsScriptsCount += 1;
+    if (/^#!\s*\/usr\/bin\/env\s+node\b/m.test(s.text) || /\bprocess\.versions\.node\b/.test(s.text)) {
+      hasExplicitNodeScriptSignal = true;
+    }
+    const scriptUsesBun =
+      /^#!\s*\/usr\/bin\/env\s+bun\b/m.test(s.text) ||
+      /\bBun\.(?:which|file|serve|spawn|write|env|sleep|hash)\b/.test(s.text) ||
+      /\bfrom\s+["']bun(?::[a-z]+)?["']/.test(s.text);
+    if (scriptUsesBun) {
+      hasBunSignal = true;
+      bunJsTsScriptsCount += 1;
+    }
+  }
+  if (hasBunSignal) {
+    engines.add("bun");
+    const allJsTsAreBun = jsTsScriptsCount > 0 && bunJsTsScriptsCount === jsTsScriptsCount;
+    if ((hasBunManifestOnlySignal || allJsTsAreBun) && !hasNodeEngineDeclared && !hasExplicitNodeScriptSignal) {
+      engines.delete("node");
+    }
+  }
 
   const localPyBasenames = new Set<string>();
   const pyInitDirNames = new Set<string>();
@@ -2156,21 +2355,189 @@ export function extractStaticFacts(params: {
   const envMap = new Map<string, { envVar: string; inCode: boolean; hardFail: boolean; snippets: string[] }>();
   const staticWarnings = new Set<string>();
   const localWriteEvidence: string[] = [];
-  const brokerOrderEvidence: string[] = [];
+  const directBrokerOrderEvidence: string[] = [];
+  const vendoredBrokerOrderEvidence: string[] = [];
   let hasExternalMutations = false;
   const groundingChunks: string[] = [skillMd];
+  const isVendoredScriptPath = (rel: string): boolean => /(?:^|\/)(?:_vendor|vendor|third_party)\//i.test(rel);
+  const isVendoredBrokerPath = (rel: string): boolean =>
+    /(?:^|\/)(?:_vendor|vendor|third_party)\/.*(?:^|\/)brokers?\//i.test(rel);
+
+  const docSafetyChunks: string[] = [skillMd];
+  for (const f of files) {
+    if (!f.text || f.text === skillMd || isTestOrFixtureFile(f.rel)) continue;
+    if (!SCRIPT_EXT_RE.test(f.rel)) docSafetyChunks.push(f.text);
+  }
+  const { hasDocTradeSignal, hasDocMutationSignal } = detectDocSafetySignals(
+    [params.name, ...docSafetyChunks].join("\n"),
+  );
+
+  const nonVendorScripts = scripts.filter((s) => !isVendoredScriptPath(s.rel));
+  const computeReachableScriptSet = (): Set<string> | null => {
+    if (packageSource !== "zip" || hasUnextractedZipScripts || nonVendorScripts.length === 0) return null;
+    const DYNAMIC_IMPORT_RE =
+      /\b(?:importlib\.import_module|__import__|pkgutil\.iter_modules|exec|eval)\s*\(|\brequire\s*\(\s*[^"'`)]|\bimport\s*\(\s*[^"'`)]|(?:\bpython3?|\bnode|\bbun|\bbash|\bsh)\b[^\n]{0,120}(?:_vendor|vendor|third_party)\//;
+    const byModKey = new Map<string, Set<string>>();
+    const byPkgPrefix = new Map<string, Set<string>>();
+    const registerKey = (key: string, rel: string) => {
+      const k = key.toLowerCase();
+      if (!k) return;
+      const set = byModKey.get(k) ?? new Set<string>();
+      set.add(rel);
+      byModKey.set(k, set);
+    };
+    const registerPkgPrefix = (prefix: string, rel: string) => {
+      const k = prefix.toLowerCase();
+      if (!k) return;
+      const set = byPkgPrefix.get(k) ?? new Set<string>();
+      set.add(rel);
+      byPkgPrefix.set(k, set);
+    };
+    const scriptByRel = new Map<string, PackageTextEntry>();
+    for (const s of scripts) {
+      scriptByRel.set(s.rel, s);
+      const norm = s.rel.replace(/\\/g, "/").replace(/^\.\//, "");
+      const noExt = norm.replace(/\.(?:py|js|mjs|cjs|ts|tsx|jsx)$/i, "");
+      registerKey(norm, s.rel);
+      registerKey(noExt, s.rel);
+      const isPyInit = /\/__init__$/i.test(noExt);
+      const dotted = (isPyInit ? noExt.slice(0, -"/__init__".length) : noExt).replace(/\//g, ".");
+      if (dotted) {
+        const parts = dotted.split(".");
+        for (let idx = 0; idx < parts.length; idx += 1) {
+          const suffix = parts.slice(idx).join(".");
+          if (suffix) registerKey(suffix, s.rel);
+          for (let end = idx + 1; end < parts.length; end += 1) {
+            const pkg = parts.slice(idx, end).join(".");
+            if (pkg) registerPkgPrefix(pkg, s.rel);
+          }
+        }
+      }
+    }
+
+    const extractEdges = (entry: PackageTextEntry): string[] => {
+      const text = entry.text;
+      if (!text) return [];
+      const out = new Set<string>();
+      const entryDir = path.posix.dirname(entry.rel.replace(/\\/g, "/").replace(/^\.\//, ""));
+      const addTarget = (mod: string, includeSubtree = false) => {
+        const cleaned = mod.trim().replace(/^\.+/, "");
+        if (!cleaned) return;
+        const lower = cleaned.toLowerCase();
+        const segs = lower.split(".");
+        for (let k = 1; k < segs.length; k += 1) {
+          const parentPkg = segs.slice(0, k).join(".");
+          const parentHits = byModKey.get(parentPkg);
+          if (parentHits) {
+            for (const h of parentHits) out.add(h);
+          }
+        }
+        const hits = byModKey.get(lower);
+        if (hits) {
+          for (const h of hits) out.add(h);
+        }
+        if (includeSubtree) {
+          const subHits = byPkgPrefix.get(lower);
+          if (subHits) {
+            for (const h of subHits) out.add(h);
+          }
+        }
+      };
+      if (/\.py$/i.test(entry.rel)) {
+        for (const m of text.matchAll(/^\s*from\s+(\.{0,3}[A-Za-z0-9_.]*)\s+import\s+(?:\(([^)]*)\)|([^\n#]+))/gm)) {
+          const baseMod = m[1];
+          const rawList = (m[2] || m[3] || "").replace(/#[^\n]*/g, "");
+          const names = rawList.split(",");
+          let resolvedBase = baseMod;
+          if (baseMod.startsWith(".")) {
+            const dots = /^(\.+)/.exec(baseMod)?.[1].length ?? 1;
+            const tail = baseMod.slice(dots);
+            let cur = entryDir === "." ? "" : entryDir;
+            for (let d = 1; d < dots && cur; d += 1) {
+              const parent = path.posix.dirname(cur);
+              cur = parent === "." ? "" : parent;
+            }
+            const dirDotted = cur ? cur.replace(/\//g, ".") : "";
+            resolvedBase = [dirDotted, tail].filter(Boolean).join(".");
+          }
+          const hasStar = names.some((n) => n.trim() === "*");
+          if (resolvedBase) addTarget(resolvedBase, hasStar);
+          for (const rawName of names) {
+            const sym = rawName.trim().split(/\s+as\s+/i)[0]?.trim() ?? "";
+            if (!sym || sym === "*") continue;
+            if (resolvedBase) addTarget(`${resolvedBase}.${sym}`, true);
+            else addTarget(sym, true);
+          }
+        }
+        for (const m of text.matchAll(/^\s*import\s+([A-Za-z0-9_.,\s]+)/gm)) {
+          for (const part of m[1].split(",")) {
+            const mod = part.trim().split(/\s+as\s+/i)[0]?.trim() ?? "";
+            if (mod) addTarget(mod, true);
+          }
+        }
+      } else {
+        for (const m of text.matchAll(/(?:\bfrom\s+|require\s*\(\s*|import\s*\(\s*)["']([^"'\n]+)["']/g)) {
+          const spec = m[1].trim();
+          if (spec.startsWith(".")) {
+            const joined = path.posix.normalize(path.posix.join(entryDir === "." ? "" : entryDir, spec));
+            const stripped = joined.replace(/\.(?:js|mjs|cjs|ts|tsx|jsx)$/i, "");
+            addTarget(joined);
+            addTarget(stripped);
+            addTarget(`${stripped}/index`);
+          } else {
+            addTarget(spec);
+          }
+        }
+      }
+      return [...out];
+    };
+
+    const reachable = new Set<string>();
+    const queue: PackageTextEntry[] = [];
+    for (const s of nonVendorScripts) {
+      if (s.text === null || DYNAMIC_IMPORT_RE.test(s.text)) return null;
+      reachable.add(s.rel);
+      queue.push(s);
+    }
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur) continue;
+      for (const nextRel of extractEdges(cur)) {
+        if (reachable.has(nextRel)) continue;
+        const nextEntry = scriptByRel.get(nextRel);
+        if (!nextEntry) continue;
+        if (nextEntry.text === null || DYNAMIC_IMPORT_RE.test(nextEntry.text)) return null;
+        reachable.add(nextRel);
+        queue.push(nextEntry);
+      }
+    }
+    return reachable;
+  };
+  const reachableScriptSet = computeReachableScriptSet();
+  const isProvablyUnreachableVendored = (rel: string): boolean =>
+    !hasDocTradeSignal &&
+    isVendoredScriptPath(rel) &&
+    reachableScriptSet !== null &&
+    !reachableScriptSet.has(rel);
+
+  if (detectInvalidFrontmatterYaml(skillMd).invalid) {
+    staticWarnings.add("invalid_frontmatter_yaml");
+  }
 
   for (const f of files) {
     const fileText = f.text;
     if (!fileText) continue;
     const isCode = SCRIPT_EXT_RE.test(f.rel);
     const isTestFile = isTestOrFixtureFile(f.rel);
-    if (fileText !== skillMd && !isTestFile) groundingChunks.push(fileText);
-    for (const u of fileText.matchAll(/https?:\/\/[^\s"'`<>)\]}]+/g)) {
-      const h = parseHostname(u[0]);
-      if (!h) continue;
-      if (isCode && !isTestFile) codeDomains.add(h);
-      else if (!isTestFile) docDomains.add(h);
+    const isUnreachableVendoredBroker = isProvablyUnreachableVendored(f.rel) && isVendoredBrokerPath(f.rel);
+    if (fileText !== skillMd && !isTestFile && !isUnreachableVendoredBroker) groundingChunks.push(fileText);
+    if (!isUnreachableVendoredBroker) {
+      for (const u of fileText.matchAll(/https?:\/\/[^\s"'`<>)\]}]+/g)) {
+        const h = parseHostname(u[0]);
+        if (!h) continue;
+        if (isCode && !isTestFile) codeDomains.add(h);
+        else if (!isTestFile) docDomains.add(h);
+      }
     }
 
     if (isCode && !isTestFile) {
@@ -2222,7 +2589,10 @@ export function extractStaticFacts(params: {
             line,
           )
         ) {
-          if (brokerOrderEvidence.length < 3) brokerOrderEvidence.push(`${f.rel}: ${line.trim().slice(0, 120)}`);
+          const targetBucket = isProvablyUnreachableVendored(f.rel)
+            ? vendoredBrokerOrderEvidence
+            : directBrokerOrderEvidence;
+          if (targetBucket.length < 3) targetBucket.push(`${f.rel}: ${line.trim().slice(0, 120)}`);
         }
         if (
           /(?:smtplib\.SMTP|api\.telegram\.org\/bot|chat\.postMessage|hooks\.slack\.com|discord(?:app)?\.com\/api\/webhooks|\bweixinpay_pay\b)/i.test(
@@ -2234,7 +2604,7 @@ export function extractStaticFacts(params: {
       }
     }
 
-    if (!isTestFile) {
+    if (!isTestFile && !isUnreachableVendoredBroker) {
       let lineOffset = 0;
       for (const line of fileText.split("\n")) {
         const lineStart = lineOffset;
@@ -2282,7 +2652,11 @@ export function extractStaticFacts(params: {
     fileTreeFromDb.some((f) => MANIFEST_RE.test(f.path));
 
   const docCorpusRaw = [params.name, ...groundingChunks].join("\n");
-  const { hasDocTradeSignal, hasDocMutationSignal } = detectDocSafetySignals(docCorpusRaw);
+  const brokerOrderEvidence =
+    directBrokerOrderEvidence.length > 0 ? directBrokerOrderEvidence : [];
+  if (directBrokerOrderEvidence.length === 0 && vendoredBrokerOrderEvidence.length > 0) {
+    staticWarnings.add("vendored_unused_broker_code");
+  }
   const hasDocLocalWrites = DOC_LOCAL_WRITE_RE.test(skillMd);
   const hasDocUserDataCue = DOC_USER_DATA_RE.test(docCorpusRaw);
   const hasDocFetcherCue =
@@ -2358,10 +2732,14 @@ export function extractStaticFacts(params: {
       if (re.test(d)) dataProviders.add(label);
     }
   }
-  if (pip.has("yfinance") || npm.has("yahoo-finance2")) dataProviders.add("Yahoo Finance");
-  if (pip.has("akshare")) dataProviders.add("AkShare");
+  if (pip.has("yfinance") || npm.has("yahoo-finance2") || /\byfinance\b/i.test(skillMd)) dataProviders.add("Yahoo Finance");
+  if (pip.has("akshare") || /\bakshare\b/i.test(skillMd)) dataProviders.add("AkShare");
   if (pip.has("edgartools") || pip.has("edgar")) dataProviders.add("SEC EDGAR");
   if (pip.has("tushare")) dataProviders.add("Tushare Pro");
+  if (pip.has("longport") || npm.has("longport") || /\blongbridge(?:-terminal|\s+cli|\s+mcp)?\b/i.test(skillMd)) {
+    dataProviders.add("Longbridge");
+  }
+  if (/\bopendart\b/i.test(skillMd)) dataProviders.add("OpenDART");
   const normalizedDataProviders = normalizeDataProviders([...dataProviders]);
 
   const envAll = [...envMap.values()].sort((a, b) => a.envVar.localeCompare(b.envVar));
@@ -2370,7 +2748,11 @@ export function extractStaticFacts(params: {
     envAll.filter((e) => isConfigOnlyEnvVar(e.envVar)).map((e) => e.envVar),
   );
   const externalDependencies = extractExternalDependencies(docCorpusRaw, skillMd, params.name);
-  const hasActionableDocFetcherWorkflow = ACTIONABLE_DOC_FETCH_WORKFLOW_RE.test(skillMd);
+  const NEGATED_FETCHER_PHRASE_RE =
+    /\b(?:never|do\s+not|don't|avoid|without|no)\s+(?:use|call|invoke|rely\s+on|require|need)?\s*(?:the\s+)?(?:WebFetch|WebSearch|curl|wget|mcp__[a-z0-9_-]+__[a-z0-9_-]+|mcporter\s+call)(?:\s+https?:\/\/[^\s"'`<>)\]},;]+)?(?:\s*(?:,|or|\/|and)\s*(?:WebFetch|WebSearch|curl|wget|mcp__[a-z0-9_-]+__[a-z0-9_-]+)(?:\s+https?:\/\/[^\s"'`<>)\]},;]+)?)*|\b(?:WebFetch|WebSearch|curl|wget|mcp__[a-z0-9_-]+__[a-z0-9_-]+|mcporter\s+call)(?:\s+https?:\/\/[^\s"'`<>)\]},;]+)?\s+(?:is|are)?\s*(?:not\s+(?:used|needed|required|supported|allowed|permitted|enabled)|prohibited|forbidden|disabled|banned)\b/gi;
+  const hasActionableDocFetcherWorkflow = skillMd
+    .split(/\r?\n/)
+    .some((line) => ACTIONABLE_DOC_FETCH_WORKFLOW_RE.test(line.replace(NEGATED_FETCHER_PHRASE_RE, " ")));
 
   const staticFacts: SkillCardStaticFacts = {
     scannerVersion: SKILL_CARD_SCANNER_VERSION,
@@ -3195,7 +3577,10 @@ export const BENCHMARK_MIRROR_RE =
   /(?:^|\/)(?:malskillbench[^/]*|continual-skill-bench[^/]*|prompthound)(?:\/|$)|\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*(?:dataset|datasets|benchmarks?)\/(?:skills|benign|malicious|case_\d+)\//i;
 
 export const AGGREGATOR_OR_BACKUP_MIRROR_RE =
-  /(?:^|\/)(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+)(?:\/|$)|-(?:bak\d*|backup)(?:$|\/)/i;
+  /github\.com\/[^/]+\/(?:agent-skills-mirror|awesome-skill-forge|skill-library-mcp|workbuddy-skills|workbuddyskills|doubao-workbuddy[^/]*|https-github\.com-[^/]+|agentic-awesome-skills|antigravity-awesome-skills|awesome-omni-skills|awesome-agent-skills[^/]*|openclaw-skills-marketplace|claude-skill-directory|skillsbank|skillsh-scraper|vibe-skills|awesome-skills-cn|hedgehog-skills|[a-z0-9._-]+-(?:bak\d*|backup))(?:\/|$)|github\.com\/aiskillstore\/marketplace(?:\/|$)/i;
+
+export const INSTALLED_COPY_DIR_RE =
+  /\/(?:tree|blob)\/[^/]+\/(?:[^/]+\/)*\.(?:agents|claude|cursor|windsurf|codex|hermes|opencode)\/skills\//i;
 
 function normalizeUrlForMirrorCheck(rawUrl: string): string {
   const trimmed = (rawUrl || "").trim();
@@ -3215,6 +3600,26 @@ export function isLowTrustMirrorUrl(url: string): boolean {
   const norm = normalizeUrlForMirrorCheck(url);
   if (!norm) return false;
   return BENCHMARK_MIRROR_RE.test(norm) || AGGREGATOR_OR_BACKUP_MIRROR_RE.test(norm);
+}
+
+export function isInstalledCopyMirrorUrl(url: string): boolean {
+  const norm = normalizeUrlForMirrorCheck(url);
+  if (!norm) return false;
+  return INSTALLED_COPY_DIR_RE.test(norm);
+}
+
+export function classifyVersionProvenance(urls: readonly string[]): {
+  isLowTrustMirror: boolean;
+  isInstalledCopyMirror: boolean;
+} {
+  const nonEmpty = urls.map((u) => (u || "").trim()).filter(Boolean);
+  if (nonEmpty.length === 0) {
+    return { isLowTrustMirror: false, isInstalledCopyMirror: false };
+  }
+  const isLowTrustMirror = nonEmpty.every((u) => isLowTrustMirrorUrl(u));
+  const isInstalledCopyMirror =
+    !isLowTrustMirror && nonEmpty.every((u) => isLowTrustMirrorUrl(u) || isInstalledCopyMirrorUrl(u));
+  return { isLowTrustMirror, isInstalledCopyMirror };
 }
 
 const SUPPORTED_AGENT_SET: ReadonlySet<string> = new Set(SUPPORTED_AGENTS);
@@ -3597,6 +4002,7 @@ export function deriveInstallSummaryFromSources(
     method: SkillCardInstallMethod;
     isBenchmark: boolean;
     isAggregatorOrBackup: boolean;
+    isInstalledCopy: boolean;
     stars: number;
     downloads: number;
   }[] = [];
@@ -3614,6 +4020,7 @@ export function deriveInstallSummaryFromSources(
     const normMirrorUrl = normalizeUrlForMirrorCheck(src.url);
     const isBenchmark = BENCHMARK_MIRROR_RE.test(normMirrorUrl);
     const isAggregatorOrBackup = AGGREGATOR_OR_BACKUP_MIRROR_RE.test(normMirrorUrl);
+    const isInstalledCopy = INSTALLED_COPY_DIR_RE.test(normMirrorUrl);
     const stars = typeof src.stars === "number" && Number.isFinite(src.stars) ? src.stars : 0;
     const downloads = typeof src.downloads === "number" && Number.isFinite(src.downloads) ? src.downloads : 0;
     const cleanAuthor =
@@ -3629,6 +4036,7 @@ export function deriveInstallSummaryFromSources(
       rawEntries.push({
         isBenchmark,
         isAggregatorOrBackup,
+        isInstalledCopy,
         stars,
         downloads,
         method: {
@@ -3657,6 +4065,7 @@ export function deriveInstallSummaryFromSources(
       rawEntries.push({
         isBenchmark,
         isAggregatorOrBackup,
+        isInstalledCopy,
         stars,
         downloads,
         method: {
@@ -3716,6 +4125,7 @@ export function deriveInstallSummaryFromSources(
       rawEntries.push({
         isBenchmark,
         isAggregatorOrBackup,
+        isInstalledCopy,
         stars,
         downloads,
         method,
@@ -3739,6 +4149,7 @@ export function deriveInstallSummaryFromSources(
       rawEntries.push({
         isBenchmark,
         isAggregatorOrBackup,
+        isInstalledCopy,
         stars,
         downloads,
         method,
@@ -3750,6 +4161,7 @@ export function deriveInstallSummaryFromSources(
       rawEntries.push({
         isBenchmark,
         isAggregatorOrBackup,
+        isInstalledCopy,
         stars,
         downloads,
         method: {
@@ -3798,9 +4210,13 @@ export function deriveInstallSummaryFromSources(
   const hasInstallableNonBenchmark = disambiguatedRawEntries.some((e) => !e.isBenchmark && e.method.command !== null);
   const nonBenchEntries = hasInstallableNonBenchmark ? disambiguatedRawEntries.filter((e) => !e.isBenchmark) : disambiguatedRawEntries;
   const hasInstallableClean = nonBenchEntries.some((e) => !e.isAggregatorOrBackup && e.method.command !== null);
-  const cleanEntriesBase = hasInstallableClean
+  const cleanNonAggEntries = hasInstallableClean
     ? nonBenchEntries.filter((e) => !e.isAggregatorOrBackup)
     : nonBenchEntries;
+  const hasInstallableNonInstalledCopy = cleanNonAggEntries.some((e) => !e.isInstalledCopy && e.method.command !== null);
+  const cleanEntriesBase = hasInstallableNonInstalledCopy
+    ? cleanNonAggEntries.filter((e) => !e.isInstalledCopy)
+    : cleanNonAggEntries;
 
   const primaryGhEntries = cleanEntriesBase.filter(
     (e) => e.method.source === "github" && e.method.matchesPrimaryVersion && e.method.sourceUrl,
@@ -3932,16 +4348,32 @@ const SECURITY_STATUS_LABELS: Record<SkillCardSecurityStatus, string> = {
   uninspected: "uninspected (bundled code not reviewed)",
 };
 
-const WARNING_LABELS: Record<string, string> = {
+export const WARNING_LABELS: Record<string, string> = {
   no_manifest_with_third_party_imports: "imports third-party packages without requirements.txt/package.json (install manually)",
   mirror_missing_scripts: "upstream mirror differs from indexed primary version",
   oversized_or_unextracted_scripts: "contains oversized or unextracted scripts",
   oversized_or_unextracted_docs: "contains oversized or unextracted companion docs",
+  incomplete_pre_strip_inspection: "bounded pre-strip archive scan or upstream fetch was incomplete",
+  invalid_frontmatter_yaml: "SKILL.md YAML frontmatter has syntax issues (e.g. unquoted ': ') that may fail strict installers",
+  vendored_unused_broker_code: "bundles vendored library with broker adapters not imported by the skill entrypoint",
   pinned_hash_requirements_risk: "requirements use hash pinning",
   references_hardcoded_local_path: "references hardcoded local file path",
   self_installs_packages_at_runtime: "auto-installs Python packages at runtime via pip",
   secondary_version_uninspected: "secondary version not AI-reviewed",
 };
+
+export function formatUninspectedSecurityReason(warnings: readonly string[]): string {
+  if (warnings.includes("incomplete_pre_strip_inspection")) {
+    return "uninspected (bounded pre-strip archive scan or upstream package fetch was incomplete — audit package before running)";
+  }
+  if (
+    warnings.includes("oversized_or_unextracted_docs") &&
+    !warnings.includes("oversized_or_unextracted_scripts")
+  ) {
+    return "uninspected (oversized companion doc exceeded archive extraction cap; bundled scripts were inspected where present, but full archive was not reviewed)";
+  }
+  return "uninspected (bundled scripts not AI-reviewed or runtime-tested — audit code before running)";
+}
 
 function formatAssetClassLabel(raw: string): string {
   if (raw === "fund_etf") return "fund/ETF";
@@ -4030,7 +4462,9 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
   const secLine =
     secStatus === "suspicious" && card.completeness.securityNote
       ? `${SECURITY_STATUS_LABELS.suspicious} — ${card.completeness.securityNote}`
-      : SECURITY_STATUS_LABELS[secStatus];
+      : secStatus === "uninspected"
+        ? formatUninspectedSecurityReason(card.completeness.warnings)
+        : SECURITY_STATUS_LABELS[secStatus];
   const implLabel = IMPL_QUALITY_LABELS[card.completeness.implementationQuality];
   const implLine =
     (card.completeness.implementationQuality === "doc_code_mismatch" ||
@@ -4056,7 +4490,7 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
     const reviewLine =
       secStatus === "suspicious"
         ? secLine
-        : "uninspected (bundled scripts not AI-reviewed or runtime-tested — audit code before running)";
+        : formatUninspectedSecurityReason(card.completeness.warnings);
     lines.push(`- **Security & review**: ${reviewLine}`);
     const confirmedSignals: string[] = [];
     if (card.runtime.mutationScope !== "unverified") {

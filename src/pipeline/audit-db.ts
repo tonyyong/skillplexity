@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveV3DbPath } from "../core/db.js";
 import { hasTable } from "../core/schema-v4.js";
-import { canonicalGithubTargetKey } from "../core/skill-card.js";
+import { canonicalGithubTargetKey, detectInvalidFrontmatterYaml } from "../core/skill-card.js";
 import { isPlaceholderSkillName } from "../parser/formats/generic.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 
@@ -372,6 +372,26 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
   pushCheck("legacy_clawhub_slug_urls", "warn", legacyClawhub);
   pushCheck("primary_zero_install_commands", "warn", zeroInstallPrimary);
   pushCheck("cjk_name_tagged_en", "warn", cjkEnNames);
+  if (!isPublicMetadataIndex) {
+    const fmRows = db
+      .prepare(
+        `SELECT o.object_id, o.name, v.skill_md
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE v.skill_md IS NOT NULL AND trim(v.skill_md) != ''
+           AND COALESCE(v.security_status, 'clean') != 'suspicious'
+           AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'`,
+      )
+      .all() as { object_id: string; name: string; skill_md: string }[];
+    const invalidYamlSamples: Record<string, unknown>[] = [];
+    for (const r of fmRows) {
+      const check = detectInvalidFrontmatterYaml(r.skill_md);
+      if (check.invalid) {
+        invalidYamlSamples.push({ object_id: r.object_id, name: r.name, reason: check.reason });
+      }
+    }
+    pushCheck("invalid_frontmatter_yaml", "warn", invalidYamlSamples);
+  }
 
   const errorCount = checks.filter((c) => c.severity === "error" && c.count > 0).length;
   const warnCount = checks.filter((c) => c.severity === "warn" && c.count > 0).length;

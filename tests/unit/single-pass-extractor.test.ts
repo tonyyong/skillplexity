@@ -663,7 +663,63 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
   });
 
   it("includes Archive File Tree in <static_audit>, hardens admission exclusions, and reconciles paired/optional credentials", () => {
-    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.5");
+    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.6");
+    expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("EOD-only");
+
+    const tlsStatic = extractStaticFacts({
+      name: "TLS Filtered Skill",
+      language: "en",
+      skillMd: "# TLS Filtered Skill\nUses SSL_CERT_FILE for local proxy CA bundle.\n",
+      zipEntries: [{ rel: "SKILL.md", size: 65, text: "# TLS Filtered Skill\nUses SSL_CERT_FILE for local proxy CA bundle.\n" }],
+    });
+    const tlsPacked = packFullPackageForLlm({
+      skillMd: "# TLS Filtered Skill\nUses SSL_CERT_FILE for local proxy CA bundle.\n",
+      entryPath: "SKILL.md",
+      zipEntries: [{ rel: "SKILL.md", size: 65, text: "# TLS Filtered Skill\nUses SSL_CERT_FILE for local proxy CA bundle.\n" }],
+      securitySnippets: [],
+    });
+    const tlsNorm = normalizeSinglePassResult({
+      raw: {
+        isInvestment: true,
+        isSubstantive: true,
+        executionMode: "methodology_guide",
+        dataInput: "none",
+        credentialRequirement: "none",
+        serviceTier: "free",
+        markets: ["US"],
+        assetClasses: ["stock"],
+        investmentPhilosophy: ["Neutral"],
+        securityStatus: "clean",
+        securityNote: "",
+        implementationQuality: "no_code",
+        docCodeDriftNote: "",
+        mutationScope: "read_only",
+        liveTrading: "none",
+        summary: "TLS test skill.",
+        expectedInput: "",
+        expectedOutput: "",
+        capabilities: ["Analyze equities"],
+        limitations: [],
+        credentials: [
+          {
+            provider: "Runtime TLS",
+            envVar: "SSL_CERT_FILE",
+            authMechanism: "env_var",
+            accessTier: "free_with_key",
+            required: true,
+            rationale: "TLS CA bundle.",
+          },
+        ],
+        quickStartHints: [],
+      },
+      name: "TLS Filtered Skill",
+      skillMd: "# TLS Filtered Skill\nUses SSL_CERT_FILE for local proxy CA bundle.\n",
+      fallbackSummary: "",
+      staticFacts: tlsStatic.staticFacts,
+      promptContext: tlsStatic.promptContext,
+      packed: tlsPacked,
+    });
+    expect(tlsNorm.credentials).toEqual([]);
     expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("repo-internal software engineering");
     expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("SMB bookkeeping");
     expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("job-offer/salary negotiation");

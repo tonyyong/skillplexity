@@ -40,10 +40,12 @@ import {
   EXCLUDE_DIRS,
   hashEntries,
   isKept,
+  isNodeModulesScriptPath,
   MAX_FILE_BYTES,
   MAX_TOTAL_DECOMPRESSED,
   scanPreStripEntries,
   streamingUnzipBounded,
+  verifyZipPayloadsWithZlib,
   type PreStripSecurityEvidence,
 } from "../crawlers/package.js";
 
@@ -945,6 +947,45 @@ function isExcludedScopedRelPath(rel: string): boolean {
   if (parts.some((p) => !p || p === "." || p === ".." || IGNORE_DIRS.has(p))) return true;
   if (IGNORE_FILES.has(parts[parts.length - 1] ?? "")) return true;
   return false;
+}
+
+export function readPreStripEvidenceFromZip(
+  zipPath: string,
+  rootDir = "",
+): PreStripSecurityEvidence {
+  const rootNorm = rootDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (rootNorm && rootNorm.split("/").some((seg) => seg === "." || seg === "..")) {
+    return {
+      status: "incomplete",
+      signals: [],
+      snippets: [],
+      evidenceFiles: [],
+      scannedNodeModulesFiles: 0,
+      skippedEntries: 0,
+      incompleteReason: "invalid_root_dir",
+    };
+  }
+  const buf = new Uint8Array(fs.readFileSync(zipPath));
+  const { ok, entries, allArchivePaths, oversizedFiles, exceededTotal } = streamingUnzipBounded(buf, {
+    maxFileBytes: 512 * 1024,
+    maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
+    failOnFileOversize: false,
+    filter: isNodeModulesScriptPath,
+  });
+  let payloadOk = ok;
+  let totalExceeded = exceededTotal;
+  if (payloadOk) {
+    const verified = verifyZipPayloadsWithZlib(buf, MAX_TOTAL_DECOMPRESSED);
+    if (!verified.ok) {
+      payloadOk = false;
+      if (verified.exceededTotal) totalExceeded = true;
+    }
+  }
+  return scanPreStripEntries(entries, allArchivePaths, rootNorm, {
+    oversizedFiles,
+    exceededTotal: totalExceeded,
+    archiveUnreadable: !payloadOk,
+  });
 }
 
 export function readPackageAuditFromZip(

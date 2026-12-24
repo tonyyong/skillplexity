@@ -49,6 +49,7 @@ import {
   MAX_SUMMARY_CHARS,
   mergeNullableStars,
   readPackageAuditFromZip,
+  readPreStripEvidenceFromZip,
   resolvePackageZipFile,
   sanitizeCardText,
   SCRIPT_EXT_RE,
@@ -792,16 +793,18 @@ function scanBoundArchivesPreStrip(
   boundPackages: readonly { zipPath: string; rootDir: string }[],
   pkgDir: string,
   exclude?: { resolvedZip: string; rootDir: string } | null,
+  cache?: Map<string, PreStripSecurityEvidence>,
 ): PreStripSecurityEvidence | null {
   const evidences: PreStripSecurityEvidence[] = [];
   const excludedRoot = exclude ? normalizeBoundRootDir(exclude.rootDir) : null;
   for (const bp of boundPackages) {
     const zp = resolvePackageZipFile(bp.zipPath, pkgDir);
+    const normRoot = normalizeBoundRootDir(bp.rootDir);
     if (
       exclude &&
       zp &&
       zp === exclude.resolvedZip &&
-      normalizeBoundRootDir(bp.rootDir) === excludedRoot
+      normRoot === excludedRoot
     ) {
       continue;
     }
@@ -809,11 +812,20 @@ function scanBoundArchivesPreStrip(
       evidences.push(makeUnreadablePreStripEvidence("archive_missing"));
       continue;
     }
-    try {
-      evidences.push(readPackageAuditFromZip(zp, bp.rootDir).preStripEvidence);
-    } catch {
-      evidences.push(makeUnreadablePreStripEvidence("archive_unreadable"));
+    const cacheKey = `${zp}|${normRoot}`;
+    const cached = cache?.get(cacheKey);
+    if (cached) {
+      evidences.push(cached);
+      continue;
     }
+    let ev: PreStripSecurityEvidence;
+    try {
+      ev = readPreStripEvidenceFromZip(zp, bp.rootDir);
+    } catch {
+      ev = makeUnreadablePreStripEvidence("archive_unreadable");
+    }
+    cache?.set(cacheKey, ev);
+    evidences.push(ev);
   }
   return mergePreStripEvidences(evidences);
 }
@@ -1013,6 +1025,7 @@ export async function syncIncrementalObjects(opts: {
   let skippedExcluded = 0;
   const candidates: Candidate[] = [];
   const directVersionEscalations = new Map<string, PreStripSecurityEvidence[]>();
+  const preStripCache = new Map<string, PreStripSecurityEvidence>();
   const metadataRefreshes: {
     objectId: string;
     primaryMatchedVersionId: string;
@@ -1128,10 +1141,15 @@ export async function syncIncrementalObjects(opts: {
       const evidencesByMatchedVerId = new Map<string, PreStripSecurityEvidence[]>();
       for (const { v, matchedVersionId } of versionMatches) {
         if (!matchedVersionId) continue;
-        const ev = scanBoundArchivesPreStrip(v.boundPackages, pkgDir);
-        if (!ev) continue;
+        const ev = scanBoundArchivesPreStrip(v.boundPackages, pkgDir, null, preStripCache);
+        const entryZipFailed = Boolean(v.ext.zipPath && v.ext.entryPath && v.ext.skillMdSource !== "zip");
+        const combined = mergePreStripEvidences([
+          ev,
+          entryZipFailed ? makeUnreadablePreStripEvidence("archive_unreadable") : null,
+        ]);
+        if (!combined) continue;
         const list = evidencesByMatchedVerId.get(matchedVersionId) ?? [];
-        list.push(ev);
+        list.push(combined);
         evidencesByMatchedVerId.set(matchedVersionId, list);
       }
       for (const [matchedVerId, evList] of evidencesByMatchedVerId) {
@@ -1901,16 +1919,21 @@ export async function syncIncrementalObjects(opts: {
 
       const secondaryPreStripByVerId = new Map<string, PreStripSecurityEvidence>();
       const sameHashSiblingPreStrips: PreStripSecurityEvidence[] = [];
-      const extraPrimaryBoundPreStrip = scanBoundArchivesPreStrip(pv.boundPackages, pkgDir, {
-        resolvedZip: localZip,
-        rootDir: pv.skill.package?.rootDir ?? "",
-      });
+      const extraPrimaryBoundPreStrip = scanBoundArchivesPreStrip(
+        pv.boundPackages,
+        pkgDir,
+        {
+          resolvedZip: localZip,
+          rootDir: pv.skill.package?.rootDir ?? "",
+        },
+        preStripCache,
+      );
       if (extraPrimaryBoundPreStrip) {
         sameHashSiblingPreStrips.push(extraPrimaryBoundPreStrip);
       }
       for (const v of c.versions) {
         if (v === pv) continue;
-        const sev = scanBoundArchivesPreStrip(v.boundPackages, pkgDir);
+        const sev = scanBoundArchivesPreStrip(v.boundPackages, pkgDir, null, preStripCache);
         if (!sev) continue;
         secondaryPreStripByVerId.set(v.versionId, sev);
         if (

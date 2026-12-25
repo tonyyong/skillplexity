@@ -275,7 +275,12 @@ function md(text) {
 const SUPPORTED_CATALOG_LANGS = new Set(["en", "zh", "es", "fr", "ja", "ko"]);
 
 const EN_DICT = {
-  langToggleZh: "ZH",
+  langToggleLabel: "EN",
+  langToggleTitle: "Switch to Chinese",
+  mobileFiltersBtn: "Filters",
+  mobileQuickBtn: "CLI / MCP",
+  filteredLangNote: "{n} {lang} skills (of {total})",
+  filteredMatchNote: "{n} matching skills (of {total})",
   title: "Skillplexity — Investor Skill Library",
   navLibrary: "Investor Skill Library",
   navConnect: "Connect & Install",
@@ -637,6 +642,7 @@ const EN_DICT = {
     loadingReport: "Loading report…",
     unavailable: "Report unavailable.",
     archivedMeta: "{n} scheduled runs archived · newest first · click a row to inspect",
+    liveCatalogDrift: "Live catalog: {live} visible skills ({delta} since last scheduled refresh via maintenance).",
     colRunAt: "run at (UTC)",
     colNet: "net",
     colCorpus: "corpus",
@@ -682,12 +688,10 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=117`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=118`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
-          const zhBtn = $("#lang-btn-zh");
-          if (zhBtn && d.langToggleZh) zhBtn.textContent = d.langToggleZh;
           return d;
         }
         zhDictPromise = null;
@@ -797,7 +801,10 @@ let updRequest = 0;
 let updDetailRequest = 0;
 let langSwitchSeq = 0;
 let quickMode = "skill";
+let mobileFiltersOpen = false;
+let mobileQuickOpen = false;
 let healthPromise = null;
+let liveCatalogTotal = null;
 
 function applyStaticChrome() {
   const d = L();
@@ -819,13 +826,14 @@ function applyStaticChrome() {
     themeBtn.title = d.themeTitle;
     themeBtn.setAttribute("aria-label", d.themeTitle);
   }
-  const zhBtn = $("#lang-btn-zh");
-  if (zhBtn && zhDict?.langToggleZh) zhBtn.textContent = zhDict.langToggleZh;
-  document.querySelectorAll(".lang-btn[data-ui-lang]").forEach((btn) => {
-    const isActive = btn.dataset.uiLang === uiLang;
-    btn.classList.toggle("active", isActive);
-    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
-  });
+  const langBtn = $("#lang-toggle");
+  if (langBtn) {
+    langBtn.textContent = d.langToggleLabel || (uiLang === "zh" ? "ZH" : "EN");
+    langBtn.dataset.uiLang = uiLang;
+    const toggleTitle = d.langToggleTitle || EN_DICT.langToggleTitle;
+    langBtn.title = toggleTitle;
+    langBtn.setAttribute("aria-label", toggleTitle);
+  }
 }
 
 async function setUiLang(nextLang) {
@@ -962,7 +970,7 @@ async function renderLibrary() {
   app.innerHTML = `<div class="wrap">
     <div class="lib-hero">
       <h1 class="hero-title">${esc(d.heroTitle)}</h1>
-      <p class="hero-meta"><strong id="hero-skill-count">10,000+</strong> ${esc(d.heroMetaSuffix)}</p>
+      <p class="hero-meta"><strong id="hero-skill-count">${esc(liveCatalogTotal ? formatCountBadge(liveCatalogTotal) : "10,000+")}</strong> ${esc(d.heroMetaSuffix)}</p>
       <form id="lib-form" class="lib-search-box">
         <input id="lib-q" type="search" placeholder="${esc(d.searchPlaceholder)}" value="${esc(lib.q)}" autocomplete="off" />
         <button type="button" id="lib-clear-q" class="lib-clear-btn" aria-label="${esc(d.clearSearch)}"${lib.q ? "" : " hidden"}>✕</button>
@@ -972,7 +980,11 @@ async function renderLibrary() {
         <span class="hero-samples-label">${esc(d.tryLabel)}</span>
         ${samples.map((q) => `<button type="button" class="sample-chip" data-sample-q="${esc(q)}">${esc(q)}</button>`).join("")}
       </div>
-      <div class="quick-strip">
+      <div class="lib-mobile-toggles">
+        <button type="button" id="lib-filters-toggle" class="mobile-pill-btn" aria-expanded="${mobileFiltersOpen ? "true" : "false"}" aria-controls="lib-filters-panel"></button>
+        <button type="button" id="lib-quick-toggle" class="mobile-pill-btn" aria-expanded="${mobileQuickOpen ? "true" : "false"}" aria-controls="lib-quick-strip">${esc(d.mobileQuickBtn || EN_DICT.mobileQuickBtn)} ${mobileQuickOpen ? "▴" : "▾"}</button>
+      </div>
+      <div class="quick-strip${mobileQuickOpen ? " mobile-open" : ""}" id="lib-quick-strip">
         <div class="quick-tabs" role="tablist" aria-label="${esc(d.quickInstallAria || EN_DICT.quickInstallAria)}">
           <button type="button" role="tab" aria-selected="${quickMode === "skill" ? "true" : "false"}" class="quick-tab${quickMode === "skill" ? " active" : ""}" data-quick="skill">${esc(d.quickSkill)}</button>
           <button type="button" role="tab" aria-selected="${quickMode === "mcp" ? "true" : "false"}" class="quick-tab${quickMode === "mcp" ? " active" : ""}" data-quick="mcp">${esc(d.quickMcp)}</button>
@@ -982,7 +994,7 @@ async function renderLibrary() {
         <a class="quick-guide-link" href="#/connect">${esc(d.quickGuide)}</a>
       </div>
     </div>
-    <div class="lib-filters">
+    <div class="lib-filters${mobileFiltersOpen ? " mobile-open" : ""}" id="lib-filters-panel">
       <select id="lib-type" class="sort">${optHtml(LIB_TYPE_KEYS, "types", lib.executionMode)}</select>
       <select id="lib-market" class="sort">${optHtml(LIB_MARKET_KEYS, "markets", lib.market)}</select>
       <select id="lib-asset" class="sort">${optHtml(LIB_ASSET_KEYS, "assets", lib.assetClass)}</select>
@@ -999,10 +1011,28 @@ async function renderLibrary() {
     <div id="lib-pager" class="pager"></div>
   </div>`;
 
+  syncMobileToggleLabels();
+
+  $("#lib-filters-toggle")?.addEventListener("click", () => {
+    mobileFiltersOpen = !mobileFiltersOpen;
+    $("#lib-filters-panel")?.classList.toggle("mobile-open", mobileFiltersOpen);
+    syncMobileToggleLabels();
+  });
+  $("#lib-quick-toggle")?.addEventListener("click", () => {
+    mobileQuickOpen = !mobileQuickOpen;
+    $("#lib-quick-strip")?.classList.toggle("mobile-open", mobileQuickOpen);
+    syncMobileToggleLabels();
+  });
+
   getHealth().then((h) => {
     const countEl = $("#hero-skill-count");
-    if (countEl && h && typeof h.objects === "number" && h.objects > 0) {
-      countEl.textContent = formatCountBadge(h.objects);
+    if (h && typeof h.objects === "number" && h.objects > 0) {
+      liveCatalogTotal = h.objects;
+      if (countEl) countEl.textContent = formatCountBadge(h.objects);
+      const noteEl = $("#lib-note");
+      if (noteEl && noteEl.dataset.browseTotal) {
+        updateBrowseNote(noteEl, Number(noteEl.dataset.browseTotal));
+      }
     }
   });
 
@@ -1041,6 +1071,7 @@ async function renderLibrary() {
 
   const resetLoad = () => {
     lib.page = 1;
+    syncMobileToggleLabels();
     loadLibrary();
   };
   $("#lib-form").addEventListener("submit", (e) => {
@@ -1113,16 +1144,21 @@ async function loadLibrary() {
     lib.language = "";
     const langSel = $("#lib-lang");
     if (langSel) langSel.value = "";
+    syncMobileToggleLabels();
     await loadLibrary();
     return;
   }
 
   const isSearchMode = res.mode === "search" || Boolean(lib.q);
-  note.textContent = isSearchMode
-    ? res.abstained
+  if (isSearchMode) {
+    delete note.dataset.browseTotal;
+    note.textContent = res.abstained
       ? `${d.highLikelihoodZero}“${lib.q}”`
-      : `${d.pageLabel} ${res.page}${d.pagesUnit} · ${fmt(res.data.length)} ${d.highLikelihoodMatch}“${lib.q}”${res.hasMore ? d.moreAvailable : ""}`
-    : `${fmt(res.total)} ${d.skillsUnit}`;
+      : `${d.pageLabel} ${res.page}${d.pagesUnit} · ${fmt(res.data.length)} ${d.highLikelihoodMatch}“${lib.q}”${res.hasMore ? d.moreAvailable : ""}`;
+  } else {
+    note.dataset.browseTotal = String(res.total);
+    updateBrowseNote(note, res.total);
+  }
 
   if (!res.data.length) {
     el.innerHTML = `<div class="empty">${esc(res.reason || (lib.q ? `${d.noMatches}“${lib.q}”.` : d.nothingToShow))}</div>`;
@@ -2222,13 +2258,27 @@ async function renderUpdates() {
   const expectedHash = location.hash;
   const u = L().updates || EN_DICT.updates;
   app.innerHTML = `<div class="wrap"><div class="loading">${esc(u.loadingHistory)}</div></div>`;
-  const list = await getJSON(`${API}/update-reports`);
+  const [list, health] = await Promise.all([getJSON(`${API}/update-reports`), getHealth()]);
   if (mine !== updRequest || location.hash !== expectedHash) return;
   if (!list || list.error || !list.data?.length) {
     app.innerHTML = `<div class="wrap"><div class="empty">${esc(u.noReport)}</div></div>`;
     return;
   }
   const rows = list.data;
+  const latestAfter = typeof rows[0]?.corpusAfter === "number" ? rows[0].corpusAfter : null;
+  const liveObjects = health && typeof health.objects === "number" && health.objects > 0 ? health.objects : null;
+  const liveDelta =
+    latestAfter !== null && liveObjects !== null && liveObjects !== latestAfter
+      ? liveObjects - latestAfter
+      : null;
+  const liveDriftHtml =
+    liveDelta !== null
+      ? `<div class="rep-live-note">${esc(
+          (u.liveCatalogDrift || EN_DICT.updates.liveCatalogDrift)
+            .replace("{live}", formatCountBadge(liveObjects))
+            .replace("{delta}", `${liveDelta > 0 ? "+" : "-"}${formatCountBadge(Math.abs(liveDelta))}`),
+        )}</div>`
+      : "";
   if (!updState.id || !rows.some((r) => r.id === updState.id)) updState.id = rows[0].id;
   const formatChanges = (r) => {
     const newCount = typeof r.newCount === "number" ? r.newCount : (r.addedCount ?? 0);
@@ -2261,6 +2311,7 @@ async function renderUpdates() {
   app.innerHTML = `<div class="wrap rep">
     <h1 class="page-h">${esc(u.title)}</h1>
     <div class="rep-meta">${esc(u.archivedMeta.replace("{n}", String(list.total)))}</div>
+    ${liveDriftHtml}
     <div class="rep-section">
       <h2>${esc(u.runHistory)}</h2>
       <div class="table-scroll"><table class="upd-history"><thead><tr><th>${esc(u.colRunAt)}</th><th>${esc(u.colNet)}</th><th>${esc(u.colCorpus)}</th><th>${esc(u.colDelta)}</th><th>${esc(u.colStatus)}</th></tr></thead><tbody>${rowHtml}</tbody></table></div>
@@ -2561,12 +2612,58 @@ function initTheme() {
   };
 }
 
+function syncMobileToggleLabels() {
+  const d = L();
+  const activeCount = [
+    lib.executionMode,
+    lib.market,
+    lib.assetClass,
+    lib.investmentPhilosophy,
+    lib.accessTier,
+    lib.language,
+    lib.updatedWithin,
+  ].filter(Boolean).length;
+  const fBtn = $("#lib-filters-toggle");
+  if (fBtn) {
+    const base = d.mobileFiltersBtn || EN_DICT.mobileFiltersBtn;
+    fBtn.textContent = `${base}${activeCount > 0 ? ` (${activeCount})` : ""} ${mobileFiltersOpen ? "▴" : "▾"}`;
+    fBtn.setAttribute("aria-expanded", mobileFiltersOpen ? "true" : "false");
+    fBtn.classList.toggle("has-active", activeCount > 0);
+  }
+  const qBtn = $("#lib-quick-toggle");
+  if (qBtn) {
+    const qBase = d.mobileQuickBtn || EN_DICT.mobileQuickBtn;
+    qBtn.textContent = `${qBase} ${mobileQuickOpen ? "▴" : "▾"}`;
+    qBtn.setAttribute("aria-expanded", mobileQuickOpen ? "true" : "false");
+  }
+}
+
+function updateBrowseNote(noteEl, total) {
+  const d = L();
+  const nonLangActive = Boolean(
+    lib.market || lib.assetClass || lib.executionMode || lib.investmentPhilosophy || lib.accessTier || lib.updatedWithin,
+  );
+  const totalBadge = liveCatalogTotal && liveCatalogTotal > total ? formatCountBadge(liveCatalogTotal) : null;
+  if (lib.language && !nonLangActive && totalBadge) {
+    const langLabel = labelOf("languages", lib.language);
+    noteEl.textContent = (d.filteredLangNote || EN_DICT.filteredLangNote)
+      .replace("{n}", fmt(total))
+      .replace("{lang}", langLabel)
+      .replace("{total}", totalBadge);
+    return;
+  }
+  if ((nonLangActive || lib.language) && totalBadge) {
+    noteEl.textContent = (d.filteredMatchNote || EN_DICT.filteredMatchNote)
+      .replace("{n}", fmt(total))
+      .replace("{total}", totalBadge);
+    return;
+  }
+  noteEl.textContent = `${fmt(total)} ${d.skillsUnit}`;
+}
+
 function initLangSwitch() {
-  document.querySelectorAll(".lang-btn[data-ui-lang]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.uiLang;
-      if (target && target !== uiLang) setUiLang(target);
-    });
+  $("#lang-toggle")?.addEventListener("click", () => {
+    setUiLang(uiLang === "zh" ? "en" : "zh");
   });
 }
 

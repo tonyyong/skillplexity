@@ -10,6 +10,7 @@ import {
   backfillPackages,
   createCachedDownloader,
   fetchGithubSubdirPackage,
+  isUndeliverableStagingSkill,
   packageIsStale,
   resolveDownloadUrl,
 } from "../../src/crawlers/backfill.js";
@@ -1420,5 +1421,130 @@ describe("upstream version publishedAt hygiene", () => {
       },
     });
     expect(resolveTrustedSkillPublishedAt(registryAndMirror)).toBe("2026-06-27T08:00:00.000Z");
+  });
+
+  it("skips permanently undeliverable staging skills and groups shared GitHub archive URLs in backfillPackages", async () => {
+    const tmpPkgDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-backfill-group-"));
+    const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
+    process.env.SKILL_PACKAGES_DIR = tmpPkgDir;
+    try {
+      const makeGhSkill = (id: string, repo: string, sha: string, subpath: string, attempts = 0): CanonicalSkill =>
+        ({
+          id,
+          name: id,
+          description: "Test skill",
+          author: "tester",
+          currentVersion: "1.0.0",
+          versions: [
+            {
+              versionId: "1.0.0",
+              contentHash: id,
+              content: `# ${id}\n`,
+              publishedAt: "2026-06-01T00:00:00.000Z",
+              changes: null,
+              source: "github",
+            },
+          ],
+          provenance: {
+            sources: [
+              {
+                platform: "github",
+                url: `https://github.com/org/${repo}/blob/${sha}/${subpath}/SKILL.md`,
+                repo: `org/${repo}`,
+                path: `${subpath}/SKILL.md`,
+                crawledAt: "2026-06-01T00:00:00.000Z",
+                packageAttempts: attempts,
+              },
+            ],
+            derivatives: [],
+            descendants: [],
+          },
+          stats: { totalDownloads: 0, totalInstalls: 0, firstSeen: "2026-06-01", lastUpdated: "2026-06-01" },
+          classification: { language: "en", tags: [] },
+        }) as unknown as CanonicalSkill;
+
+      const exhaustedUnparked = makeGhSkill("skill:exhausted-unparked", "dead-repo-2", "a".repeat(40), "s1", 3);
+      const exhaustedParked = makeGhSkill("skill:exhausted", "dead-repo", "a".repeat(40), "s1", 3);
+      exhaustedParked.audit = {
+        ruleVersion: 9,
+        stage: "pending-review",
+        verdict: "incomplete",
+        reason: { code: "evidence-unavailable", detail: "parked" },
+        defect: "undeliverable",
+        evidenceSource: "summary",
+        truncatedSummary: false,
+        evidenceHash: null,
+        retry: { retryable: false, attempts: 3, maxAttempts: 3 },
+        decidedBy: "rule",
+        included: false,
+        softHidden: true,
+        decidedAt: "2026-06-01T00:00:00.000Z",
+      };
+      expect(isUndeliverableStagingSkill(exhaustedParked, 3)).toBe(true);
+      expect(isUndeliverableStagingSkill(exhaustedUnparked, 3)).toBe(true);
+      const retryable = makeGhSkill("skill:retryable", "live-repo", "a".repeat(40), "s1", 1);
+      expect(isUndeliverableStagingSkill(retryable, 3)).toBe(false);
+      const multiWithFresh = makeGhSkill("skill:fresh-mirror", "dead-repo", "a".repeat(40), "s1", 3);
+      multiWithFresh.provenance.sources.push({
+        platform: "github",
+        url: `https://github.com/org/fresh-repo/blob/${"b".repeat(40)}/s1/SKILL.md`,
+        repo: "org/fresh-repo",
+        path: "s1/SKILL.md",
+        crawledAt: new Date("2026-06-02T00:00:00.000Z"),
+        packageAttempts: 0,
+      });
+      expect(isUndeliverableStagingSkill(multiWithFresh, 3)).toBe(false);
+
+      const sha = "c".repeat(40);
+      const sharedBuf = zipSync({
+        "mono-main/s1/SKILL.md": strToU8("# S1\nEquity valuation skill.\n"),
+        "mono-main/s2/SKILL.md": strToU8("# S2\nFixed income skill.\n"),
+      });
+      const otherBuf = zipSync({
+        "other-main/s/SKILL.md": strToU8("# Other\nMarket data skill.\n"),
+      });
+      const fetchCounts = new Map<string, number>();
+      const fakeFetcher = async (url: string) => {
+        fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+        const buf = url.includes("/mono/") ? sharedBuf : otherBuf;
+        return { ok: true as const, status: 200, buf };
+      };
+      const downloader = createCachedDownloader(fakeFetcher, 2, 10 * 1024 * 1024);
+
+      const skills: CanonicalSkill[] = [
+        exhaustedParked,
+        exhaustedUnparked,
+        makeGhSkill("skill:mono-1", "mono", sha, "s1", 0),
+        makeGhSkill("skill:other-1", "other-1", sha, "s", 0),
+        makeGhSkill("skill:other-2", "other-2", sha, "s", 0),
+        makeGhSkill("skill:other-3", "other-3", sha, "s", 0),
+        makeGhSkill("skill:mono-2", "mono", sha, "s2", 0),
+      ];
+
+      const res = await backfillPackages(skills, {
+        concurrency: 1,
+        delayMs: 0,
+        downloader,
+        purgeGone: true,
+      });
+      expect(res.purgedIds).toEqual(["skill:exhausted-unparked"]);
+      expect(res.counts.github?.ok).toBe(5);
+      expect(res.counts.github?.skip).toBe(1);
+      expect(res.counts.github?.purged).toBe(1);
+      expect(fetchCounts.get(`https://codeload.github.com/org/mono/zip/${sha}`)).toBe(1);
+
+      const resNoPurge = await backfillPackages([exhaustedUnparked], {
+        concurrency: 1,
+        delayMs: 0,
+        downloader,
+        purgeGone: false,
+      });
+      expect(resNoPurge.purgedIds).toEqual([]);
+      expect(resNoPurge.counts.github?.skip).toBe(1);
+    } finally {
+      if (prevPkgDir === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
+      fs.rmSync(tmpPkgDir, { recursive: true, force: true });
+    }
   });
 });

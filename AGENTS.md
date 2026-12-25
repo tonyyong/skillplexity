@@ -20,6 +20,7 @@ npm run crawl             # Run crawl + metadata + package staging pipeline
 npm run refresh           # Incremental Clean-Slate v4 crawl -> Single-Pass 1 MB extract -> embed -> lineage -> report
 npm run download-db       # Download latest published public metadata-only SQLite snapshot
 npm run audit-db          # Full-corpus SQLite integrity invariant gate (v4-clean; zero API keys)
+npm run bench:search      # Search quality & latency benchmark runner (--db, --queries, --mode=fts|hybrid, --split, --limit, --json)
 npm run canary-links      # Live upstream reachability & soft-404 canary probe (7 platforms)
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix against target DB
 npm run test:e2e          # Headless Chrome E2E browser audit (desktop + mobile, EN + ZH)
@@ -38,7 +39,7 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 
 - `src/server/` — Hono HTTP entrypoint (`index.ts`), REST routes & downstream compatibility contracts (`api.ts`), Remote MCP server (`mcp.ts`), upstream install resolver (`install.ts`), rate limiter (`rate-limit.ts`), structured telemetry (`telemetry.ts`), optional storage adapter (`package-storage.ts`).
 - `src/core/` — SQLite v4-clean lean browse/facets/FTS queries (`db.ts`), Clean-Slate v4 schema, deterministic language detection & real-time card projection (`schema-v4.ts`), markdown distiller & query-anchored KWIC evidence extractor (`markdown-distill.ts`), Single-Pass 1 MB package packer & LLM extractor (`single-pass-extractor.ts`), package text extraction (`package-extract.ts`), dotenv loader (`env.ts`), 2-stage hybrid Vector+FTS5 RRF search with protected first-window slots & Stage-2 batch hydration/KWIC grounding (`search-engine.ts`), Gemini client (`gemini-client.ts`), cross-platform version resolver (`version-resolver.ts`), `skill-card@1` static scanner, companion-file inventory/coverage classifier & Mini Skill Card renderer (`skill-card.ts`).
-- `src/pipeline/` — Daily incremental v4 refresh (`daily-refresh.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), source repair (`repair-sources.ts`), 4-layer QA gates (`audit-db.ts`, `canary-links.ts`, `verify-corpus.ts`, `e2e-browser.ts`), v4 takedown CLI (`takedown.ts`).
+- `src/pipeline/` — Daily incremental v4 refresh (`daily-refresh.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), source repair (`repair-sources.ts`), search quality benchmark (`bench-search.ts`), 4-layer QA gates (`audit-db.ts`, `canary-links.ts`, `verify-corpus.ts`, `e2e-browser.ts`), v4 takedown CLI (`takedown.ts`).
 - `src/crawlers/`, `src/identity/`, `src/parser/` — 6 active daily upstream crawlers (7 indexed platforms incl. historical SkillsMP; Markdown-only entry gate), package backfill, and fingerprinting.
 - `web/` — Investor Skill Library, Detail, Connect & Install, and Daily Refresh Report SPA.
 - `tests/` — `unit/`, `regression/`, `deployment/`.

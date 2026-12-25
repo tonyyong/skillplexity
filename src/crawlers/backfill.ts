@@ -457,8 +457,8 @@ function estimateArchiveBytes(buf: Uint8Array, entries: Record<string, Uint8Arra
 
 export function createCachedDownloader(
   fetcher: ZipFetcher = fetchZipBuffer,
-  maxEntries = 16,
-  maxBytes = 80 * 1024 * 1024,
+  maxEntries = 32,
+  maxBytes = 120 * 1024 * 1024,
 ): Downloader {
   const inflight = new Map<string, Promise<CachedArchive>>();
   const settled = new Map<string, CachedArchive>();
@@ -711,6 +711,18 @@ export function packageIsStale(skill: CanonicalSkill): boolean {
   return latest !== null && latest > packagedAt;
 }
 
+export function isUndeliverableStagingSkill(
+  skill: CanonicalSkill,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+): boolean {
+  if (hasPersistedPackage(skill)) return false;
+  const srcs = skill.provenance.sources;
+  if (srcs.length === 0) return false;
+  return srcs.every(
+    (s) => (s.packageAttempts ?? 0) >= maxAttempts && !(s.files && s.files.length > 0),
+  );
+}
+
 export async function backfillPackages(
   skills: CanonicalSkill[],
   opts: BackfillOptions = {},
@@ -794,12 +806,43 @@ export async function backfillPackages(
       continue;
     }
 
+    if (
+      !force &&
+      isUndeliverableStagingSkill(skill, maxAttempts) &&
+      (!purgeGone || skill.audit?.defect === "undeliverable")
+    ) {
+      counts[plat].skip++;
+      continue;
+    }
+
     if (hasPersistedPackage(skill) && !packageIsStale(skill)) {
       counts[plat].skip++;
       continue;
     }
     workQueue.push({ skill, plat });
   }
+
+  const groupedByUrl = new Map<string, { skill: CanonicalSkill; plat: string }[]>();
+  const ungrouped: { skill: CanonicalSkill; plat: string }[] = [];
+  for (const item of workQueue) {
+    const primary = item.skill.provenance.sources[0];
+    const dlUrl = primary ? resolveDownloadUrl(primary)?.url ?? "" : "";
+    if (dlUrl && isSharedArchiveUrl(dlUrl)) {
+      let bucket = groupedByUrl.get(dlUrl);
+      if (!bucket) {
+        bucket = [];
+        groupedByUrl.set(dlUrl, bucket);
+      }
+      bucket.push(item);
+    } else {
+      ungrouped.push(item);
+    }
+  }
+  workQueue.length = 0;
+  for (const bucket of groupedByUrl.values()) {
+    for (const item of bucket) workQueue.push(item);
+  }
+  for (const item of ungrouped) workQueue.push(item);
 
   let nextIdx = 0;
   const workerCount = Math.min(Math.max(1, concurrency), Math.max(1, workQueue.length));

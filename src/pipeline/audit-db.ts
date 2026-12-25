@@ -436,9 +436,14 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
                    COALESCE(json_extract(v.pipeline_meta, '$.scannerVersion'), '') != ?
                    OR json_extract(v.pipeline_meta, '$.staticReconcileIncomplete') IN (1, 'true')
                  )
+                 AND NOT (
+                   json_extract(v.pipeline_meta, '$.staticReconcileIncomplete') IN (1, 'true')
+                   AND COALESCE(json_extract(v.pipeline_meta, '$.staticReconcilePartialVersion'), '') = ?
+                   AND COALESCE(json_extract(v.pipeline_meta, '$.staticReconcileReason'), '') = 'oversized_zip_entries'
+                 )
                )
              )`,
-          [SKILL_CARD_SCANNER_VERSION],
+          [SKILL_CARD_SCANNER_VERSION, SKILL_CARD_SCANNER_VERSION],
         ),
       );
     }

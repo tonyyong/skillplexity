@@ -60,6 +60,7 @@ import {
 } from "../../src/core/single-pass-extractor.js";
 import {
   canonicalSourceKey,
+  computeCleanPackageSha256,
   matchDeterministicObject,
   normalizeUrlKey,
 } from "../../src/core/version-resolver.js";
@@ -67,7 +68,9 @@ import { hasPersistedPackage, persistZip } from "../../src/crawlers/package-stor
 import { hashEntries } from "../../src/crawlers/package.js";
 import { auditV3Db } from "../../src/pipeline/audit-db.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
-import { reconcileV4StaticFacts, repairV3Sources } from "../../src/pipeline/repair-sources.js";
+import { DEMO_BENCHMARK_QUERIES, evaluateBenchmarkQueries } from "../../src/pipeline/bench-search.js";
+import { DEMO_DB_PATH } from "../../src/core/db.js";
+import { mergeExactDuplicateV4Objects, reconcileV4StaticFacts, repairV3Sources } from "../../src/pipeline/repair-sources.js";
 import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 import { zipSync, strToU8 } from "fflate";
 import { executeTakedown } from "../../src/pipeline/takedown.js";
@@ -6029,6 +6032,375 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       db.close();
     } finally {
       fs.rmSync(hDir, { recursive: true, force: true });
+    }
+  });
+
+  it("avoids daily same-repo source churn, skips undeliverable staging rows, settles db_metadata_only & oversized static reconcile, merges exact duplicate objects, and runs bench:search", async () => {
+    const pDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-p0-p1-"));
+    const pkgDir = path.join(pDir, "pkgs");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    try {
+      const emb = quantizeInt8(new Float32Array(768).fill(0.05));
+      const db = openV4Db(path.join(pDir, "prod.db"), false);
+
+      const insertObj = db.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES (?, ?, ?, ?, 'en', ?, ?, 0, ?, 1, 1, ?, '2026-06-01T00:00:00.000Z', ?)`,
+      );
+      const insertVer = db.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          ?, ?, ?, '1.0.0', '2026-06-01T00:00:00.000Z', 1, 10,
+          'SKILL.md', '', ?, ?, ?, ?, ?,
+          '["US"]', '["stock"]', '["Neutral"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+          'methodology_guide', 'none', 'doc_only', ?, 0, 0,
+          'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '[]', '{}', '{}',
+          '[]', '[]', '[]', ?
+        )`,
+      );
+      const insertSrc = db.prepare(
+        `INSERT INTO object_sources (
+          object_id, version_id, platform, url, raw_id, author, downloads, stars, license, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'MIT', '2026-06-01T00:00:00.000Z')`,
+      );
+
+      const dupMd = "# Exact Duplicate Skill\n\nIdentical package content across ClawHub and SkillHub.\n";
+      const dupSha = "d".repeat(64);
+      insertObj.run("obj:dup-winner", "Exact Duplicate Skill", "alice", "Canonical direct listing.", "ver:dup-winner", 100, 10, "2026-05-01T00:00:00.000Z", emb);
+      insertVer.run("ver:dup-winner", "obj:dup-winner", "skill:dup-winner", null, dupSha, dupSha, dupMd, '["SKILL.md"]', "zip", JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }));
+      insertSrc.run("obj:dup-winner", "ver:dup-winner", "clawhub", "https://clawhub.ai/alice/dup-skill", "alice/dup-skill", "alice", 100, 10);
+
+      insertObj.run("obj:dup-loser", "Exact Duplicate Skill", "mirror", "Mirror copy.", "ver:dup-loser", 250, 0, "2026-04-01T00:00:00.000Z", emb);
+      insertVer.run("ver:dup-loser", "obj:dup-loser", "skill:dup-loser", null, dupSha, dupSha, dupMd, '["SKILL.md"]', "zip", JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }));
+      insertSrc.run("obj:dup-loser", "ver:dup-loser", "skillhub", "https://skillhub.cn/skills/clawhub_alice/dup-skill", "clawhub_alice/dup-skill", "alice", 250, 0);
+      db.prepare("INSERT INTO skill_aliases (skill_id, object_id, version_id) VALUES ('skill:dup-loser', 'obj:dup-loser', 'ver:dup-loser')").run();
+      upsertV4FtsRow(db, { objectId: "obj:dup-loser", name: "Exact Duplicate Skill", summary: "Mirror copy.", capabilities: [], expectedInput: "", envVars: [], skillMd: dupMd });
+
+      const dbMetaMd = "# Metadata Only Companion\n\nUses ApeWisdom API.\n";
+      insertObj.run("obj:db-meta-only", "Metadata Only Companion", "bob", "Legacy db_metadata_only skill.", "ver:db-meta-only", 10, 0, "2026-06-01T00:00:00.000Z", emb);
+      insertVer.run(
+        "ver:db-meta-only",
+        "obj:db-meta-only",
+        "skill:db-meta-only",
+        "packages/missing-legacy.zip",
+        "e".repeat(64),
+        "e".repeat(64),
+        dbMetaMd,
+        '[{"path":"SKILL.md","size":40},{"path":"references/guide.md","size":200}]',
+        "db_metadata_only",
+        JSON.stringify({ scannerVersion: "access-scanner@5.8" }),
+      );
+      insertSrc.run("obj:db-meta-only", "ver:db-meta-only", "github", "https://github.com/bob/meta-only/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/SKILL.md", "bob/meta-only", "bob", 10, 0);
+
+      const bigBookMd = "# Oversized Book Companion\n\nIncludes a 700 KB book excerpt.\n";
+      const bigBookFiles = {
+        "SKILL.md": strToU8(bigBookMd),
+        "references/book.txt": strToU8("a".repeat(700 * 1024)),
+      };
+      const bigBookHash = hashEntries(bigBookFiles).packageHash;
+      fs.writeFileSync(path.join(pkgDir, "big-book.zip"), zipSync(bigBookFiles));
+      insertObj.run("obj:big-book", "Oversized Book Companion", "carol", "Large text companion.", "ver:big-book", 10, 0, "2026-06-01T00:00:00.000Z", emb);
+      insertVer.run(
+        "ver:big-book",
+        "obj:big-book",
+        "skill:big-book",
+        "packages/big-book.zip",
+        bigBookHash,
+        bigBookHash,
+        bigBookMd,
+        JSON.stringify([
+          { path: "SKILL.md", size: bigBookMd.length },
+          { path: "references/book.txt", size: 700 * 1024 },
+        ]),
+        "zip",
+        JSON.stringify({ scannerVersion: "access-scanner@5.8" }),
+      );
+      insertSrc.run("obj:big-book", "ver:big-book", "github", "https://github.com/carol/big-book/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/SKILL.md", "carol/big-book", "carol", 10, 0);
+
+      expect(mergeExactDuplicateV4Objects(db, true)).toBe(1);
+      const rep = repairV3Sources(db);
+      expect(rep.exactDuplicateObjectsMerged).toBe(1);
+      expect(db.prepare("SELECT object_id FROM objects WHERE object_id = 'obj:dup-loser'").get()).toBeUndefined();
+      expect(db.prepare("SELECT object_id FROM skill_aliases WHERE skill_id = 'skill:dup-loser'").get()).toEqual({
+        object_id: "obj:dup-winner",
+      });
+      expect(db.prepare("SELECT object_id FROM skill_aliases WHERE skill_id = 'obj:dup-loser'").get()).toEqual({
+        object_id: "obj:dup-winner",
+      });
+      expect(db.prepare("SELECT count(*) AS c FROM object_sources WHERE object_id = 'obj:dup-winner'").get()).toEqual({ c: 2 });
+      expect(db.prepare("SELECT downloads, first_seen FROM objects WHERE object_id = 'obj:dup-winner'").get()).toEqual({
+        downloads: 250,
+        first_seen: "2026-04-01T00:00:00.000Z",
+      });
+      expect(auditV3Db(db).checks.find((c) => c.id === "duplicate_exact_package_entry")?.count).toBe(0);
+
+      const rec1 = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(rec1.scanned).toBe(2);
+      expect(rec1.incompleteZipScans).toBe(1);
+      const dbMetaRow = db
+        .prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = 'ver:db-meta-only'")
+        .get() as { pipeline_meta: string };
+      expect((JSON.parse(dbMetaRow.pipeline_meta) as Record<string, unknown>).scannerVersion).toBe(
+        SKILL_CARD_SCANNER_VERSION,
+      );
+      const bigBookRow = db
+        .prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = 'ver:big-book'")
+        .get() as { pipeline_meta: string };
+      const bigBookMeta = JSON.parse(bigBookRow.pipeline_meta) as Record<string, unknown>;
+      expect(bigBookMeta.staticReconcileIncomplete).toBe(true);
+      expect(bigBookMeta.staticReconcileReason).toBe("oversized_zip_entries");
+
+      expect(auditV3Db(db).checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(0);
+      const rec2 = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(rec2.scanned).toBe(0);
+      const recRetry = reconcileV4StaticFacts(db, { packagesDir: pkgDir, retryIncomplete: true });
+      expect(recRetry.scanned).toBe(1);
+
+      const churnMd = "# Same Repo Churn Guard\n\nTracks US equity valuation metrics.\n";
+      const churnFiles = { "SKILL.md": strToU8(churnMd) };
+      const churnHashed = hashEntries(churnFiles);
+      const churnSha = churnHashed.packageHash;
+      const churnMdSha = churnHashed.skillMdSha256;
+      const churnCleanSha = computeCleanPackageSha256(churnHashed.files);
+      fs.writeFileSync(path.join(pkgDir, "gh-churn.zip"), zipSync(churnFiles));
+      const pinnedUrl =
+        "https://github.com/acme/quant-pack/blob/1111111111111111111111111111111111111111/skills/alpha/SKILL.md";
+      const mirrorUrl =
+        "https://github.com/acme/quant-pack/blob/2222222222222222222222222222222222222222/.claude/skills/alpha/SKILL.md";
+      insertObj.run(
+        "obj:gh-churn",
+        "Same Repo Churn Guard",
+        "acme",
+        "Tracks US equity valuation metrics.",
+        "ver:gh-churn",
+        50,
+        20,
+        "2026-06-01T00:00:00.000Z",
+        emb,
+      );
+      insertVer.run(
+        "ver:gh-churn",
+        "obj:gh-churn",
+        "skill:gh-churn",
+        "packages/gh-churn.zip",
+        churnSha,
+        churnCleanSha,
+        churnMd,
+        JSON.stringify(churnHashed.files),
+        "zip",
+        JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+      );
+      insertSrc.run("obj:gh-churn", "ver:gh-churn", "github", pinnedUrl, "acme/quant-pack", "acme", 50, 20);
+      db.close();
+
+      const stgPath = path.join(pDir, "staging.db");
+      const stg = new DatabaseSync(stgPath);
+      stg.exec(
+        "CREATE TABLE skills (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE skill_objects (object_id TEXT PRIMARY KEY, data TEXT NOT NULL);",
+      );
+      stg.prepare("INSERT INTO skills VALUES (?, ?)").run(
+        "skill:gh-churn",
+        JSON.stringify({
+          id: "skill:gh-churn",
+          name: "Same Repo Churn Guard",
+          description: "Tracks US equity valuation metrics.",
+          author: "acme",
+          currentVersion: "1.0.0",
+          versions: [
+            {
+              versionId: "1.0.0",
+              contentHash: churnMdSha,
+              content: churnMd,
+              publishedAt: "2026-06-01T00:00:00.000Z",
+              changes: null,
+              source: "github",
+            },
+          ],
+          provenance: {
+            sources: [
+              {
+                platform: "github",
+                url: pinnedUrl,
+                repo: "acme/quant-pack",
+                path: "skills/alpha/SKILL.md",
+                crawledAt: "2026-06-05T00:00:00.000Z",
+                githubMeta: { stars: 25, downloads: 75 },
+              },
+              {
+                platform: "github",
+                url: mirrorUrl,
+                repo: "acme/quant-pack",
+                path: ".claude/skills/alpha/SKILL.md",
+                crawledAt: "2026-06-05T00:00:00.000Z",
+                githubMeta: { stars: 25, downloads: 60 },
+              },
+            ],
+            derivatives: [],
+            descendants: [],
+          },
+          package: {
+            rootDir: "",
+            source: { owner: "acme", repo: "quant-pack", sha: "1".repeat(40), platform: "github", url: pinnedUrl },
+            fileCount: churnHashed.files.length,
+            totalBytes: churnHashed.totalBytes,
+            zipSize: 100,
+            zipPath: "packages/gh-churn.zip",
+            files: churnHashed.files,
+            packagedAt: "2026-06-01T00:00:00.000Z",
+          },
+          stats: { totalDownloads: 75, totalInstalls: 0, firstSeen: "2026-06-01", lastUpdated: "2026-06-05" },
+          classification: { language: "en", tags: [] },
+        }),
+      );
+      stg.prepare("INSERT INTO skill_objects VALUES (?, ?)").run(
+        "obj:gh-churn",
+        JSON.stringify({
+          objectId: "obj:gh-churn",
+          name: "Same Repo Churn Guard",
+          groupKind: "single",
+          primaryVersionId: "ver:gh-churn",
+          legacySkillIds: ["skill:gh-churn"],
+          versions: [
+            {
+              versionId: "ver:gh-churn",
+              objectId: "obj:gh-churn",
+              legacySkillIds: ["skill:gh-churn"],
+              versionLabel: "1.0.0",
+              labelSource: "none",
+              platformVersion: "1.0.0",
+              publishedAt: "2026-06-01T00:00:00.000Z",
+              selectionReason: "sole-version",
+              downloads: 75,
+              isPrimary: true,
+              skillMdSha256: churnMdSha,
+              packageSha256: churnSha,
+              bodySha256: null,
+              current: true,
+            },
+          ],
+          sources: [],
+          links: [],
+          downloads: 75,
+          installs: 0,
+        }),
+      );
+      stg.prepare("INSERT INTO skills VALUES (?, ?)").run(
+        "skill:dead-staging",
+        JSON.stringify({
+          id: "skill:dead-staging",
+          name: "Permanently Undeliverable Skill",
+          description: "Never downloadable upstream.",
+          author: "ghost",
+          currentVersion: "1.0.0",
+          versions: [
+            {
+              versionId: "1.0.0",
+              contentHash: "deadhash",
+              content: "",
+              publishedAt: "2026-06-01T00:00:00.000Z",
+              changes: null,
+              source: "github",
+            },
+          ],
+          provenance: {
+            sources: [
+              {
+                platform: "github",
+                url: "https://github.com/ghost/dead-repo/blob/3333333333333333333333333333333333333333/SKILL.md",
+                repo: "ghost/dead-repo",
+                path: "SKILL.md",
+                crawledAt: "2026-06-01T00:00:00.000Z",
+                packageAttempts: 3,
+              },
+            ],
+            derivatives: [],
+            descendants: [],
+          },
+          stats: { totalDownloads: 0, totalInstalls: 0, firstSeen: "2026-06-01", lastUpdated: "2026-06-01" },
+          classification: { language: "en", tags: [] },
+        }),
+      );
+      stg.close();
+
+      const prevDbPath = process.env.SKILLS_DB_PATH;
+      const prevStgPath = process.env.CRAWL_STAGING_DB_PATH;
+      const prevPkgDir = process.env.SKILL_PACKAGES_DIR;
+      const prevGcs = process.env.GCS_PACKAGES_BUCKET;
+      const prevSpb = process.env.SKILL_PACKAGES_BUCKET;
+      try {
+        process.env.SKILLS_DB_PATH = path.join(pDir, "prod.db");
+        process.env.CRAWL_STAGING_DB_PATH = stgPath;
+        process.env.SKILL_PACKAGES_DIR = pkgDir;
+        process.env.GCS_PACKAGES_BUCKET = "";
+        process.env.SKILL_PACKAGES_BUCKET = "";
+        const syncRes = await syncIncrementalObjects({ skipCrawl: true });
+        expect(syncRes.evaluated).toBe(0);
+        const verifyDb = openV4Db(path.join(pDir, "prod.db"), true);
+        const latestRepRow = verifyDb
+          .prepare("SELECT report_json FROM update_reports ORDER BY generated_at DESC LIMIT 1")
+          .get() as { report_json: string };
+        const latestRep = JSON.parse(latestRepRow.report_json) as {
+          stages?: { extract?: string };
+          integrity?: { repaired?: { sameRepoDuplicatesRemoved?: number } };
+          summary?: { retryLater?: number };
+        };
+        expect(latestRep.stages?.extract).toBe("noop");
+        expect(latestRep.summary?.retryLater ?? 0).toBe(0);
+        expect(latestRep.integrity?.repaired?.sameRepoDuplicatesRemoved).toBe(0);
+        const ghSrcRows = verifyDb
+          .prepare("SELECT url, downloads, stars FROM object_sources WHERE object_id = 'obj:gh-churn'")
+          .all() as { url: string; downloads: number; stars: number }[];
+        expect(ghSrcRows).toEqual([{ url: pinnedUrl, downloads: 75, stars: 25 }]);
+        verifyDb.close();
+      } finally {
+        if (prevDbPath === undefined) delete process.env.SKILLS_DB_PATH;
+        else process.env.SKILLS_DB_PATH = prevDbPath;
+        if (prevStgPath === undefined) delete process.env.CRAWL_STAGING_DB_PATH;
+        else process.env.CRAWL_STAGING_DB_PATH = prevStgPath;
+        if (prevPkgDir === undefined) delete process.env.SKILL_PACKAGES_DIR;
+        else process.env.SKILL_PACKAGES_DIR = prevPkgDir;
+        if (prevGcs === undefined) delete process.env.GCS_PACKAGES_BUCKET;
+        else process.env.GCS_PACKAGES_BUCKET = prevGcs;
+        if (prevSpb === undefined) delete process.env.SKILL_PACKAGES_BUCKET;
+        else process.env.SKILL_PACKAGES_BUCKET = prevSpb;
+      }
+
+      const bench = await evaluateBenchmarkQueries({
+        dbPath: DEMO_DB_PATH,
+        queries: [
+          ...DEMO_BENCHMARK_QUERIES,
+          {
+            id: "demo-missing-needle",
+            split: "eval",
+            q: "SEC filings",
+            kind: "exact-identifier",
+            needles: ["NONEXISTENT_NEEDLE_TOKEN_999"],
+          },
+        ],
+        mode: "fts",
+        limit: 5,
+      });
+      expect(bench.totalQueries).toBe(DEMO_BENCHMARK_QUERIES.length + 1);
+      expect(bench.answerableQueries).toBe(4);
+      expect(bench.unanswerableQueries).toBe(1);
+      expect(bench.abstentionAccuracy).toBe(1);
+      expect(bench.meanPrecisionAtK).toBeGreaterThan(0);
+      const missingNeedleRes = bench.results.find((r) => r.id === "demo-missing-needle");
+      expect(missingNeedleRes?.precisionAtK).toBe(0);
+      expect(missingNeedleRes?.recallAtK).toBe(0);
+      expect(missingNeedleRes?.reciprocalRank).toBe(0);
+    } finally {
+      fs.rmSync(pDir, { recursive: true, force: true });
     }
   });
 });

@@ -20,6 +20,7 @@
     "download-db": "tsx src/pipeline/download-db.ts",
     "export-public-db": "tsx src/pipeline/export-public-db.ts",
     "audit-db": "tsx src/pipeline/audit-db.ts",
+    "bench:search": "tsx src/pipeline/bench-search.ts",
     "canary-links": "tsx src/pipeline/canary-links.ts",
     "test:corpus": "tsx src/pipeline/verify-corpus.ts",
     "test:e2e": "tsx src/pipeline/e2e-browser.ts",

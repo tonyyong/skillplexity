@@ -170,6 +170,7 @@ npm run typecheck
 npm run lint
 npm run audit
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
+npm run bench:search      # Search quality & latency benchmark (FTS5 or hybrid)
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
 npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH)
 ```

@@ -66,11 +66,18 @@ import { countVisibleV4Objects, DEFAULT_V3_DB_PATH, DEMO_DB_PATH } from "../core
 import type { PreStripSecurityEvidence } from "../crawlers/package.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
+import { isUndeliverableStagingSkill } from "../crawlers/backfill.js";
+import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 import {
   canonicalizeGitHubUrlPath,
+  compareGitHubSourcePriority,
+  compareGitHubSourceStructure,
+  extractGitHubRepoKey,
   extractSkillHubPair,
+  GITHUB_HOSTED_SOURCE_PLATFORMS,
   reconcileV4StaticFacts,
   repairV3Sources,
+  type GitHubRepoKeyMeta,
 } from "./repair-sources.js";
 import { isUrlExcluded } from "../crawlers/exclusions.js";
 import { isPureMcpServerWrapper } from "../crawlers/relevance.js";
@@ -1031,19 +1038,46 @@ export async function syncIncrementalObjects(opts: {
   for (const row of db.prepare("SELECT skill_id FROM skill_aliases").all() as { skill_id: string }[]) {
     existingAliasesSet.add(row.skill_id);
   }
+  const isInstallableGitHubUrl = (platform: string, url: string): boolean =>
+    buildSourceInstallOptions([{ platform, url }], null).some((o) => Boolean(o.command));
   const existingSrcSetByObj = new Map<string, Set<string>>();
+  const existingGhRepoByObj = new Map<
+    string,
+    Map<string, { url: string; installable: boolean; meta: GitHubRepoKeyMeta }>
+  >();
   for (const row of db.prepare("SELECT object_id, version_id, platform, url FROM object_sources").all() as {
     object_id: string;
     version_id: string | null;
     platform: string;
     url: string;
   }[]) {
+    const platLower = row.platform.toLowerCase();
     let set = existingSrcSetByObj.get(row.object_id);
     if (!set) {
       set = new Set();
       existingSrcSetByObj.set(row.object_id, set);
     }
-    set.add(`${row.version_id ?? ""}|${row.platform.toLowerCase()}|${row.url}`);
+    set.add(`${row.version_id ?? ""}|${platLower}|${row.url}`);
+    if (GITHUB_HOSTED_SOURCE_PLATFORMS.has(platLower)) {
+      const ghMeta = extractGitHubRepoKey(row.url);
+      if (ghMeta) {
+        let ghMap = existingGhRepoByObj.get(row.object_id);
+        if (!ghMap) {
+          ghMap = new Map();
+          existingGhRepoByObj.set(row.object_id, ghMap);
+        }
+        const rk = `${row.version_id ?? ""}|${platLower}|${ghMeta.repoKey}`;
+        const cand = {
+          url: row.url,
+          installable: isInstallableGitHubUrl(platLower, row.url),
+          meta: ghMeta,
+        };
+        const prev = ghMap.get(rk);
+        if (!prev || compareGitHubSourceStructure(cand, prev) < 0) {
+          ghMap.set(rk, cand);
+        }
+      }
+    }
   }
   const initialExclusions = loadLiveExclusions(db);
 
@@ -1085,6 +1119,7 @@ export async function syncIncrementalObjects(opts: {
   let skippedKnown = 0;
   let refreshedMetadata = 0;
   let skippedExcluded = 0;
+  let skippedUndeliverable = 0;
   const candidates: Candidate[] = [];
   const directVersionEscalations = new Map<string, PreStripSecurityEvidence[]>();
   const preStripCache = new Map<string, PreStripSecurityEvidence>();
@@ -1337,8 +1372,26 @@ export async function syncIncrementalObjects(opts: {
           ),
         ];
         const existingObjSrcSet = existingSrcSetByObj.get(targetId) ?? new Set<string>();
+        const existingObjGhMap = existingGhRepoByObj.get(targetId);
         const hasNewSource = versionBindings.some((b) =>
-          b.sources.some((s) => !existingObjSrcSet.has(`${b.matchedVersionId}|${s.platform}|${s.url}`)),
+          b.sources.some((s) => {
+            if (existingObjSrcSet.has(`${b.matchedVersionId}|${s.platform}|${s.url}`)) return false;
+            if (GITHUB_HOSTED_SOURCE_PLATFORMS.has(s.platform)) {
+              const ghMeta = extractGitHubRepoKey(s.url);
+              if (ghMeta) {
+                const existingGh = existingObjGhMap?.get(`${b.matchedVersionId}|${s.platform}|${ghMeta.repoKey}`);
+                if (existingGh) {
+                  return (
+                    compareGitHubSourceStructure(
+                      { installable: isInstallableGitHubUrl(s.platform, s.url), meta: ghMeta },
+                      existingGh,
+                    ) < 0
+                  );
+                }
+              }
+            }
+            return true;
+          }),
         );
         if (
           freshDownloads > detMatch.target.downloads ||
@@ -1379,13 +1432,44 @@ export async function syncIncrementalObjects(opts: {
             set = new Set();
             existingSrcSetByObj.set(targetId, set);
           }
+          let ghMap = existingGhRepoByObj.get(targetId);
+          if (!ghMap) {
+            ghMap = new Map();
+            existingGhRepoByObj.set(targetId, ghMap);
+          }
           for (const b of versionBindings) {
-            for (const s of b.sources) set.add(`${b.matchedVersionId}|${s.platform}|${s.url}`);
+            for (const s of b.sources) {
+              set.add(`${b.matchedVersionId}|${s.platform}|${s.url}`);
+              if (GITHUB_HOSTED_SOURCE_PLATFORMS.has(s.platform)) {
+                const ghMeta = extractGitHubRepoKey(s.url);
+                if (ghMeta) {
+                  const rk = `${b.matchedVersionId}|${s.platform}|${ghMeta.repoKey}`;
+                  const cand = {
+                    url: s.url,
+                    installable: isInstallableGitHubUrl(s.platform, s.url),
+                    meta: ghMeta,
+                  };
+                  const prev = ghMap.get(rk);
+                  if (!prev || compareGitHubSourceStructure(cand, prev) < 0) {
+                    ghMap.set(rk, cand);
+                  }
+                }
+              }
+            }
           }
         }
         skippedKnown += 1;
         continue;
       }
+    }
+
+    if (
+      primaryVer.ext.skillMdSource !== "zip" &&
+      !primaryVer.ext.zipPath &&
+      versions.every((v) => isUndeliverableStagingSkill(v.skill))
+    ) {
+      skippedUndeliverable += 1;
+      continue;
     }
 
     candidates.push({
@@ -1400,7 +1484,7 @@ export async function syncIncrementalObjects(opts: {
   }
 
   console.log(
-    `[daily-v4] Delta check: ${candidates.length} new/changed objects (${skippedKnown} unchanged, ${metadataRefreshes.length} metadata updates, ${skippedExcluded} skipped via excluded_fingerprints).`,
+    `[daily-v4] Delta check: ${candidates.length} new/changed objects (${skippedKnown} unchanged, ${metadataRefreshes.length} metadata updates, ${skippedExcluded} skipped via excluded_fingerprints${skippedUndeliverable > 0 ? `, ${skippedUndeliverable} skipped undeliverable` : ""}).`,
   );
 
   if (metadataRefreshes.length > 0 || directVersionEscalations.size > 0) {
@@ -1422,6 +1506,20 @@ export async function syncIncrementalObjects(opts: {
       `SELECT id, url, downloads, stars, fetched_at
        FROM object_sources
        WHERE object_id = ? AND version_id = ? AND lower(platform) = 'skillhub'`,
+    );
+    const selExistingPlatSrcs = db.prepare(
+      `SELECT id, url, raw_id, downloads, stars, fetched_at
+       FROM object_sources
+       WHERE object_id = ? AND version_id = ? AND lower(platform) = ?`,
+    );
+    const upgradeSourceById = db.prepare(
+      `UPDATE object_sources
+       SET url = ?,
+           raw_id = ?,
+           downloads = MAX(downloads, ?),
+           stars = CASE WHEN ? IS NULL THEN stars WHEN stars IS NULL THEN ? ELSE MAX(stars, ?) END,
+           fetched_at = ?
+       WHERE id = ?`,
     );
     const updSrcStatsById = db.prepare(
       `UPDATE object_sources
@@ -1513,7 +1611,8 @@ export async function syncIncrementalObjects(opts: {
             insRefreshAlias.run(sid, m.objectId, b.matchedVersionId);
           }
           for (const s of b.sources) {
-            const exactRow = selExactSrc.get(m.objectId, b.matchedVersionId, s.platform, s.url) as
+            const platLower = s.platform.toLowerCase();
+            const exactRow = selExactSrc.get(m.objectId, b.matchedVersionId, platLower, s.url) as
               | { id: number; fetched_at: string | null }
               | undefined;
             if (exactRow) {
@@ -1532,9 +1631,9 @@ export async function syncIncrementalObjects(opts: {
               continue;
             }
             if (info) {
-              let mergedSkillHub = false;
+              let mergedExisting = false;
               let insertUrl = s.url;
-              if (s.platform === "skillhub") {
+              if (platLower === "skillhub") {
                 const pair = extractSkillHubPair(s.url);
                 if (pair) {
                   insertUrl = pair.canonicalUrl;
@@ -1580,11 +1679,78 @@ export async function syncIncrementalObjects(opts: {
                         matchRow.id,
                       );
                     }
-                    mergedSkillHub = true;
+                    mergedExisting = true;
+                  }
+                }
+              } else if (GITHUB_HOSTED_SOURCE_PLATFORMS.has(platLower)) {
+                const incomingGh = extractGitHubRepoKey(s.url);
+                if (incomingGh) {
+                  const existingGhRows = selExistingPlatSrcs.all(
+                    m.objectId,
+                    b.matchedVersionId,
+                    platLower,
+                  ) as {
+                    id: number;
+                    url: string;
+                    raw_id: string | null;
+                    downloads: number;
+                    stars: number | null;
+                    fetched_at: string | null;
+                  }[];
+                  const matchRow = existingGhRows.find((er) => {
+                    const em = extractGitHubRepoKey(er.url);
+                    return em !== null && em.repoKey === incomingGh.repoKey;
+                  });
+                  if (matchRow) {
+                    const matchMeta = extractGitHubRepoKey(matchRow.url);
+                    const winningFetchedAt =
+                      parseCrawlTimestampMs(s.fetchedAt) > parseCrawlTimestampMs(matchRow.fetched_at)
+                        ? s.fetchedAt
+                        : (matchRow.fetched_at ?? s.fetchedAt);
+                    const incomingWins =
+                      matchMeta !== null &&
+                      compareGitHubSourcePriority(
+                        {
+                          installable: isInstallableGitHubUrl(platLower, s.url),
+                          meta: incomingGh,
+                          fetchedAt: s.fetchedAt,
+                          downloads: s.downloads,
+                          id: Number.MAX_SAFE_INTEGER,
+                        },
+                        {
+                          installable: isInstallableGitHubUrl(platLower, matchRow.url),
+                          meta: matchMeta,
+                          fetchedAt: matchRow.fetched_at ?? "",
+                          downloads: matchRow.downloads,
+                          id: matchRow.id,
+                        },
+                      ) < 0;
+                    if (incomingWins) {
+                      upgradeSourceById.run(
+                        s.url,
+                        s.rawId,
+                        s.downloads,
+                        s.stars,
+                        s.stars,
+                        s.stars,
+                        winningFetchedAt,
+                        matchRow.id,
+                      );
+                    } else {
+                      updSrcStatsById.run(
+                        s.downloads,
+                        s.stars,
+                        s.stars,
+                        s.stars,
+                        winningFetchedAt,
+                        matchRow.id,
+                      );
+                    }
+                    mergedExisting = true;
                   }
                 }
               }
-              if (!mergedSkillHub) {
+              if (!mergedExisting) {
                 insRefreshSrc.run(
                   m.objectId,
                   b.matchedVersionId,
@@ -2700,12 +2866,19 @@ export async function syncIncrementalObjects(opts: {
         }[];
         const existingSrcByKey = new Map<string, (typeof existingSrcRows)[number]>();
         const existingShByPairKey = new Map<string, (typeof existingSrcRows)[number]>();
+        const existingGhByRepoKey = new Map<string, (typeof existingSrcRows)[number]>();
         for (const es of existingSrcRows) {
-          existingSrcByKey.set(`${es.version_id ?? ""}|${es.platform.toLowerCase()}|${es.url}`, es);
-          if (es.platform.toLowerCase() === "skillhub") {
+          const esPlat = es.platform.toLowerCase();
+          existingSrcByKey.set(`${es.version_id ?? ""}|${esPlat}|${es.url}`, es);
+          if (esPlat === "skillhub") {
             const ep = extractSkillHubPair(es.url);
             if (ep) {
               existingShByPairKey.set(`${es.version_id ?? ""}|${ep.baseNs.toLowerCase()}|${ep.slug.toLowerCase()}`, es);
+            }
+          } else if (GITHUB_HOSTED_SOURCE_PLATFORMS.has(esPlat)) {
+            const em = extractGitHubRepoKey(es.url);
+            if (em) {
+              existingGhByRepoKey.set(`${es.version_id ?? ""}|${esPlat}|${em.repoKey}`, es);
             }
           }
         }
@@ -2722,12 +2895,15 @@ export async function syncIncrementalObjects(opts: {
             fetchedAt: string;
             fetchedTs: number;
             shPair: ReturnType<typeof extractSkillHubPair>;
+            ghMeta: GitHubRepoKeyMeta | null;
           }[] = [];
           const coalescedShIdx = new Map<string, number>();
+          const coalescedGhIdx = new Map<string, number>();
           for (const s of v.allSources) {
             const platLower = s.platform.toLowerCase();
             const shPair = platLower === "skillhub" ? extractSkillHubPair(s.url) : null;
             const cleanUrl = shPair ? shPair.canonicalUrl : (canonicalizeGitHubUrlPath(s.url) ?? s.url);
+            const ghMeta = GITHUB_HOSTED_SOURCE_PLATFORMS.has(platLower) ? extractGitHubRepoKey(cleanUrl) : null;
             const rawId = s.repo ?? s.path;
             const author = resolveSourceAuthor(s, v.skill);
             const downloads = s.githubMeta?.downloads ?? 0;
@@ -2748,7 +2924,7 @@ export async function syncIncrementalObjects(opts: {
                 );
                 coalesced[prevIdx] = {
                   ...(preferIncoming
-                    ? { platform: s.platform, platLower, url: cleanUrl, rawId, author, license: license ?? prev.license, shPair }
+                    ? { platform: s.platform, platLower, url: cleanUrl, rawId, author, license: license ?? prev.license, shPair, ghMeta: null }
                     : prev),
                   downloads: Math.max(prev.downloads, downloads),
                   stars: mergeNullableStars(prev.stars, stars),
@@ -2758,6 +2934,29 @@ export async function syncIncrementalObjects(opts: {
                 continue;
               }
               coalescedShIdx.set(pairKey, coalesced.length);
+            } else if (ghMeta) {
+              const ghKey = `${platLower}|${ghMeta.repoKey}`;
+              const prevIdx = coalescedGhIdx.get(ghKey);
+              if (prevIdx !== undefined) {
+                const prev = coalesced[prevIdx];
+                const preferIncoming =
+                  prev.ghMeta !== null &&
+                  compareGitHubSourcePriority(
+                    { installable: isInstallableGitHubUrl(platLower, cleanUrl), meta: ghMeta, fetchedAt, downloads, id: Number.MAX_SAFE_INTEGER },
+                    { installable: isInstallableGitHubUrl(prev.platLower, prev.url), meta: prev.ghMeta, fetchedAt: prev.fetchedAt, downloads: prev.downloads, id: 1 },
+                  ) < 0;
+                coalesced[prevIdx] = {
+                  ...(preferIncoming
+                    ? { platform: s.platform, platLower, url: cleanUrl, rawId, author, license: license ?? prev.license, shPair: null, ghMeta }
+                    : prev),
+                  downloads: Math.max(prev.downloads, downloads),
+                  stars: mergeNullableStars(prev.stars, stars),
+                  fetchedAt: fetchedTs > prev.fetchedTs ? fetchedAt : prev.fetchedAt,
+                  fetchedTs: Math.max(prev.fetchedTs, fetchedTs),
+                };
+                continue;
+              }
+              coalescedGhIdx.set(ghKey, coalesced.length);
             }
             coalesced.push({
               platform: s.platform,
@@ -2771,6 +2970,7 @@ export async function syncIncrementalObjects(opts: {
               fetchedAt,
               fetchedTs,
               shPair,
+              ghMeta,
             });
           }
           for (const cs of coalesced) {
@@ -2806,6 +3006,60 @@ export async function syncIncrementalObjects(opts: {
                     existingSh.id,
                   );
                   existingSh.fetched_at = winningFetchedAt;
+                }
+                continue;
+              }
+            }
+            if (cs.ghMeta) {
+              const ghRepoKey = `${v.versionId}|${cs.platLower}|${cs.ghMeta.repoKey}`;
+              const existingGh = existingGhByRepoKey.get(ghRepoKey);
+              if (existingGh) {
+                const existingMeta = extractGitHubRepoKey(existingGh.url);
+                const winningFetchedAt =
+                  cs.fetchedTs > parseCrawlTimestampMs(existingGh.fetched_at)
+                    ? cs.fetchedAt
+                    : (existingGh.fetched_at ?? cs.fetchedAt);
+                const incomingWins =
+                  existingMeta !== null &&
+                  compareGitHubSourcePriority(
+                    {
+                      installable: isInstallableGitHubUrl(cs.platLower, cs.url),
+                      meta: cs.ghMeta,
+                      fetchedAt: cs.fetchedAt,
+                      downloads: cs.downloads,
+                      id: Number.MAX_SAFE_INTEGER,
+                    },
+                    {
+                      installable: isInstallableGitHubUrl(cs.platLower, existingGh.url),
+                      meta: existingMeta,
+                      fetchedAt: existingGh.fetched_at ?? "",
+                      downloads: existingGh.downloads,
+                      id: existingGh.id,
+                    },
+                  ) < 0;
+                if (incomingWins) {
+                  upgradeExistingSkillHubSrc.run(
+                    cs.url,
+                    cs.rawId,
+                    cs.downloads,
+                    cs.stars,
+                    cs.stars,
+                    cs.stars,
+                    winningFetchedAt,
+                    existingGh.id,
+                  );
+                  existingGh.url = cs.url;
+                  existingGh.fetched_at = winningFetchedAt;
+                } else {
+                  updExistingSrcStats.run(
+                    cs.downloads,
+                    cs.stars,
+                    cs.stars,
+                    cs.stars,
+                    winningFetchedAt,
+                    existingGh.id,
+                  );
+                  existingGh.fetched_at = winningFetchedAt;
                 }
                 continue;
               }
@@ -2854,6 +3108,12 @@ export async function syncIncrementalObjects(opts: {
             if (cs.shPair) {
               existingShByPairKey.set(
                 `${v.versionId}|${cs.shPair.baseNs.toLowerCase()}|${cs.shPair.slug.toLowerCase()}`,
+                syntheticRow,
+              );
+            }
+            if (cs.ghMeta) {
+              existingGhByRepoKey.set(
+                `${v.versionId}|${cs.platLower}|${cs.ghMeta.repoKey}`,
                 syntheticRow,
               );
             }

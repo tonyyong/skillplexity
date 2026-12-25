@@ -96,7 +96,8 @@ import {
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OPT_OUT_PATH = path.join(MODULE_ROOT, "data/opt-out-sources.json");
-const RAW_CODE_EXT_RE = /\.(?:py|pyi|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|rs|java|c|cpp|h|r)$/i;
+const RAW_CODE_EXT_RE =
+  /\.(?:py|pyi|js|mjs|cjs|ts|tsx|jsx|sh|bash|zsh|fish|ksh|csh|ps1|psm1|psd1|bat|cmd|vbs|wsf|rb|go|rs|java|c|cpp|h|r|php|pl|pm|lua|jl)$/i;
 
 export interface LiveExclusions {
   fingerprints: Set<string>;

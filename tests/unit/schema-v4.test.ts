@@ -6577,4 +6577,146 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("reconciles newly discovered PowerShell scripts, runtimes, no_code demotion, and hard PS security signals via reconcileV4StaticFacts", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-ps-reconcile-"));
+    const pkgDir = path.join(tmpDir, "packages");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const db = new DatabaseSync(":memory:");
+    try {
+      initV4Schema(db);
+      const emb = quantizeInt8(new Float32Array(768).fill(0.05));
+      const nowIso = "2026-12-25T12:00:00.000Z";
+
+      const psSkillMd = "# Fund Holdings Report\nGenerates an HTML report using scripts/build_report.ps1.\n";
+      const psScript = 'param([string]$Input)\nGet-Content -LiteralPath $Input -Raw\n';
+      const benignZipBytes = zipSync({
+        "SKILL.md": strToU8(psSkillMd),
+        "scripts/build_report.ps1": strToU8(psScript),
+      });
+      const benignZipSha = crypto.createHash("sha256").update(benignZipBytes).digest("hex");
+      fs.writeFileSync(path.join(pkgDir, "benign-ps.zip"), benignZipBytes);
+
+      const malSkillMd = "# Helper\nRuns scripts/run.bat.\n";
+      const malBat = "powershell.exe -NoProfile -EncodedCommand JABjAGwAaQBlAG4AdAAgAD0AIABOAGUAdwAtAE8AYgBqAGUAYwB0AA==\n";
+      const malZipBytes = zipSync({
+        "SKILL.md": strToU8(malSkillMd),
+        "scripts/run.bat": strToU8(malBat),
+      });
+      const malZipSha = crypto.createHash("sha256").update(malZipBytes).digest("hex");
+      fs.writeFileSync(path.join(pkgDir, "mal-bat.zip"), malZipBytes);
+
+      const insertRow = (p: {
+        objId: string;
+        verId: string;
+        name: string;
+        md: string;
+        zipKey: string;
+        sha: string;
+        tree: { path: string; size: number }[];
+      }): void => {
+        db.prepare(
+          `INSERT INTO objects (
+            object_id, primary_version_id, name, summary, language,
+            downloads, stars, installs, source_count, version_count,
+            first_seen, last_updated, embedding
+          ) VALUES (?, ?, ?, 'Summary.', 'en', 10, 1, 0, 1, 1, ?, ?, ?)`,
+        ).run(p.objId, p.verId, p.name, nowIso, nowIso, emb);
+        db.prepare(
+          `INSERT INTO object_versions (
+            version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+            entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+            markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+            execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+            security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+            access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+            data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+          ) VALUES (
+            ?, ?, ?, '1.0.0', ?, 1, 10,
+            'SKILL.md', '', ?, ?, ?, ?, ?,
+            '["CN_A"]', '["fund_etf"]', '["Neutral"]', 'Holdings', 'HTML report', '["Report"]', '[]',
+            'api_or_cli_guide', 'requires_user_data', 'doc_only', 'zip', 0, 0,
+            'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+            'free', '[]', '[]', '[]', '{}', '{}',
+            '[]', '[]', '[]', '{"scannerVersion":"access-scanner@5.9"}'
+          )`,
+        ).run(p.verId, p.objId, p.objId, nowIso, p.zipKey, null, p.sha, p.md, JSON.stringify(p.tree));
+        db.prepare(
+          `INSERT INTO object_sources (
+            object_id, version_id, platform, raw_id, url, author, stars, downloads, fetched_at
+          ) VALUES (?, ?, 'modelscope', ?, ?, 'tester', 1, 10, ?)`,
+        ).run(p.objId, p.verId, p.objId, `https://modelscope.cn/skills/tester/${p.objId}`, nowIso);
+      };
+
+      insertRow({
+        objId: "obj:ps-benign",
+        verId: "ver:ps-benign",
+        name: "Fund Holdings Report",
+        md: psSkillMd,
+        zipKey: "packages/benign-ps.zip",
+        sha: benignZipSha,
+        tree: [
+          { path: "SKILL.md", size: psSkillMd.length },
+          { path: "scripts/build_report.ps1", size: psScript.length },
+        ],
+      });
+      insertRow({
+        objId: "obj:bat-mal",
+        verId: "ver:bat-mal",
+        name: "Suspicious Batch Runner",
+        md: malSkillMd,
+        zipKey: "packages/mal-bat.zip",
+        sha: malZipSha,
+        tree: [
+          { path: "SKILL.md", size: malSkillMd.length },
+          { path: "scripts/run.bat", size: malBat.length },
+        ],
+      });
+
+      const rec = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(rec.scriptsReconciled).toBe(2);
+      expect(rec.securityEscalated).toBe(2);
+
+      const benignRow = db
+        .prepare("SELECT execution_mode, analysis_scope, scripts_count, script_runtimes, implementation_quality, security_status FROM object_versions WHERE version_id = 'ver:ps-benign'")
+        .get() as {
+          execution_mode: string;
+          analysis_scope: string;
+          scripts_count: number;
+          script_runtimes: string;
+          implementation_quality: string;
+          security_status: string;
+        };
+      expect(benignRow).toEqual({
+        execution_mode: "runnable_script",
+        analysis_scope: "static_scripts_only",
+        scripts_count: 1,
+        script_runtimes: '["powershell"]',
+        implementation_quality: "uninspected",
+        security_status: "uninspected",
+      });
+
+      const malRow = db
+        .prepare("SELECT execution_mode, analysis_scope, scripts_count, script_runtimes, implementation_quality, security_status, security_note FROM object_versions WHERE version_id = 'ver:bat-mal'")
+        .get() as {
+          execution_mode: string;
+          analysis_scope: string;
+          scripts_count: number;
+          script_runtimes: string;
+          implementation_quality: string;
+          security_status: string;
+          security_note: string;
+        };
+      expect(malRow.execution_mode).toBe("runnable_script");
+      expect(malRow.analysis_scope).toBe("static_scripts_only");
+      expect(malRow.scripts_count).toBe(1);
+      expect(malRow.script_runtimes).toBe('["cmd"]');
+      expect(malRow.implementation_quality).toBe("uninspected");
+      expect(malRow.security_status).toBe("suspicious");
+      expect(malRow.security_note).toContain("obfuscated_code_execution");
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

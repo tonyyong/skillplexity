@@ -1067,8 +1067,8 @@ export function projectSkillCardFromV4(
     }
   } catch {
   }
-  const SCRIPT_PATH_TOKEN_RE = /(?:^|[\s"'=])((?:\.\/)?(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:py|sh|bash|js|mjs|cjs|ts|tsx|jsx|rb|r|go|pl|php|lua|ps1|cmd|bat))(?=$|[\s"'])/gi;
-  const SCRIPT_RUNNER_FIRST_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|node(?:js)?|tsx|ts-node|bun|bunx|deno|bash|sh|ruby|perl|rscript|go|uv|\.{1,2}\/|scripts\/)/i;
+  const SCRIPT_PATH_TOKEN_RE = /(?:^|[\s"'=])((?:\.\/)?(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:py|sh|bash|zsh|fish|ksh|csh|js|mjs|cjs|ts|tsx|jsx|rb|r|go|pl|pm|php|lua|jl|ps1|psm1|psd1|cmd|bat|vbs|wsf))(?=$|[\s"'])/gi;
+  const SCRIPT_RUNNER_FIRST_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py|node(?:js)?|tsx|ts-node|bun|bunx|deno|bash|sh|zsh|fish|ksh|csh|ruby|perl|php|lua|julia|rscript|go|uv|\.{1,2}\/|scripts\/)/i;
   const quickStartHints =
     ver.scripts_count === 0
       ? []

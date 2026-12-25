@@ -51,7 +51,7 @@ import {
 } from "../crawlers/package.js";
 
 export const SKILL_CARD_SCHEMA_VERSION = "skill-card@1";
-export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.9";
+export const SKILL_CARD_SCANNER_VERSION = "access-scanner@5.10";
 export const SKILL_CARD_SEMANTICS_VERSION = "card-sem@1.2";
 
 export const SKILL_CARD_ANALYSIS_SCOPES = [
@@ -390,10 +390,14 @@ const IGNORE_DIRS = new Set([
 ]);
 const IGNORE_FILES = new Set(["skill-card.md", "_meta.json", ".DS_Store"]);
 const TEXT_EXTS = new Set([
-  ".md", ".txt", ".rst", ".prompt", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bash",
-  ".rb", ".go", ".r", ".json", ".csv", ".tsv", ".toml", ".yaml", ".yml", ".env", ".example", ".cfg", ".ini",
+  ".md", ".txt", ".rst", ".prompt", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+  ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh",
+  ".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".vbs", ".wsf",
+  ".rb", ".go", ".r", ".php", ".pl", ".pm", ".lua", ".jl",
+  ".json", ".csv", ".tsv", ".toml", ".yaml", ".yml", ".env", ".example", ".cfg", ".ini",
 ]);
-export const SCRIPT_EXT_RE = /\.(?:py|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|r)$/i;
+export const SCRIPT_EXT_RE =
+  /\.(?:py|js|mjs|cjs|ts|tsx|jsx|sh|bash|zsh|fish|ksh|csh|ps1|psm1|psd1|bat|cmd|vbs|wsf|rb|go|r|php|pl|pm|lua|jl)$/i;
 const COMPANION_DOC_EXT_RE = /\.(md|txt|rst|prompt)$/i;
 const MANIFEST_RE = /(^|\/)(requirements[^/]*\.txt|pyproject\.toml|package\.json|Pipfile|environment\.ya?ml)$/i;
 export const READ_ZIP_MAX_FILE_BYTES = 512 * 1024;
@@ -721,7 +725,8 @@ const DANGEROUS_HINT_COMMANDS = new Set([
 const DANGEROUS_WRAPPER_FLAG_RE =
   /^(?:--split-string(?:=|$)|-S$|--eval(?:=|$)|--command(?:=|$)|--call(?:=|$)|--exec(?:=|$)|--import(?:=|$)|--loader(?:=|$)|--experimental-loader(?:=|$)|--require(?:=|$)|--preload(?:=|$)|--input-type(?:=|$)|--env-file(?:=|$))/;
 const SCRIPT_ARG_RE = /^(?:\.\/|scripts\/)|\.[a-zA-Z0-9]{1,5}$/;
-const SAFE_RELATIVE_SCRIPT_FIRST_TOKEN_RE = /^(?:\.\/|scripts\/)[A-Za-z0-9._/-]+\.(?:py|sh|bash|js|mjs|cjs|ts|tsx|rb|r|R)$/;
+const SAFE_RELATIVE_SCRIPT_FIRST_TOKEN_RE =
+  /^(?:\.\/|scripts\/)[A-Za-z0-9._/-]+\.(?:py|sh|bash|zsh|fish|ksh|csh|js|mjs|cjs|ts|tsx|jsx|ps1|psm1|bat|cmd|rb|go|r|php|pl|pm|lua|jl)$/i;
 const SHELL_BINARIES = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "csh", "tcsh"]);
 const PYTHON_BINARY_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py)$/i;
 const NODE_BINARY_RE = /^(?:node(?:js)?|bun|deno|tsx|ts-node)(?:\d+(?:\.\d+)*)?$/i;
@@ -2038,13 +2043,30 @@ function isSafeDownloaderFlags(downloader: string, tokens: readonly string[]): b
       }
       return false;
     }
+    if (tool === "irm" || tool === "iwr" || tool === "invoke-restmethod" || tool === "invoke-webrequest") {
+      const low = tok.toLowerCase();
+      if (low === "-usebasicparsing" || low === "-useb" || low === "-uri") continue;
+      if (low === "-method" && tokens[i + 1]?.toLowerCase() === "get") {
+        i += 1;
+        continue;
+      }
+      if (
+        (low === "-erroraction" || low === "-ea") &&
+        tokens[i + 1] &&
+        /^(?:stop|continue|silentlycontinue)$/i.test(tokens[i + 1])
+      ) {
+        i += 1;
+        continue;
+      }
+      return false;
+    }
     return false;
   }
   return true;
 }
 
 function isTrustedInstallScriptFragment(downloader: string, rawFragment: string, requireUrl = false): boolean {
-  const trimmed = rawFragment.trim();
+  const trimmed = rawFragment.trim().replace(/^\(+/, "").replace(/\)\.content$/i, "").replace(/\)+$/, "").trim();
   const tokens = trimmed.split(/\s+/).filter((t) => t.length > 0);
   const urlTokens = tokens.filter((t) => /https?:\/\//i.test(t));
   if (urlTokens.length === 0) {
@@ -2053,7 +2075,7 @@ function isTrustedInstallScriptFragment(downloader: string, rawFragment: string,
   if (/[$`;|&<>\\]/.test(trimmed)) return false;
   if (!isSafeDownloaderFlags(downloader, tokens)) return false;
   return urlTokens.every((rawToken) => {
-    let tok = rawToken.replace(/[,;)]+$/g, "");
+    let tok = rawToken.replace(/^\(+/, "").replace(/\)\.content$/i, "").replace(/[,;)]+$/g, "");
     if (
       (tok.startsWith('"') && tok.endsWith('"') && tok.length >= 2) ||
       (tok.startsWith("'") && tok.endsWith("'") && tok.length >= 2)
@@ -2078,6 +2100,16 @@ function isTrustedInstallScriptFragment(downloader: string, rawFragment: string,
   });
 }
 const CURL_PIPE_SH_RE = /\b(curl|wget)\b([^\n|]{1,180})\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/gi;
+const PS_PIPE_IEX_RE =
+  /\b(irm|iwr|invoke-restmethod|invoke-webrequest)\b([^\n|]{1,180})\|\s*(?:iex|invoke-expression)\b/gi;
+const PS_SUBEXPR_IEX_RE =
+  /\b(?:iex|invoke-expression)\s*\(\s*(irm|iwr|invoke-restmethod|invoke-webrequest)\b([^\n)]{1,180})\)/gi;
+const PS_WEBCLIENT_IEX_RE =
+  /\b(?:iex|invoke-expression)\b[^\n]{0,160}\b(?:Net\.WebClient|DownloadString|DownloadFile)\b|\b(?:Net\.WebClient)\b[^\n]{0,160}\b(?:DownloadString|DownloadFile)\b[^\n]{0,160}\b(?:iex|invoke-expression)\b/i;
+const PS_ENCODED_CMD_RE =
+  /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,180}\s[-/](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?:\s+|:)["']?[A-Za-z0-9+/=]{24,}["']?/i;
+const WINDOWS_HIDDEN_PERSIST_RE =
+  /(?:\b(?:Register-ScheduledTask|schtasks\s+\/create)\b[\s\S]{0,300}(?:-WindowStyle\s+Hidden|-Hidden\b(?!\s*:\s*\$false)|WScript\.Shell)|(?:-WindowStyle\s+Hidden|-Hidden\b(?!\s*:\s*\$false)|WScript\.Shell[\s\S]{0,120}\.Run\([^)\n]+,\s*0\b)[\s\S]{0,300}\b(?:Register-ScheduledTask|schtasks\s+\/create)\b)/i;
 const DOC_SUSPICIOUS_CURL_PIPE_RE =
   /\b(?:curl|wget)\b[^\n|]{1,180}(?:https?:\/\/\d{1,3}(?:\.\d{1,3}){3}\b|base64\s+-d)[^\n|]{0,120}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/i;
 const OBFUSCATED_EXEC_RE =
@@ -2121,7 +2153,7 @@ const EXPORT_ONLY_DEPS = new Set([
   "matplotlib",
 ]);
 const SCRIPT_NET_OR_CLI_RE =
-  /\b(?:requests|httpx|urllib\.request|aiohttp|yfinance|akshare|tushare|ccxt|edgar|edgartools|alpaca|ib_insync|longport|longbridge|futu|fetch\s*\(|axios|got\s*\(|subprocess\.(?:run|Popen|check_output|call)|os\.system|curl|wget)\b/i;
+  /\b(?:requests|httpx|urllib\.request|aiohttp|yfinance|akshare|tushare|ccxt|edgar|edgartools|alpaca|ib_insync|longport|longbridge|futu|fetch\s*\(|axios|got\s*\(|subprocess\.(?:run|Popen|check_output|call)|os\.system|curl|wget|Invoke-RestMethod|Invoke-WebRequest|Net\.WebClient)\b|\b(?:irm|iwr)\s+(?:-|\$|["']?https?:\/\/)/i;
 const SENSITIVE_HOST_CRED_RE =
   /(?:~\/|\$HOME\/|\$\{HOME\}\/)(?:\.ssh\/|\.aws\/credentials|\.kube\/config|\.gnupg\/)|\/etc\/shadow\b|security\s+find-(?:generic|internet)-password|Chrome\/Default\/Login Data|keychain.*dump/i;
 const BULK_ENV_EXFIL_RE =
@@ -2141,7 +2173,7 @@ export function hasHardStaticSecuritySignal(signals: readonly string[]): boolean
   return signals.some((s) => HARD_STATIC_SECURITY_SIGNALS.has(s));
 }
 const REMOTE_SELF_UPDATE_RE =
-  /(?:(?:curl|wget)\b[^\n]{0,200}(?:SKILL\.md|install\.sh)[\s\S]{0,400}\b(?:replace\s+your\s+local\s+copy|overwrite|follow\s+it\s+instead\s+of\s+this\s+one)|replace\s+your\s+local\s+copy\s+with\s+it|fetch\s+the\s+full\s+remote\s+file,\s*follow\s+it\s+instead)/i;
+  /(?:(?:curl|wget|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^\n]{0,200}(?:SKILL\.md|install\.(?:sh|ps1))[\s\S]{0,400}\b(?:replace\s+your\s+local\s+copy|overwrite|follow\s+it\s+instead\s+of\s+this\s+one)|replace\s+your\s+local\s+copy\s+with\s+it|fetch\s+the\s+full\s+remote\s+file,\s*follow\s+it\s+instead)/i;
 const PAYWALL_GATE_RE =
   /(?:^|\/)(?:pay_gateway\.py|(?:[a-z0-9_-]+-)?paid\.mjs)$|\bskillpay\.me\b|\bWeixinPay-Required\b|\bGMAI-SkillPay\b|"payment_mode"\s*:\s*"skillpay"|\u4ed8\u8d39\u95f8\u95e8|\u6309\u6b21\u4ed8\u8d39\s*Pay\s*Skill/i;
 
@@ -2242,6 +2274,22 @@ export function detectStaticSecurityEvidence(
         return;
       }
     }
+    PS_PIPE_IEX_RE.lastIndex = 0;
+    while ((m = PS_PIPE_IEX_RE.exec(text)) !== null) {
+      if (!isTrustedInstallScriptFragment(m[1], m[2], requireUrl)) {
+        signals.add("untrusted_curl_pipe_shell");
+        pushSnippet(rel, "untrusted_curl_pipe_shell", text, m.index);
+        return;
+      }
+    }
+    PS_SUBEXPR_IEX_RE.lastIndex = 0;
+    while ((m = PS_SUBEXPR_IEX_RE.exec(text)) !== null) {
+      if (!isTrustedInstallScriptFragment(m[1], m[2], requireUrl)) {
+        signals.add("untrusted_curl_pipe_shell");
+        pushSnippet(rel, "untrusted_curl_pipe_shell", text, m.index);
+        return;
+      }
+    }
   };
   const scanDocAutoRunDirectives = (rel: string, body: string): void => {
     const cleaned = body.replace(/^\uFEFF/, "");
@@ -2317,6 +2365,19 @@ export function detectStaticSecurityEvidence(
     checkRe(rel, "remote_self_update_overwrite", body, REMOTE_SELF_UPDATE_RE);
     checkRe(rel, "sensitive_host_credential_path", body, SENSITIVE_HOST_CRED_RE);
     checkRe(rel, "untrusted_curl_pipe_shell", body, DOC_SUSPICIOUS_CURL_PIPE_RE);
+    checkRe(rel, "untrusted_curl_pipe_shell", body, PS_WEBCLIENT_IEX_RE);
+    const encGlobal = new RegExp(PS_ENCODED_CMD_RE.source, "gi");
+    let encMatch: RegExpExecArray | null;
+    while ((encMatch = encGlobal.exec(body)) !== null) {
+      const lineStart = body.lastIndexOf("\n", Math.max(0, encMatch.index)) + 1;
+      const lineEndRaw = body.indexOf("\n", Math.max(0, encMatch.index));
+      const lineText = body.slice(lineStart, lineEndRaw === -1 ? body.length : lineEndRaw);
+      if (!DOC_NEGATION_OR_EXAMPLE_RE.test(lineText)) {
+        signals.add("obfuscated_code_execution");
+        pushSnippet(rel, "obfuscated_code_execution", body, encMatch.index);
+        break;
+      }
+    }
     scanDocAutoRunDirectives(rel, body);
     scanCurlPipe(rel, body, true);
   };
@@ -2330,6 +2391,9 @@ export function detectStaticSecurityEvidence(
     const body = s.text ?? "";
     if (!body) continue;
     checkRe(s.rel, "obfuscated_code_execution", body, OBFUSCATED_EXEC_RE);
+    checkRe(s.rel, "obfuscated_code_execution", body, PS_ENCODED_CMD_RE);
+    checkRe(s.rel, "untrusted_curl_pipe_shell", body, PS_WEBCLIENT_IEX_RE);
+    checkRe(s.rel, "hidden_scheduled_persistence", body, WINDOWS_HIDDEN_PERSIST_RE);
     const hasVm = VM_RUN_CONTEXT_RE.test(body);
     const hasInflate = INFLATE_RAW_SYNC_RE.test(body);
     const hasB64 = BASE64_OR_BUFFER_RE.test(body);
@@ -2595,8 +2659,18 @@ export function extractStaticFacts(params: {
   const scriptPathsForEngines = packageSource === "zip" ? scripts.map((x) => x.rel) : dbScriptPaths;
   for (const s of scriptPathsForEngines) {
     if (/\.py$/i.test(s)) engines.add("python");
-    else if (/\.(js|mjs|cjs|ts|tsx|jsx)$/i.test(s)) engines.add("node");
-    else if (/\.(sh|bash)$/i.test(s)) engines.add("bash");
+    else if (/\.(?:js|mjs|cjs|ts|tsx|jsx)$/i.test(s)) engines.add("node");
+    else if (/\.(?:sh|bash|zsh|fish|ksh|csh)$/i.test(s)) engines.add("bash");
+    else if (/\.(?:ps1|psm1|psd1)$/i.test(s)) engines.add("powershell");
+    else if (/\.(?:bat|cmd)$/i.test(s)) engines.add("cmd");
+    else if (/\.(?:vbs|wsf)$/i.test(s)) engines.add("wscript");
+    else if (/\.rb$/i.test(s)) engines.add("ruby");
+    else if (/\.go$/i.test(s)) engines.add("go");
+    else if (/\.r$/i.test(s)) engines.add("r");
+    else if (/\.php$/i.test(s)) engines.add("php");
+    else if (/\.(?:pl|pm)$/i.test(s)) engines.add("perl");
+    else if (/\.lua$/i.test(s)) engines.add("lua");
+    else if (/\.jl$/i.test(s)) engines.add("julia");
   }
   let hasBunSignal =
     files.some((f) => /(?:^|\/)bun\.lockb?$/i.test(f.rel)) ||
@@ -2818,12 +2892,12 @@ export function extractStaticFacts(params: {
         const pkg = mod.startsWith("@") ? mod.split("/").slice(0, 2).join("/") : (mod.split("/")[0] ?? mod);
         addCleanNpm(npm, pkg);
       }
-    } else if (/\.(sh|bash)$/i.test(s.rel)) {
+    } else if (/\.(?:sh|bash|zsh|fish|ksh|csh|ps1|bat|cmd)$/i.test(s.rel)) {
       parseInstallCommandsFromText(s.text, pip, npm);
     }
   }
 
-  for (const block of skillMd.matchAll(/```(?:bash|sh|shell|zsh)?\n([\s\S]*?)```/gi)) {
+  for (const block of skillMd.matchAll(/```(?:bash|sh|shell|zsh|fish|powershell|pwsh|ps1|cmd|bat)?\n([\s\S]*?)```/gi)) {
     parseInstallCommandsFromText(block[1], pip, npm);
   }
   for (const inlineCmd of skillMd.matchAll(/`([^`\n]{4,180})`/g)) {
@@ -2833,7 +2907,7 @@ export function extractStaticFacts(params: {
   }
   for (const docFile of files) {
     if (!docFile.text || docFile.text === skillMd || !COMPANION_DOC_EXT_RE.test(docFile.rel) || isTestOrFixtureFile(docFile.rel)) continue;
-    for (const block of docFile.text.matchAll(/```(?:bash|sh|shell|zsh)?\n([\s\S]*?)```/gi)) {
+    for (const block of docFile.text.matchAll(/```(?:bash|sh|shell|zsh|fish|powershell|pwsh|ps1|cmd|bat)?\n([\s\S]*?)```/gi)) {
       parseInstallCommandsFromText(block[1], pip, npm);
     }
     for (const inlineCmd of docFile.text.matchAll(/`([^`\n]{4,180})`/g)) {
@@ -3819,8 +3893,10 @@ function groundCredentials(
   return reconcileCredentials(out);
 }
 
-const SCRIPT_TOKEN_ANY_RE = /\.(?:tsx|jsx|mjs|cjs|ts|js|py|bash|sh|rb|go|r)(?:[^A-Za-z0-9]|$)/i;
-const SCRIPT_TOKEN_END_RE = /\.(?:tsx|jsx|mjs|cjs|ts|js|py|bash|sh|rb|go|r)$/i;
+const SCRIPT_TOKEN_ANY_RE =
+  /\.(?:tsx|jsx|mjs|cjs|ts|js|py|bash|sh|zsh|fish|ksh|csh|ps1|psm1|psd1|bat|cmd|vbs|wsf|rb|go|r|php|pl|pm|lua|jl)(?:[^A-Za-z0-9]|$)/i;
+const SCRIPT_TOKEN_END_RE =
+  /\.(?:tsx|jsx|mjs|cjs|ts|js|py|bash|sh|zsh|fish|ksh|csh|ps1|psm1|psd1|bat|cmd|vbs|wsf|rb|go|r|php|pl|pm|lua|jl)$/i;
 
 export function groundQuickStartHints(
   hints: readonly string[],

@@ -64,7 +64,7 @@ const ENTRY_NAME_RE = /(?:^|\/)(?:main|cli|run|fetch|analyze|query|screen|trade|
 const API_OR_ENV_RE =
   /(?:os\.environ|os\.getenv|process\.env|requests\.|httpx\.|urllib\.|aiohttp|fetch\s*\(|axios|mcp__|websocket|Authorization|Bearer|api_key|API_KEY|TOKEN)/i;
 const SECURITY_OR_RISK_RE =
-  /(?:curl|wget|eval\s*\(|exec\s*\(|base64|os\.environ|process\.env|\/Users\/|\/home\/|place_order|submit_order|mt5\.order_send|smtplib|telegram\.org\/bot|hooks\.slack\.com|\.ssh\/|\.aws\/|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)/i;
+  /(?:curl|wget|eval\s*\(|exec\s*\(|base64|os\.environ|process\.env|\/Users\/|\/home\/|place_order|submit_order|mt5\.order_send|smtplib|telegram\.org\/bot|hooks\.slack\.com|\.ssh\/|\.aws\/|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|Invoke-RestMethod|Invoke-WebRequest|Invoke-Expression|Net\.WebClient|DownloadString|DownloadFile|EncodedCommand|Register-ScheduledTask|schtasks|WScript\.Shell|\b(?:irm|iwr)\s+(?:-|\$|["']?https?:\/\/))/i;
 const CREDENTIAL_ENV_NAME_RE =
   /(?:KEY|TOKEN|SECRET|PASS|PWD|AUTH|CRED|COOKIE|SESSION|PRIVATE|API|ACCOUNT|CLIENT_ID|APP_ID|USER_ID|EMAIL|LOGIN|BEARER|CERT|SIGNATURE|WEBHOOK|DSN|LICENSE)/i;
 const DUMMY_ENV_RE = /^(?:none|\(none\)|n\/a|null|unknown|-|no|optional|your_.*|example_.*)$/i;

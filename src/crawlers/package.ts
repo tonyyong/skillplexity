@@ -13,7 +13,7 @@ export const EXCLUDE_DIRS = [
 ];
 
 export const UNEXPECTED_BINARY_EXTS = new Set([
-  ".exe", ".scr", ".com", ".msi", ".hta", ".vbs", ".pif", ".cpl",
+  ".exe", ".scr", ".com", ".msi", ".hta", ".vbs", ".wsf", ".pif", ".cpl",
 ]);
 
 export const NATIVE_LIBRARY_EXTS = new Set([

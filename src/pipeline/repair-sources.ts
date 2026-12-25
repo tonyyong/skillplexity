@@ -20,7 +20,10 @@ import {
   extractSkillHubPair,
   extractStaticFacts,
   filterUserFacingConfigEnvVars,
+  HARD_STATIC_SECURITY_SIGNALS,
+  hasHardStaticSecuritySignal,
   isLowTrustMirrorUrl,
+  MAX_SECURITY_NOTE_CHARS,
   mergeNullableStars,
   normalizeDataProviders,
   parseIsoTimestampMs,
@@ -71,6 +74,8 @@ export interface StaticFactReconcileSummary {
   updated: number;
   providersAdded: number;
   hostsAdded: number;
+  scriptsReconciled: number;
+  securityEscalated: number;
   namesRepaired: number;
   ftsRefreshed: number;
   usedLocalZips: number;
@@ -1336,6 +1341,8 @@ export function reconcileV4StaticFacts(
     updated: 0,
     providersAdded: 0,
     hostsAdded: 0,
+    scriptsReconciled: 0,
+    securityEscalated: 0,
     namesRepaired: 0,
     ftsRefreshed: 0,
     usedLocalZips: 0,
@@ -1450,18 +1457,31 @@ export function reconcileV4StaticFacts(
     `SELECT o.primary_version_id, o.name, o.summary,
             v.skill_md, v.capabilities, v.expected_input,
             v.credentials, v.config_env_vars,
-            v.data_providers, v.outbound_hosts, v.pipeline_meta
+            v.data_providers, v.outbound_hosts, v.pipeline_meta,
+            v.execution_mode, v.analysis_scope,
+            v.scripts_count, v.script_runtimes, v.implementation_quality,
+            v.security_status, v.security_note
      FROM objects o
      JOIN object_versions v ON v.version_id = o.primary_version_id
      WHERE o.object_id = ?`,
   );
   const updVerStmt = db.prepare(
     `UPDATE object_versions
-     SET data_providers = ?, outbound_hosts = ?, pipeline_meta = ?
+     SET data_providers = ?, outbound_hosts = ?, pipeline_meta = ?,
+         execution_mode = ?, analysis_scope = ?,
+         scripts_count = ?, script_runtimes = ?, implementation_quality = ?,
+         security_status = ?, security_note = ?
      WHERE version_id = ?
        AND data_providers = ?
        AND outbound_hosts = ?
-       AND pipeline_meta = ?`,
+       AND pipeline_meta = ?
+       AND execution_mode = ?
+       AND analysis_scope = ?
+       AND scripts_count = ?
+       AND script_runtimes = ?
+       AND implementation_quality = ?
+       AND security_status = ?
+       AND security_note = ?`,
   );
   const updObjNameStmt = db.prepare(
     "UPDATE objects SET name = ? WHERE object_id = ? AND name = ? AND primary_version_id = ?",
@@ -1476,7 +1496,10 @@ export function reconcileV4StaticFacts(
         `SELECT o.object_id, o.primary_version_id, o.name, o.summary, o.language,
                 v.entry_path, v.root_dir, v.zip_key, v.package_sha256, v.package_source, v.skill_md, v.file_tree,
                 v.capabilities, v.expected_input, v.credentials, v.config_env_vars,
-                v.data_providers, v.outbound_hosts, v.pipeline_meta
+                v.data_providers, v.outbound_hosts, v.pipeline_meta,
+                v.execution_mode, v.analysis_scope,
+                v.scripts_count, v.script_runtimes, v.implementation_quality,
+                v.security_status, v.security_note
          FROM objects o
          JOIN object_versions v ON v.version_id = o.primary_version_id
          WHERE o.object_id IN (${placeholders})
@@ -1502,6 +1525,13 @@ export function reconcileV4StaticFacts(
         data_providers: string;
         outbound_hosts: string;
         pipeline_meta: string;
+        execution_mode: string;
+        analysis_scope: string;
+        scripts_count: number;
+        script_runtimes: string;
+        implementation_quality: string;
+        security_status: string;
+        security_note: string;
       }[];
 
     const pending: {
@@ -1521,11 +1551,27 @@ export function reconcileV4StaticFacts(
       origProvidersJson: string;
       origHostsJson: string;
       origPipelineMeta: string;
+      origExecutionMode: string;
+      origAnalysisScope: string;
+      origScriptsCount: number;
+      origScriptRuntimesJson: string;
+      origImplQuality: string;
+      origSecurityStatus: string;
+      origSecurityNote: string;
       nextProviders: string[];
       nextHosts: string[];
       nextPipelineMeta: string;
+      nextExecutionMode: string;
+      nextAnalysisScope: string;
+      nextScriptsCount: number;
+      nextScriptRuntimesJson: string;
+      nextImplQuality: string;
+      nextSecurityStatus: string;
+      nextSecurityNote: string;
       addedProvidersCount: number;
       addedHostsCount: number;
+      scriptsChanged: boolean;
+      securityEscalated: boolean;
       incompleteZip: boolean;
       skillMd: string;
     }[] = [];
@@ -1612,6 +1658,49 @@ export function reconcileV4StaticFacts(
       );
       const addedHostsCount = nextHosts.filter((h) => !existingHostSet.has(h.toLowerCase())).length;
 
+      const existingRuntimes = parseStringArray(r.script_runtimes);
+      const nextScriptsCount = zipScanComplete
+        ? staticFacts.scriptsCount
+        : Math.max(r.scripts_count, staticFacts.scriptsCount);
+      const nextRuntimes = zipScanComplete
+        ? staticFacts.engines
+        : [...new Set([...existingRuntimes, ...staticFacts.engines])].sort();
+      const nextScriptRuntimesJson = JSON.stringify(nextRuntimes);
+      const discoveredNewScripts = nextScriptsCount > r.scripts_count;
+      const nextExecutionMode = nextScriptsCount > 0 ? "runnable_script" : r.execution_mode;
+      const nextAnalysisScope =
+        r.scripts_count === 0 && nextScriptsCount > 0 && r.analysis_scope === "doc_only"
+          ? "static_scripts_only"
+          : r.analysis_scope;
+      const nextImplQuality =
+        r.scripts_count === 0 && nextScriptsCount > 0 && r.implementation_quality === "no_code"
+          ? "uninspected"
+          : r.implementation_quality;
+      const scriptsChanged =
+        nextScriptsCount !== r.scripts_count ||
+        nextScriptRuntimesJson !== r.script_runtimes ||
+        nextExecutionMode !== r.execution_mode ||
+        nextAnalysisScope !== r.analysis_scope ||
+        nextImplQuality !== r.implementation_quality;
+
+      const hardSignals = staticFacts.securitySignals.filter((s) => HARD_STATIC_SECURITY_SIGNALS.has(s));
+      const hardSecurityEscalated =
+        r.security_status !== "suspicious" && hasHardStaticSecuritySignal(staticFacts.securitySignals);
+      const uninspectedSecurityEscalated =
+        !hardSecurityEscalated && discoveredNewScripts && r.security_status === "clean";
+      const securityEscalated = hardSecurityEscalated || uninspectedSecurityEscalated;
+      const nextSecurityStatus = hardSecurityEscalated
+        ? "suspicious"
+        : uninspectedSecurityEscalated
+          ? "uninspected"
+          : r.security_status;
+      const nextSecurityNote = hardSecurityEscalated
+        ? sanitizeCardText(
+            `Static scanner detected hard security signal(s): ${hardSignals.join(", ")}`,
+            MAX_SECURITY_NOTE_CHARS,
+          )
+        : r.security_note;
+
       const repairedRaw = repairCorruptedSkillName(
         r.name,
         r.skill_md,
@@ -1639,7 +1728,7 @@ export function reconcileV4StaticFacts(
           nextMeta.staticReconcileReason = incompleteReason;
         }
       }
-      if (addedProvidersCount > 0 || addedHostsCount > 0 || nameChanged) {
+      if (addedProvidersCount > 0 || addedHostsCount > 0 || scriptsChanged || securityEscalated || nameChanged) {
         nextMeta.staticReconciledAt = reconciledAt;
       }
 
@@ -1655,6 +1744,8 @@ export function reconcileV4StaticFacts(
         summary.updated += 1;
         summary.providersAdded += addedProvidersCount;
         summary.hostsAdded += addedHostsCount;
+        if (scriptsChanged) summary.scriptsReconciled += 1;
+        if (securityEscalated) summary.securityEscalated += 1;
         if (nameChanged) summary.namesRepaired += 1;
         if (!scanComplete) summary.incompleteZipScans += 1;
         summary.ftsRefreshed += 1;
@@ -1678,11 +1769,27 @@ export function reconcileV4StaticFacts(
         origProvidersJson: r.data_providers,
         origHostsJson: r.outbound_hosts,
         origPipelineMeta: r.pipeline_meta,
+        origExecutionMode: r.execution_mode,
+        origAnalysisScope: r.analysis_scope,
+        origScriptsCount: r.scripts_count,
+        origScriptRuntimesJson: r.script_runtimes,
+        origImplQuality: r.implementation_quality,
+        origSecurityStatus: r.security_status,
+        origSecurityNote: r.security_note,
         nextProviders,
         nextHosts,
         nextPipelineMeta: JSON.stringify(nextMeta),
+        nextExecutionMode,
+        nextAnalysisScope,
+        nextScriptsCount,
+        nextScriptRuntimesJson,
+        nextImplQuality,
+        nextSecurityStatus,
+        nextSecurityNote,
         addedProvidersCount,
         addedHostsCount,
+        scriptsChanged,
+        securityEscalated,
         incompleteZip: !scanComplete,
         skillMd: r.skill_md,
       });
@@ -1707,6 +1814,13 @@ export function reconcileV4StaticFacts(
               data_providers: string;
               outbound_hosts: string;
               pipeline_meta: string;
+              execution_mode: string;
+              analysis_scope: string;
+              scripts_count: number;
+              script_runtimes: string;
+              implementation_quality: string;
+              security_status: string;
+              security_note: string;
             }
           | undefined;
         if (
@@ -1721,7 +1835,14 @@ export function reconcileV4StaticFacts(
           live.config_env_vars !== item.origConfigEnvVarsJson ||
           live.data_providers !== item.origProvidersJson ||
           live.outbound_hosts !== item.origHostsJson ||
-          live.pipeline_meta !== item.origPipelineMeta
+          live.pipeline_meta !== item.origPipelineMeta ||
+          live.execution_mode !== item.origExecutionMode ||
+          live.analysis_scope !== item.origAnalysisScope ||
+          live.scripts_count !== item.origScriptsCount ||
+          live.script_runtimes !== item.origScriptRuntimesJson ||
+          live.implementation_quality !== item.origImplQuality ||
+          live.security_status !== item.origSecurityStatus ||
+          live.security_note !== item.origSecurityNote
         ) {
           summary.skippedConcurrent += 1;
           continue;
@@ -1730,10 +1851,24 @@ export function reconcileV4StaticFacts(
           JSON.stringify(item.nextProviders),
           JSON.stringify(item.nextHosts),
           item.nextPipelineMeta,
+          item.nextExecutionMode,
+          item.nextAnalysisScope,
+          item.nextScriptsCount,
+          item.nextScriptRuntimesJson,
+          item.nextImplQuality,
+          item.nextSecurityStatus,
+          item.nextSecurityNote,
           item.versionId,
           item.origProvidersJson,
           item.origHostsJson,
           item.origPipelineMeta,
+          item.origExecutionMode,
+          item.origAnalysisScope,
+          item.origScriptsCount,
+          item.origScriptRuntimesJson,
+          item.origImplQuality,
+          item.origSecurityStatus,
+          item.origSecurityNote,
         );
         if (Number(res.changes) === 0) {
           summary.skippedConcurrent += 1;
@@ -1760,6 +1895,8 @@ export function reconcileV4StaticFacts(
         summary.updated += 1;
         summary.providersAdded += item.addedProvidersCount;
         summary.hostsAdded += item.addedHostsCount;
+        if (item.scriptsChanged) summary.scriptsReconciled += 1;
+        if (item.securityEscalated) summary.securityEscalated += 1;
         if (item.incompleteZip) summary.incompleteZipScans += 1;
         summary.ftsRefreshed += 1;
       }

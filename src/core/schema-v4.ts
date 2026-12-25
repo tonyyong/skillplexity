@@ -1276,6 +1276,7 @@ interface V4SearchDocRow {
   asset_classes: string;
   investment_philosophy: string;
   data_providers: string;
+  outbound_hosts: string;
   expected_input: string;
   capabilities: string;
   limitations: string;
@@ -1365,6 +1366,7 @@ function buildV4SearchSelectSql(db: DatabaseSync, lean: boolean, keyset: boolean
   const starsExpr = objCols.has("stars") ? "o.stars" : "0 AS stars";
   const philExpr = verCols.has("investment_philosophy") ? "v.investment_philosophy" : `'["Neutral"]'`;
   const expectedInputExpr = verCols.has("expected_input") ? "v.expected_input" : "''";
+  const outboundHostsExpr = verCols.has("outbound_hosts") ? "v.outbound_hosts" : "'[]'";
   const liveTradingExpr = verCols.has("live_trading") ? "v.live_trading" : "'none'";
   const secStatusExpr = verCols.has("security_status") ? "v.security_status" : "'clean'";
   const rowidCol = keyset ? "o.rowid AS row_id, " : "";
@@ -1378,7 +1380,7 @@ function buildV4SearchSelectSql(db: DatabaseSync, lean: boolean, keyset: boolean
               v.published_at, v.root_dir, v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
               ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
               ${philExpr} AS investment_philosophy,
-              v.data_providers, ${expectedInputExpr} AS expected_input, v.capabilities, v.limitations, v.credentials, v.config_env_vars,
+              v.data_providers, ${outboundHostsExpr} AS outbound_hosts, ${expectedInputExpr} AS expected_input, v.capabilities, v.limitations, v.credentials, v.config_env_vars,
               v.skill_md, v.entry_path
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id
@@ -1441,6 +1443,7 @@ function mapV4SearchDocumentRow(
       assetClasses: parseStringArray(r.asset_classes),
       investmentPhilosophy: parseStringArray(r.investment_philosophy),
       dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
+      outboundHosts: parseStringArray(r.outbound_hosts).slice(0, 8),
       tags: [],
       envVars,
       downloads: r.downloads,
@@ -1489,6 +1492,7 @@ function mapV4SearchDocumentRow(
     assetClasses: parseStringArray(r.asset_classes),
     investmentPhilosophy: parseStringArray(r.investment_philosophy),
     dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
+    outboundHosts: parseStringArray(r.outbound_hosts).slice(0, 8),
     tags: [],
     envVars,
     downloads: r.downloads,

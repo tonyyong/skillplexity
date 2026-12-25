@@ -229,7 +229,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
     {
       "name": "inspect_skills",
       "title": "Inspect Skills & Resolve Pre-Install Cards",
-      "description": "Batch-inspect 1..5 objectIds (prefer 2-3) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
+      "description": "Batch-inspect 1..10 objectIds (prefer 2-4) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -244,9 +244,9 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
           "objectIds": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 5,
+            "maxItems": 10,
             "items": { "type": "string", "minLength": 1, "maxLength": 200 },
-            "description": "1..5 canonical objectIds from search_skills (prefer 2-3 per call)."
+            "description": "1..10 canonical objectIds from search_skills (prefer 2-4 per call)."
           },
           "versionId": {
             "type": "string",

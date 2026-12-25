@@ -28,7 +28,7 @@ a:hover { text-decoration: underline; }
   border-bottom: 1px solid var(--border); padding: 11px 24px; }
 .brand { font-weight: 700; font-size: 17px; color: var(--text); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .brand:hover { text-decoration: none; }
-.brand-mark { color: var(--accent); }
+.brand-mark { width: 22px; height: 22px; display: block; flex-shrink: 0; }
 .nav-links { display: flex; align-items: center; gap: 6px; }
 .nav-links a { color: var(--text-dim); font-weight: 500; font-size: 14px; padding: 6px 12px; border-radius: 999px; transition: color .12s, background .12s; white-space: nowrap; }
 .nav-links a:hover { color: var(--text); background: var(--bg-hover); text-decoration: none; }

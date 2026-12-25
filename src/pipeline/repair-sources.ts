@@ -7,6 +7,7 @@ import { resolveV3DbPath } from "../core/db.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import {
   computeObjectStars,
+  ensureV4BrowseCoveringIndexes,
   MAX_OBJECT_NAME_CHARS,
   parseStringArray,
   parseV4Credentials,
@@ -1284,6 +1285,7 @@ export function repairV3Sources(
     if (inTx) {
       db.exec("COMMIT");
       inTx = false;
+      ensureV4BrowseCoveringIndexes(db, { forceAnalyze: true });
     }
     return summary;
   } catch (e) {

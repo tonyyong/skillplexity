@@ -510,6 +510,51 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     const putMcp = await app.request("/mcp", { method: "PUT" });
     expect(putMcp.status).toBe(405);
 
+    const inspectEight = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 215,
+      method: "tools/call",
+      params: {
+        name: "inspect_skills",
+        arguments: {
+          objectIds: [
+            secObjectId,
+            "obj:missing-a",
+            "obj:missing-b",
+            "obj:missing-c",
+            "obj:missing-d",
+            "obj:missing-e",
+            "obj:missing-f",
+            "obj:missing-g",
+          ],
+        },
+      },
+    });
+    expect(inspectEight.status).toBe(200);
+    const inspectEightJson = (await inspectEight.json()) as {
+      error?: { code: number };
+      result?: { isError?: boolean; content?: { text: string }[] };
+    };
+    expect(inspectEightJson.error).toBeUndefined();
+    expect(inspectEightJson.result?.isError).not.toBe(true);
+
+    const inspectEleven = await mcpPost(app, {
+      jsonrpc: "2.0",
+      id: 216,
+      method: "tools/call",
+      params: {
+        name: "inspect_skills",
+        arguments: {
+          objectIds: Array.from({ length: 11 }, (_, i) => `obj:too-many-${i}`),
+        },
+      },
+    });
+    const inspectElevenJson = (await inspectEleven.json()) as {
+      error?: { code: number; message?: string };
+      result?: { isError?: boolean };
+    };
+    expect(inspectElevenJson.error?.code === -32602 || inspectElevenJson.result?.isError === true).toBe(true);
+
     const unknownField = await mcpPost(app, {
       jsonrpc: "2.0",
       id: 22,

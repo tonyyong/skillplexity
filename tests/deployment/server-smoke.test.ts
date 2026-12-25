@@ -210,6 +210,22 @@ describe("deployment smoke tests", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: { pad: "x".repeat(300_000) } }),
     });
     expect(oversized.status).toBe(413);
+
+    const faviconSvg = await fetch(`${baseUrl}/favicon.svg`);
+    expect(faviconSvg.status).toBe(200);
+    expect(faviconSvg.headers.get("content-type")).toContain("image/svg+xml");
+    expect(await faviconSvg.text()).toContain("<svg");
+
+    const faviconIco = await fetch(`${baseUrl}/favicon.ico`);
+    expect(faviconIco.status).toBe(200);
+    expect(faviconIco.headers.get("content-type")).toContain("image/x-icon");
+    const icoBytes = new Uint8Array(await faviconIco.arrayBuffer());
+    expect(Array.from(icoBytes.slice(0, 4))).toEqual([0, 0, 1, 0]);
+
+    const robotsTxt = await fetch(`${baseUrl}/robots.txt`);
+    expect(robotsTxt.status).toBe(200);
+    expect(robotsTxt.headers.get("content-type")).toContain("text/plain");
+    expect(await robotsTxt.text()).toContain("User-agent: *");
   });
 
   it("ships required open-source packaging, docs, and hygiene guarantees", () => {

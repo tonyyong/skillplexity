@@ -635,6 +635,10 @@ const GENERIC_BRAND_STOP_TOKENS = new Set([
   "express", "connect", "bridge", "gateway", "engine", "stack", "suite", "center", "office",
   "desk", "social", "media", "headline", "headlines", "transcript", "transcripts", "standard",
   "custom", "universal", "general", "unified", "integrated", "modern", "classic", "primary",
+  "saas", "software", "edgar", "prediction", "arbitrage", "forensics", "chokepoint",
+  "bottleneck", "industrial", "unit", "economics", "listed", "qualitative", "real",
+  "fixed", "cash", "private", "dark", "order", "power", "grid", "high", "small", "large",
+  "spot", "pair", "mean", "merger", "event", "clean", "nuclear",
 ]);
 
 function isGenericBrandToken(token: string): boolean {
@@ -652,6 +656,34 @@ const PROVIDER_TRAILING_SUFFIX_RE =
 
 const ENV_SERVICE_PREFIX_RE =
   /^([A-Z][A-Z0-9_]{1,40}?)_(?:API_?KEY|API_?SECRET|ACCESS_?KEY(?:_ID)?|SECRET_?ACCESS_?KEY|SECRET_?KEY|APP_?KEY|APP_?SECRET|APP_?ID|CLIENT_?ID|CLIENT_?SECRET|ACCESS_?TOKEN|AUTH_?TOKEN|API_?TOKEN|BEARER_?TOKEN|PRIVATE_?KEY|SIGNING_?KEY|TOKEN|SECRET|KEY|PASSWORD|COOKIE)$/i;
+
+export const MAX_SINGLE_FAMILY_PER_PAGE = 2;
+
+export function deriveNameFamilyKey(doc: Pick<SearchDocumentSummary, "name">): ServiceDiversityKey | null {
+  const rawName = doc.name.trim().replace(/^[`"'[\]()]+|[`"'[\]()]+$/g, "").trim();
+  if (!rawName) return null;
+  const sepMatch = /^([A-Za-z][A-Za-z0-9]{3,24})(?:[\s\-_.:/]+|\s+[—–-]\s+)(.+)$/.exec(rawName);
+  if (sepMatch) {
+    const lead = sepMatch[1].toLowerCase();
+    const rest = sepMatch[2].trim();
+    const restAlpha = rest.replace(/[^A-Za-z0-9\u4e00-\u9fff]+/gu, "");
+    if (
+      !isGenericBrandToken(lead) &&
+      restAlpha.length >= 2 &&
+      !/^v?\d+(?:\.\d+)*$/i.test(rest)
+    ) {
+      return { key: lead, confidence: "brand", matchTerms: [lead] };
+    }
+  }
+  const standaloneMatch = /^([A-Za-z][A-Za-z0-9]{4,24})(?:[\s\-_.]+v?\d+(?:\.\d+)*)?$/i.exec(rawName);
+  if (standaloneMatch) {
+    const lead = standaloneMatch[1].toLowerCase();
+    if (!isGenericBrandToken(lead)) {
+      return { key: lead, confidence: "brand", matchTerms: [lead] };
+    }
+  }
+  return null;
+}
 
 export interface ServiceDiversityKey {
   key: string;
@@ -874,22 +906,7 @@ export function deriveServiceDiversityKey(
     return envCandidate;
   }
 
-  const rawName = doc.name.trim();
-  const brandMatch = /^([A-Za-z][A-Za-z0-9]{3,24})(?:[\s\-_:/]+|\s+[—–-]\s+)(.+)$/.exec(rawName);
-  if (brandMatch) {
-    const lead = brandMatch[1].toLowerCase();
-    const rest = brandMatch[2].trim();
-    const restAlpha = rest.replace(/[^A-Za-z0-9\u4e00-\u9fff]+/gu, "");
-    if (
-      !isGenericBrandToken(lead) &&
-      restAlpha.length >= 2 &&
-      !/^v?\d+(?:\.\d+)*$/i.test(rest)
-    ) {
-      return { key: lead, confidence: "brand", matchTerms: [lead] };
-    }
-  }
-
-  return null;
+  return deriveNameFamilyKey(doc);
 }
 
 export function isServiceExplicitlyRequested(
@@ -921,6 +938,33 @@ export function isServiceExplicitlyRequested(
   return false;
 }
 
+const COMPOUND_GENERIC_SUFFIX_RE =
+  /(?:tools?|feeds?|bots?|apis?|sdks?|clis?|mcps?|hubs?|labs?|apps?|kits?|cloud|data|pro|plus|lite|io|ai)$/i;
+
+function stripCompoundBrandStem(key: string): string {
+  const stripped = key.replace(COMPOUND_GENERIC_SUFFIX_RE, "");
+  return stripped.length >= 4 && !isGenericBrandToken(stripped) ? stripped : key;
+}
+
+function familyAlignsWithRequestedService(
+  fam: Pick<ServiceDiversityKey, "key" | "matchTerms">,
+  svc: Pick<ServiceDiversityKey, "key" | "matchTerms">,
+): boolean {
+  if (serviceKeysAlign(fam, svc)) return true;
+  if (isGenericBrandToken(svc.key)) return false;
+  const famStem = stripCompoundBrandStem(fam.key);
+  const svcStem = stripCompoundBrandStem(svc.key);
+  if (famStem === svcStem && !isGenericBrandToken(famStem)) return true;
+  if (
+    Math.min(famStem.length, svcStem.length) >= 4 &&
+    !isGenericBrandToken(svcStem) &&
+    (famStem.startsWith(svcStem) || svcStem.startsWith(famStem))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function diversifySearchHitsByProvider(
   hits: readonly SearchHit[],
   docsById: ReadonlyMap<string, SearchDocumentSummary>,
@@ -928,25 +972,50 @@ export function diversifySearchHitsByProvider(
   pageSize = 12,
   query = "",
   initialPagePrefix: readonly SearchHit[] = [],
+  maxPerFamily = Math.min(maxPerProvider, MAX_SINGLE_FAMILY_PER_PAGE),
 ): SearchHit[] {
   if (maxPerProvider < 1 || hits.length === 0) return [...hits];
-  if (initialPagePrefix.length === 0 && hits.length <= maxPerProvider) return [...hits];
-  const serviceKeyOf = (hit: SearchHit): string | null => {
+  const effectiveMaxFamily = Math.max(1, Math.min(maxPerProvider, maxPerFamily));
+  if (initialPagePrefix.length === 0 && hits.length <= effectiveMaxFamily) return [...hits];
+  const keysCache = new Map<string, { provider: string | null; family: string | null }>();
+  const keysOf = (hit: SearchHit): { provider: string | null; family: string | null } => {
+    const cached = keysCache.get(hit.objectId);
+    if (cached) return cached;
     const doc = docsById.get(hit.objectId);
-    if (!doc) return null;
+    if (!doc) {
+      const empty = { provider: null, family: null };
+      keysCache.set(hit.objectId, empty);
+      return empty;
+    }
     const svc = deriveServiceDiversityKey(doc);
-    if (!svc) return null;
-    if (query && isServiceExplicitlyRequested(query, svc)) return null;
-    return svc.key;
+    const svcRequested = Boolean(svc && query && isServiceExplicitlyRequested(query, svc));
+    const provider = svc && !svcRequested ? svc.key : null;
+    const fam = deriveNameFamilyKey(doc);
+    const famRequested = Boolean(
+      fam &&
+        query &&
+        (isServiceExplicitlyRequested(query, fam) ||
+          (svcRequested && svc && familyAlignsWithRequestedService(fam, svc))),
+    );
+    const family = fam && !famRequested ? fam.key : null;
+    const resolved = { provider, family };
+    keysCache.set(hit.objectId, resolved);
+    return resolved;
   };
-  const distinctKeys = new Set<string>();
-  let hasUncapped = false;
+  const distinctProviders = new Set<string>();
+  const distinctFamilies = new Set<string>();
+  let hasNoProvider = false;
+  let hasNoFamily = false;
   for (const h of [...initialPagePrefix, ...hits]) {
-    const p = serviceKeyOf(h);
-    if (p) distinctKeys.add(p);
-    else hasUncapped = true;
+    const { provider, family } = keysOf(h);
+    if (provider) distinctProviders.add(provider);
+    else hasNoProvider = true;
+    if (family) distinctFamilies.add(family);
+    else hasNoFamily = true;
   }
-  if (distinctKeys.size === 0 || (distinctKeys.size === 1 && !hasUncapped)) {
+  const providerCanDiversify = distinctProviders.size > 1 || (distinctProviders.size === 1 && hasNoProvider);
+  const familyCanDiversify = distinctFamilies.size > 1 || (distinctFamilies.size === 1 && hasNoFamily);
+  if (!providerCanDiversify && !familyCanDiversify) {
     return [...hits];
   }
   const chunkSize = Math.max(maxPerProvider, pageSize);
@@ -954,36 +1023,55 @@ export function diversifySearchHitsByProvider(
   const out: SearchHit[] = [];
   let isFirstChunk = true;
   while (remaining.length > 0) {
-    const counts = new Map<string, number>();
+    const providerCounts = new Map<string, number>();
+    const familyCounts = new Map<string, number>();
     let targetLen = chunkSize;
     if (isFirstChunk && initialPagePrefix.length > 0) {
       const prefixSlice = initialPagePrefix.slice(-Math.min(initialPagePrefix.length, chunkSize - 1));
       for (const ph of prefixSlice) {
-        const pk = serviceKeyOf(ph);
-        if (pk) counts.set(pk, (counts.get(pk) ?? 0) + 1);
+        const { provider, family } = keysOf(ph);
+        if (provider) providerCounts.set(provider, (providerCounts.get(provider) ?? 0) + 1);
+        if (family) familyCounts.set(family, (familyCounts.get(family) ?? 0) + 1);
       }
       targetLen = Math.max(1, chunkSize - prefixSlice.length);
     }
     isFirstChunk = false;
     const chunk: SearchHit[] = [];
-    const nextRemaining: SearchHit[] = [];
+    let nextRemaining: SearchHit[] = [];
     for (const h of remaining) {
       if (chunk.length >= targetLen) {
         nextRemaining.push(h);
         continue;
       }
-      const p = serviceKeyOf(h);
-      if (!p) {
-        chunk.push(h);
-        continue;
-      }
-      const used = counts.get(p) ?? 0;
-      if (used < maxPerProvider) {
-        counts.set(p, used + 1);
+      const { provider, family } = keysOf(h);
+      const providerFull = provider !== null && (providerCounts.get(provider) ?? 0) >= maxPerProvider;
+      const familyFull = family !== null && (familyCounts.get(family) ?? 0) >= effectiveMaxFamily;
+      if (!providerFull && !familyFull) {
+        if (provider) providerCounts.set(provider, (providerCounts.get(provider) ?? 0) + 1);
+        if (family) familyCounts.set(family, (familyCounts.get(family) ?? 0) + 1);
         chunk.push(h);
       } else {
         nextRemaining.push(h);
       }
+    }
+    if (chunk.length < targetLen && nextRemaining.length > 0) {
+      const stillDeferred: SearchHit[] = [];
+      for (const h of nextRemaining) {
+        if (chunk.length >= targetLen) {
+          stillDeferred.push(h);
+          continue;
+        }
+        const { provider, family } = keysOf(h);
+        const familyFull = family !== null && (familyCounts.get(family) ?? 0) >= effectiveMaxFamily;
+        if (!familyFull) {
+          if (provider) providerCounts.set(provider, (providerCounts.get(provider) ?? 0) + 1);
+          if (family) familyCounts.set(family, (familyCounts.get(family) ?? 0) + 1);
+          chunk.push(h);
+        } else {
+          stillDeferred.push(h);
+        }
+      }
+      nextRemaining = stillDeferred;
     }
     if (chunk.length < targetLen && nextRemaining.length > 0) {
       const need = targetLen - chunk.length;
@@ -2144,6 +2232,8 @@ export class HybridSearchEngine {
     let items: SearchHit[] = [];
     let hasMore = false;
     let verifiedSoFar = 0;
+    let abstained = false;
+    let nearMatches: SearchHit[] | undefined;
 
     const runLocked = async (): Promise<void> => {
       this.pruneHiddenSessionHits(activeSession);
@@ -2247,13 +2337,17 @@ export class HybridSearchEngine {
         page < this.config.maxPage &&
         (activeSession.verified.length > neededEnd ||
           (!activeSession.tailExhausted && activeSession.verified.length >= neededEnd));
+      abstained = items.length === 0 && verifiedSoFar === 0 && (activeSession.tailExhausted || !hasMore);
+      nearMatches =
+        abstained && page === 1 && activeSession.nearMatches.length > 0
+          ? [...activeSession.nearMatches]
+          : undefined;
     };
 
     const nextLock = activeSession.lock.then(runLocked, runLocked);
     activeSession.lock = nextLock.catch(() => undefined);
     await nextLock;
 
-    const abstained = page === 1 && items.length === 0;
     return {
       query: boundedQuery,
       queryLang: activeSession.queryLang,
@@ -2261,7 +2355,7 @@ export class HybridSearchEngine {
       page,
       pageSize,
       items,
-      ...(abstained && activeSession.nearMatches.length > 0 ? { nearMatches: activeSession.nearMatches } : {}),
+      ...(nearMatches ? { nearMatches } : {}),
       hasMore,
       abstained,
       poolSize: activeSession.pool.length,

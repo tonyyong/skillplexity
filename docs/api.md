@@ -278,8 +278,8 @@ Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typica
 | Path | Type | Presence | DB / Engine Source | Purpose (Triage & Clarification) |
 | :--- | :--- | :--- | :--- | :--- |
 | `results[]` | `SearchItem[]` | Always | Stage 2 survivors | Ranked relevant candidates (`[]` when `abstained: true`). |
-| `nearMatches[]` | `SearchItem[]` | Only when `abstained: true` | Top sub-threshold Stage 2 hits (`<= 5`) | Closest partial matches so agents avoid blind re-queries. |
-| `abstentionHint` | `string` | Only when `abstained: true` and `nearMatches` non-empty | Deterministic constant | Instructs the agent to review/inspect `nearMatches` directly. |
+| `nearMatches[]` | `SearchItem[]` | Only when `abstained: true` on page 1 | Top sub-threshold Stage 2 hits (`<= 5`) | Closest partial matches so agents avoid blind re-queries. |
+| `abstentionHint` | `string` | Only when `abstained: true` on page 1 and `nearMatches` non-empty | Deterministic constant | Instructs the agent to review/inspect `nearMatches` directly. |
 | `page`, `hasMore`, `abstained` | `int`, `bool`, `bool` | Always | `HybridSearchEngine` | Pagination & precision-gate status. |
 | `item.objectId` | `string` | Always | `objects.object_id` | Canonical ID passed to `inspect_skills`. |
 | `item.name` | `string` | Always | `objects.name` (cleaned) | Display name. |

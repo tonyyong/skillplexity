@@ -4669,7 +4669,7 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
         versionId: "ver:lean-fenced",
         name: "Alpha Signal",
         summary: "Tracks dealer gamma flip levels for US equities.",
-        skillMd: "```bash\n# Alpha Signal\n```\n# Gamma Monitor\n\n## Flip Levels\nMonitors intraday gamma flips.\n",
+        skillMd: `---\nname: gamma-monitor\ndescription: ${"Long metadata narrative for frontmatter parity. ".repeat(24)}\n---\n\`\`\`bash\n# Alpha Signal\n\`\`\`\n# Gamma Monitor\n\n## Flip Levels\nMonitors intraday gamma flips.\n`,
         downloads: 400,
         stars: 15,
         publishedAt: oldIso,

@@ -1444,7 +1444,11 @@ function loadV4SearchSources(
   return sourcesByObj;
 }
 
-function buildV4SearchSelectSql(db: DatabaseSync, lean: boolean, keyset: boolean): string {
+function buildV4SearchSelectSql(
+  db: DatabaseSync,
+  lean: boolean,
+  keyset: "none" | "first" | "next",
+): string {
   const objCols = getV4TableColumns(db, "objects");
   const verCols = getV4TableColumns(db, "object_versions");
   const starsExpr = objCols.has("stars") ? "o.stars" : "0 AS stars";
@@ -1453,19 +1457,21 @@ function buildV4SearchSelectSql(db: DatabaseSync, lean: boolean, keyset: boolean
   const outboundHostsExpr = verCols.has("outbound_hosts") ? "v.outbound_hosts" : "'[]'";
   const liveTradingExpr = verCols.has("live_trading") ? "v.live_trading" : "'none'";
   const secStatusExpr = verCols.has("security_status") ? "v.security_status" : "'clean'";
-  const rowidCol = keyset ? "o.rowid AS row_id, " : "";
+  const rowidCol = keyset !== "none" ? "o.rowid AS row_id, " : "";
   const whereParts: string[] = [];
-  if (keyset) whereParts.push("(? = 0 OR o.rowid > ?)");
+  if (keyset === "next") whereParts.push("o.rowid > ?");
   if (lean) whereParts.push(visibleV4ObjectWhere(db));
   const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
-  const tail = keyset ? "ORDER BY o.rowid ASC LIMIT ?" : "";
+  const tail = keyset !== "none" ? "ORDER BY o.rowid ASC LIMIT ?" : "";
+
+  const skillMdExpr = lean ? "substr(v.skill_md, 1, 2500) AS skill_md" : "v.skill_md";
 
   return `SELECT ${rowidCol}o.object_id, o.primary_version_id, o.name, o.summary, o.language, o.downloads, ${starsExpr}, o.last_updated, o.embedding,
               v.published_at, v.root_dir, v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
               ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
               ${philExpr} AS investment_philosophy,
               v.data_providers, ${outboundHostsExpr} AS outbound_hosts, ${expectedInputExpr} AS expected_input, v.capabilities, v.limitations, v.credentials, v.config_env_vars,
-              v.skill_md, v.entry_path
+              ${skillMdExpr}, v.entry_path
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id
        ${whereClause}
@@ -1593,21 +1599,24 @@ export function loadV4SearchDocuments(
   const lean = Boolean(opts?.lean);
   const sourcesByObj = loadV4SearchSources(db, lean);
   if (!lean) {
-    const rows = db.prepare(buildV4SearchSelectSql(db, false, false)).all() as unknown as V4SearchDocRow[];
+    const rows = db.prepare(buildV4SearchSelectSql(db, false, "none")).all() as unknown as V4SearchDocRow[];
     return rows.map((r) => mapV4SearchDocumentRow(r, sourcesByObj, false));
   }
-  const stmt = db.prepare(buildV4SearchSelectSql(db, true, true));
+  const firstStmt = db.prepare(buildV4SearchSelectSql(db, true, "first"));
+  const nextStmt = db.prepare(buildV4SearchSelectSql(db, true, "next"));
   const out: SearchDocumentSummary[] = [];
-  let hasCursor = 0;
+  let hasCursor = false;
   let lastRowId = 0;
   const BATCH_SIZE = 500;
   for (;;) {
-    const chunk = stmt.all(hasCursor, lastRowId, BATCH_SIZE) as unknown as V4SearchDocRow[];
+    const chunk = (
+      hasCursor ? nextStmt.all(lastRowId, BATCH_SIZE) : firstStmt.all(BATCH_SIZE)
+    ) as unknown as V4SearchDocRow[];
     if (chunk.length === 0) break;
     for (const r of chunk) {
       out.push(mapV4SearchDocumentRow(r, sourcesByObj, true));
     }
-    hasCursor = 1;
+    hasCursor = true;
     lastRowId = chunk[chunk.length - 1].row_id ?? lastRowId;
     if (chunk.length < BATCH_SIZE) break;
   }
@@ -1621,17 +1630,20 @@ export async function loadV4SearchDocumentsChunked(
   const lean = opts?.lean ?? true;
   const step = Math.max(100, opts?.chunkSize ?? 500);
   const sourcesByObj = loadV4SearchSources(db, lean);
-  const stmt = db.prepare(buildV4SearchSelectSql(db, lean, true));
+  const firstStmt = db.prepare(buildV4SearchSelectSql(db, lean, "first"));
+  const nextStmt = db.prepare(buildV4SearchSelectSql(db, lean, "next"));
   const out: SearchDocumentSummary[] = [];
-  let hasCursor = 0;
+  let hasCursor = false;
   let lastRowId = 0;
   for (;;) {
-    const chunk = stmt.all(hasCursor, lastRowId, step) as unknown as V4SearchDocRow[];
+    const chunk = (
+      hasCursor ? nextStmt.all(lastRowId, step) : firstStmt.all(step)
+    ) as unknown as V4SearchDocRow[];
     if (chunk.length === 0) break;
     for (const r of chunk) {
       out.push(mapV4SearchDocumentRow(r, sourcesByObj, lean));
     }
-    hasCursor = 1;
+    hasCursor = true;
     lastRowId = chunk[chunk.length - 1].row_id ?? lastRowId;
     if (chunk.length < step) break;
     await new Promise<void>((resolve) => setImmediate(resolve));

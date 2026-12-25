@@ -396,6 +396,9 @@ const EN_DICT = {
     required: "required",
     optional: "optional",
     scripts: "scripts",
+    entryDocOnly: "{entry} only",
+    entryDocWithOneCompanion: "{entry} + 1 companion file",
+    entryDocWithCompanions: "{entry} + {n} companion files",
     manifestYes: "with manifest",
     manifestNo: "no manifest",
     noneRequired: "None required",
@@ -414,18 +417,24 @@ const EN_DICT = {
       uninspected: "uninspected (bundled scripts not AI-reviewed — audit code before running)",
       uninspectedPreStrip: "uninspected (bounded pre-strip archive scan or upstream package fetch was incomplete — audit package before running)",
       uninspectedOversizedDocs: "uninspected (oversized companion doc exceeded archive extraction cap; bundled scripts were inspected where present, but full archive was not reviewed)",
+      uninspectedUnfetchedDocs: "uninspected (companion files were not fetched; only {entry} was reviewed — audit full package before installing)",
     },
     implQualities: {
       code_implementation: "code implementation",
       doc_code_mismatch: "doc/code mismatch",
       stub_or_mock: "stub or mock code",
-      no_code: "no bundled code (SKILL.md only)",
+      no_code: "no bundled code ({files})",
+      no_code_with_companions: "no bundled code ({files})",
       uninspected: "uninspected code",
     },
     analysisScopes: {
       static_and_ai: "Static scan + AI review (not runtime-tested)",
       static_scripts_only: "Static file scan only (scripts not AI-reviewed)",
-      doc_only: "SKILL.md only (not runtime-tested)",
+      doc_only: "{entry} only (not runtime-tested)",
+      doc_only_with_companions: "{files} (not runtime-tested)",
+      doc_only_partial_companions: "{entry} + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
+      doc_only_not_text_companions: "{entry} only (companion files are non-text or skipped; not runtime-tested)",
+      doc_only_companions_unfetched: "{entry} only (companion files not fetched; not runtime-tested)",
     },
     mutationScopes: {
       read_only: "read-only",
@@ -673,7 +682,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=115`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=116`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -1543,9 +1552,19 @@ function buildSkillCardMarkdown(card, d) {
   const install = card.install || {};
   const modeLabel = purpose.executionMode ? labelOf("types", purpose.executionMode) : "";
   const dataInputLabel = cl.dataInputs?.[purpose.dataInput] || purpose.dataInput || "";
+  const entryLabel = typeof comp.entryDocName === "string" && comp.entryDocName.trim() ? comp.entryDocName.trim() : "SKILL.md";
+  const companionCount = Number.isInteger(comp.companionFilesCount) && comp.companionFilesCount > 0 ? comp.companionFilesCount : 0;
+  const docFilesText =
+    companionCount === 0
+      ? (cl.entryDocOnly || EN_DICT.card.entryDocOnly).replace("{entry}", entryLabel)
+      : companionCount === 1
+        ? (cl.entryDocWithOneCompanion || EN_DICT.card.entryDocWithOneCompanion).replace("{entry}", entryLabel)
+        : (cl.entryDocWithCompanions || EN_DICT.card.entryDocWithCompanions)
+            .replace("{entry}", entryLabel)
+            .replace("{n}", String(companionCount));
   const scriptInfo =
     comp.scriptsCount === 0
-      ? "SKILL.md"
+      ? docFilesText
       : `${comp.scriptsCount} ${cl.scripts}, ${comp.hasManifest ? cl.manifestYes : cl.manifestNo}`;
   const marketText = (dom.markets || []).map((m) => labelOf("markets", m)).join(", ");
   const assetText = (dom.assetClasses || []).map((a) => labelOf("assets", a)).join(", ");
@@ -1565,12 +1584,36 @@ function buildSkillCardMarkdown(card, d) {
       ? warnings.includes("incomplete_pre_strip_inspection")
         ? cl.securityStatuses?.uninspectedPreStrip || EN_DICT.card.securityStatuses.uninspectedPreStrip
         : warnings.includes("oversized_or_unextracted_docs") && !warnings.includes("oversized_or_unextracted_scripts")
-          ? cl.securityStatuses?.uninspectedOversizedDocs || EN_DICT.card.securityStatuses.uninspectedOversizedDocs
+          ? comp.packageSource === "db_metadata_only"
+            ? (cl.securityStatuses?.uninspectedUnfetchedDocs || EN_DICT.card.securityStatuses.uninspectedUnfetchedDocs).replace("{entry}", entryLabel)
+            : cl.securityStatuses?.uninspectedOversizedDocs || EN_DICT.card.securityStatuses.uninspectedOversizedDocs
           : cl.securityStatuses?.uninspected || secStatus
       : cl.securityStatuses?.[secStatus] || secStatus;
   const implQ = comp.implementationQuality || "no_code";
-  const implText = cl.implQualities?.[implQ] || implQ;
-  const scopeText = cl.analysisScopes?.[comp.analysisScope] || comp.analysisScope || "";
+  const implText =
+    implQ === "no_code"
+      ? (companionCount > 0
+          ? cl.implQualities?.no_code_with_companions || EN_DICT.card.implQualities.no_code_with_companions
+          : cl.implQualities?.no_code || EN_DICT.card.implQualities.no_code
+        ).replace("{files}", docFilesText)
+      : cl.implQualities?.[implQ] || implQ;
+  const hasPartialCompanionDocs =
+    warnings.includes("oversized_or_unextracted_docs") || warnings.includes("incomplete_pre_strip_inspection");
+  const companionCoverage =
+    comp.companionAnalysisCoverage ||
+    (companionCount <= 0 ? "none" : comp.packageSource !== "zip" ? "unfetched" : "partial");
+  const scopeText =
+    comp.analysisScope === "doc_only"
+      ? companionCount <= 0 || companionCoverage === "none"
+        ? (cl.analysisScopes?.doc_only || EN_DICT.card.analysisScopes.doc_only).replace("{entry}", entryLabel)
+        : companionCoverage === "unfetched" || comp.packageSource !== "zip"
+          ? (cl.analysisScopes?.doc_only_companions_unfetched || EN_DICT.card.analysisScopes.doc_only_companions_unfetched).replace("{entry}", entryLabel)
+          : companionCoverage === "not_text"
+            ? (cl.analysisScopes?.doc_only_not_text_companions || EN_DICT.card.analysisScopes.doc_only_not_text_companions).replace("{entry}", entryLabel)
+            : companionCoverage === "full" && !hasPartialCompanionDocs
+              ? (cl.analysisScopes?.doc_only_with_companions || EN_DICT.card.analysisScopes.doc_only_with_companions).replace("{files}", docFilesText)
+              : (cl.analysisScopes?.doc_only_partial_companions || EN_DICT.card.analysisScopes.doc_only_partial_companions).replace("{entry}", entryLabel)
+      : cl.analysisScopes?.[comp.analysisScope] || comp.analysisScope || "";
   const mutText = cl.mutationScopes?.[rt.mutationScope] || rt.mutationScope || "";
   const liveText = cl.liveTradings?.[dom.liveTrading] || dom.liveTrading || "";
   const creds = Array.isArray(rt.credentials) ? rt.credentials : [];

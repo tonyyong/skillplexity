@@ -381,7 +381,7 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 | Section | Rendered Line | DB / Projection Source | Cap / Disclosure Rule |
 | :--- | :--- | :--- | :--- |
 | **Header** | `# Name (\`objectId\`)` + `> summary` (+ live-trading banner) | `objects.{name, object_id, summary}`, `object_versions.live_trading` | `summary <= 260` chars (word-boundary); emits top-line `> **WARNING — LIVE TRADING CAPABILITY**` banner whenever `live_trading === "live_broker_order"` (including `doc_only` guides) |
-| **§1 Capability & Fit** | `Type` | `execution_mode`, `data_input`, `scripts_count`, `has_manifest` | Always shown |
+| **§1 Capability & Fit** | `Type` | `execution_mode`, `data_input`, `scripts_count`, `has_manifest`, derived `companionFilesCount` + `entryDocName` (from `file_tree` and `entry_path`, excluding platform wrappers and counted scripts) | Always shown; renders `<entryDoc> only` vs `<entryDoc> + N companion file(s)` when `scripts_count === 0` |
 | | `Scope` | `markets`, `asset_classes` | Always shown (`Regional / unspecified` when `markets` is `[]`) |
 | | `Investment philosophy` | `investment_philosophy` | Shown only when non-`Neutral` |
 | | `Data sources` / `Snapshot / reference sources (offline)` | `data_providers` (fallback `outbound_hosts` when empty) | Renamed to `Snapshot / reference sources (offline)` when `data_input === "none"`; omits raw hosts when `data_providers` present; omits line when both empty; fallback displays up to `8` hosts + `(+N more)` |
@@ -391,7 +391,7 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 | | `Known limitations` | `limitations` | Up to `3` bullets × `<= 200` chars (word-boundary) |
 | **§2 Trust & Safety** | `Security` / `Security & review` | `security_status` + `security_note` | Consolidated single `Security & review` block on `static_scripts_only` (plus `Confirmed static signals` when non-`unverified`) |
 | | `Implementation` | `implementation_quality` + `doc_code_drift_note` | Omitted on `doc_only` unless `doc_code_mismatch`; omitted on consolidated `static_scripts_only` |
-| | `Analyzed` | `analysis_scope` | Includes single `(not runtime-tested or security-certified)` / `(not runtime-tested)` notice |
+| | `Analyzed` | `analysis_scope`, `package_source`, `warnings`, `pipeline_meta`, derived `companionFilesCount` + `companionAnalysisCoverage` + `entryDocName` | Includes single `(not runtime-tested or security-certified)` / `(not runtime-tested)` notice; for `doc_only`, separates package inventory from reviewed coverage (`full` only for verbatim text-extracted packs, `partial` for sampled/mixed/warned packs, `not_text` for non-text/skipped-only companions such as `LICENSE`/assets, and `unfetched` for `db_metadata_only`) |
 | | `Mutation scope & live trading` | `mutation_scope` + `live_trading` | Shown for `doc_only` and `static_and_ai` (never prints `"bundled scripts not AI-reviewed"`) |
 | | `Caveats` | `warnings` | Omitted when empty |
 | **§3 Requirements & Credentials** | `External API access` | `access_tier` | Always shown `(per docs)` |

@@ -312,7 +312,7 @@ export async function verifyCorpusMatrix(
             });
           }
           if (
-            firstText.includes("SKILL.md only)") &&
+            /(?:^|\n)- \*\*Analyzed\*\*: [^\n]*\(not runtime-tested\)(?:\n|$)/.test(firstText) &&
             firstText.includes("**Mutation scope & live trading**: unverified")
           ) {
             failures.push({

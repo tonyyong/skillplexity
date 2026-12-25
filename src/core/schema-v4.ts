@@ -30,7 +30,9 @@ import {
   resolveTrustedVersionPublishedAt,
   sanitizeQuickStartHint,
   SKILL_CARD_SCHEMA_VERSION,
+  summarizeCompanionFiles,
   SYSTEM_POSIX_ENV_VARS,
+  type CompanionFileInventoryInput,
   type ExternalDependencies,
   type SkillCardAccessTier,
   type SkillCardAnalysisScope,
@@ -935,6 +937,7 @@ export function projectSkillCardFromV4(
   const outboundHosts = parseStringArray(ver.outbound_hosts);
   const fileTreePaths = new Set<string>();
   const fileTreeBasenames = new Set<string>();
+  const fileTreeEntries: CompanionFileInventoryInput[] = [];
   try {
     const parsedTree = JSON.parse(ver.file_tree || "[]") as unknown;
     if (Array.isArray(parsedTree)) {
@@ -945,9 +948,14 @@ export function projectSkillCardFromV4(
             : item && typeof item === "object" && typeof (item as { path?: unknown }).path === "string"
               ? (item as { path: string }).path
               : "";
+        const rawSize =
+          item && typeof item === "object" && typeof (item as { size?: unknown }).size === "number"
+            ? (item as { size: number }).size
+            : undefined;
         const norm = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
         if (!norm) continue;
         fileTreePaths.add(norm);
+        fileTreeEntries.push({ path: norm, size: rawSize });
         const base = path.posix.basename(norm);
         if (base) fileTreeBasenames.add(base);
       }
@@ -979,6 +987,27 @@ export function projectSkillCardFromV4(
           })
           .slice(0, 2);
 
+  const parsedPipelineMeta = (() => {
+    try {
+      const parsed = JSON.parse(ver.pipeline_meta || "{}") as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  })();
+  const packageSource: "zip" | "db_metadata_only" = ver.package_source === "zip" ? "zip" : "db_metadata_only";
+  const companionSummary = summarizeCompanionFiles({
+    entries: fileTreeEntries,
+    entryPath: ver.entry_path,
+    scriptsCount: ver.scripts_count,
+    packageSource,
+    warnings,
+    packMode: typeof parsedPipelineMeta.packMode === "string" ? parsedPipelineMeta.packMode : null,
+    omittedDocsCount:
+      typeof parsedPipelineMeta.omittedDocsCount === "number" ? parsedPipelineMeta.omittedDocsCount : null,
+  });
   const hasManifest = ver.has_manifest === 1;
   const completenessStatus = deriveCompletenessStatus({
     scriptsCount: ver.scripts_count,
@@ -1057,8 +1086,11 @@ export function projectSkillCardFromV4(
     completeness: {
       status: completenessStatus,
       scriptsCount: ver.scripts_count,
+      companionFilesCount: companionSummary.companionFilesCount,
+      companionAnalysisCoverage: companionSummary.companionAnalysisCoverage,
+      ...(companionSummary.entryDocName !== "SKILL.md" ? { entryDocName: companionSummary.entryDocName } : {}),
       hasManifest,
-      packageSource: ver.package_source === "zip" ? "zip" : "db_metadata_only",
+      packageSource,
       securityStatus: secStatus,
       securityNote,
       implementationQuality: normalizedImpl,

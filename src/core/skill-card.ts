@@ -114,6 +114,15 @@ export function normalizeDataInput(raw: unknown): SkillCardDataInput {
   return "none";
 }
 
+export const SKILL_CARD_COMPANION_COVERAGES = [
+  "none",
+  "full",
+  "partial",
+  "not_text",
+  "unfetched",
+] as const;
+export type SkillCardCompanionCoverage = (typeof SKILL_CARD_COMPANION_COVERAGES)[number];
+
 export const SKILL_CARD_COMPLETENESS_STATUSES = [
   "complete",
   "no_manifest_deps_unverified",
@@ -186,6 +195,9 @@ export interface SkillCardStaticFacts {
   scannerVersion: string;
   packageSource: "zip" | "db_metadata_only";
   scriptsCount: number;
+  companionFilesCount?: number;
+  companionAnalysisCoverage?: SkillCardCompanionCoverage;
+  entryDocName?: string;
   scriptsSummary: string[];
   knownScriptPaths?: string[];
   hasManifest: boolean;
@@ -304,6 +316,9 @@ export interface SkillCardV1 {
   completeness: {
     status: SkillCardCompletenessStatus;
     scriptsCount: number;
+    companionFilesCount?: number;
+    companionAnalysisCoverage?: SkillCardCompanionCoverage;
+    entryDocName?: string;
     hasManifest: boolean;
     packageSource: "zip" | "db_metadata_only";
     securityStatus?: SkillCardSecurityStatus;
@@ -381,6 +396,79 @@ const TEXT_EXTS = new Set([
 export const SCRIPT_EXT_RE = /\.(?:py|js|mjs|cjs|ts|tsx|jsx|sh|bash|rb|go|r)$/i;
 const COMPANION_DOC_EXT_RE = /\.(md|txt|rst|prompt)$/i;
 const MANIFEST_RE = /(^|\/)(requirements[^/]*\.txt|pyproject\.toml|package\.json|Pipfile|environment\.ya?ml)$/i;
+export const READ_ZIP_MAX_FILE_BYTES = 512 * 1024;
+export const ONE_MB_PACK_BYTES = 1_000_000;
+const CARD_WRAPPER_BASENAMES = new Set([
+  "_meta.json",
+  "_skillhub_meta.json",
+  "skill-card.md",
+  ".ds_store",
+  "thumbs.db",
+]);
+export const CARD_LOCK_OR_NOISE_RE =
+  /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|Pipfile\.lock|composer\.lock)$|\.min\.(?:js|css)$|\.map$/i;
+
+export function escapeXmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/[\r\n]+/g, " ");
+}
+
+export function escapePromptTagClosers(raw: string): string {
+  return raw
+    .replace(/<\/(file|package_files|static_audit)\b/gi, "<\\/$1")
+    .replace(/<(file|package_files|static_audit)\b/gi, "<\\$1");
+}
+
+export function formatFullVerbatimPackEntry(rel: string, text: string, bytes: number): string {
+  return `<file path="${escapeXmlAttr(rel)}" bytes="${bytes}" full="true">\n${escapePromptTagClosers(text)}\n</file>`;
+}
+
+export function fitsFullVerbatimPack(params: {
+  skillMd: string;
+  entryPath?: string | null;
+  entries: readonly PackageTextEntry[];
+}): boolean {
+  const rawEntries: { rel: string; text: string; bytes: number }[] = [];
+  const seenRel = new Set<string>();
+  const addEntry = (rel: string, text: string): void => {
+    const norm = rel.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!norm || seenRel.has(norm) || CARD_LOCK_OR_NOISE_RE.test(norm)) return;
+    seenRel.add(norm);
+    rawEntries.push({ rel: norm, text, bytes: Buffer.byteLength(text, "utf8") });
+  };
+
+  for (const e of params.entries) {
+    if (e.text === null) continue;
+    addEntry(e.rel, e.text);
+  }
+  const normEntryPath = params.entryPath ? params.entryPath.replace(/\\/g, "/").replace(/^\.\//, "") : "";
+  const entryRel =
+    (normEntryPath ? rawEntries.find((e) => e.rel === normEntryPath)?.rel : undefined) ??
+    rawEntries.find((e) => e.rel === "SKILL.md")?.rel ??
+    rawEntries.find((e) => e.rel.endsWith("/SKILL.md"))?.rel;
+  if (!entryRel && params.skillMd) {
+    addEntry(params.entryPath || "SKILL.md", params.skillMd);
+  }
+
+  let rawTotalBytes = 0;
+  for (const e of rawEntries) {
+    rawTotalBytes += e.bytes;
+    if (rawTotalBytes > ONE_MB_PACK_BYTES) return false;
+  }
+
+  let packedBytes = 0;
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const e = rawEntries[i];
+    if (i > 0) packedBytes += 2;
+    packedBytes += Buffer.byteLength(formatFullVerbatimPackEntry(e.rel, e.text, e.bytes), "utf8");
+    if (packedBytes > ONE_MB_PACK_BYTES) return false;
+  }
+  return true;
+}
 
 const PY_STDLIB = new Set([
   "abc", "argparse", "array", "ast", "asyncio", "atexit", "base64", "binascii", "bisect", "builtins",
@@ -1106,7 +1194,7 @@ function readPackageFromZipInternal(
         );
       };
   const { ok, entries, allArchivePaths, oversizedFiles, exceededTotal } = streamingUnzipBounded(buf, {
-    maxFileBytes: 512 * 1024,
+    maxFileBytes: READ_ZIP_MAX_FILE_BYTES,
     maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
     failOnFileOversize: false,
     ...(fastTextFilter ? { filter: fastTextFilter } : {}),
@@ -1162,10 +1250,9 @@ function readPackageFromZipInternal(
     });
   }
   for (const skipped of oversizedFiles) {
-    if (!SCRIPT_EXT_RE.test(skipped.rawName) && !COMPANION_DOC_EXT_RE.test(skipped.rawName)) continue;
     const rel = scopeRel(skipped.rawName);
     if (!rel || seenRel.has(rel)) continue;
-    if (!isKept(rel) && path.basename(rel) !== "Pipfile") continue;
+    if (!isKept(rel) && path.basename(rel) !== "Pipfile" && path.basename(rel).toLowerCase() !== "bun.lockb") continue;
     seenRel.add(rel);
     out.push({ rel, size: skipped.size, text: null });
   }
@@ -1800,6 +1887,16 @@ export function isValidSkillCardV1(raw: unknown): raw is SkillCardV1 {
     typeof completeness.scriptsCount === "number" &&
     Number.isInteger(completeness.scriptsCount) &&
     completeness.scriptsCount >= 0 &&
+    (completeness.companionFilesCount === undefined ||
+      (typeof completeness.companionFilesCount === "number" &&
+        Number.isInteger(completeness.companionFilesCount) &&
+        completeness.companionFilesCount >= 0)) &&
+    (completeness.companionAnalysisCoverage === undefined ||
+      SKILL_CARD_COMPANION_COVERAGES.includes(
+        completeness.companionAnalysisCoverage as SkillCardCompanionCoverage,
+      )) &&
+    (completeness.entryDocName === undefined ||
+      (typeof completeness.entryDocName === "string" && completeness.entryDocName.length > 0)) &&
     typeof completeness.hasManifest === "boolean" &&
     (completeness.packageSource === "zip" || completeness.packageSource === "db_metadata_only") &&
     SKILL_CARD_IMPL_QUALITIES.includes(completeness.implementationQuality as SkillCardImplQuality) &&
@@ -3166,10 +3263,48 @@ export function extractStaticFacts(params: {
     .split(/\r?\n/)
     .some((line) => ACTIONABLE_DOC_FETCH_WORKFLOW_RE.test(line.replace(NEGATED_FETCHER_PHRASE_RE, " ")));
 
+  const zipInventoryEntries: CompanionFileInventoryInput[] = files.map((f) => ({
+    path: f.rel,
+    size: f.size,
+    text: f.text,
+  }));
+  if (packageSource === "zip" && fileTreeFromDb.length > 0) {
+    const seenZipPaths = new Set(
+      zipInventoryEntries.map((e) => e.path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "")),
+    );
+    for (const dbItem of fileTreeFromDb) {
+      const normDbPath = dbItem.path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+      if (!normDbPath || seenZipPaths.has(normDbPath)) continue;
+      seenZipPaths.add(normDbPath);
+      zipInventoryEntries.push({ path: normDbPath, size: dbItem.size, text: null });
+    }
+  }
+  const fitsVerbatim =
+    packageSource === "zip" &&
+    fitsFullVerbatimPack({
+      skillMd,
+      entryPath: params.entryPath ?? fallbackEntryDocRel,
+      entries: files,
+    });
+  const companionSummary = summarizeCompanionFiles({
+    entries:
+      packageSource === "zip"
+        ? zipInventoryEntries
+        : fileTreeFromDb.map((f) => ({ path: f.path, size: f.size })),
+    entryPath: params.entryPath ?? fallbackEntryDocRel,
+    scriptsCount: effectiveScriptsCount,
+    packageSource,
+    warnings: [...staticWarnings],
+    packMode: packageSource === "zip" ? (fitsVerbatim ? "full_verbatim" : "over_1mb_sampled") : null,
+    hasTextPayloadInfo: packageSource === "zip",
+  });
   const staticFacts: SkillCardStaticFacts = {
     scannerVersion: SKILL_CARD_SCANNER_VERSION,
     packageSource,
     scriptsCount: effectiveScriptsCount,
+    companionFilesCount: companionSummary.companionFilesCount,
+    companionAnalysisCoverage: companionSummary.companionAnalysisCoverage,
+    ...(companionSummary.entryDocName !== "SKILL.md" ? { entryDocName: companionSummary.entryDocName } : {}),
     scriptsSummary:
       packageSource === "zip"
         ? rankedScripts.slice(0, 10).map((s) => `${s.rel} (${s.loc} LOC)`)
@@ -3897,6 +4032,15 @@ export function compileSkillCardV1(
     completeness: {
       status: completenessStatus,
       scriptsCount: staticFacts.scriptsCount,
+      companionFilesCount: staticFacts.companionFilesCount ?? 0,
+      companionAnalysisCoverage:
+        staticFacts.companionAnalysisCoverage ??
+        ((staticFacts.companionFilesCount ?? 0) === 0
+          ? "none"
+          : staticFacts.packageSource !== "zip"
+            ? "unfetched"
+            : "partial"),
+      ...(staticFacts.entryDocName ? { entryDocName: staticFacts.entryDocName } : {}),
       hasManifest: staticFacts.hasManifest,
       packageSource: staticFacts.packageSource,
       securityStatus: resolvedSecurityStatus,
@@ -4879,7 +5023,227 @@ export const WARNING_LABELS: Record<string, string> = {
   secondary_version_uninspected: "secondary version not AI-reviewed",
 };
 
-export function formatUninspectedSecurityReason(warnings: readonly string[]): string {
+function isCardWrapperFile(filePath: string): boolean {
+  const norm = filePath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").toLowerCase();
+  if (!norm) return true;
+  if (
+    norm.startsWith("__macosx/") ||
+    norm.includes("/__macosx/") ||
+    norm.startsWith(".clawhub/") ||
+    norm.includes("/.clawhub/")
+  ) {
+    return true;
+  }
+  const base = norm.split("/").pop() ?? "";
+  return CARD_WRAPPER_BASENAMES.has(base);
+}
+
+export function resolveEntryDocLabel(entryPath?: string | null): string {
+  const raw = (entryPath ?? "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").trim();
+  if (!raw) return "SKILL.md";
+  const base = path.posix.basename(raw);
+  if (!base || base.toLowerCase() === "skill.md") return "SKILL.md";
+  const cleaned = base.replace(/[`|#*_<>[\]()\r\n]/g, "").trim();
+  if (!cleaned || cleaned.length > 60) return "SKILL.md";
+  return cleaned;
+}
+
+export interface CompanionFileInventoryInput {
+  path: string;
+  size?: number;
+  text?: string | null;
+}
+
+export interface CompanionFileSummary {
+  companionFilesCount: number;
+  analyzedCompanionFilesCount: number;
+  companionAnalysisCoverage: SkillCardCompanionCoverage;
+  entryDocName: string;
+}
+
+function isPackableCompanionEntry(entry: CompanionFileInventoryInput, hasTextPayloadInfo: boolean): boolean {
+  if (CARD_LOCK_OR_NOISE_RE.test(entry.path)) return false;
+  if (hasTextPayloadInfo) {
+    return typeof entry.text === "string";
+  }
+  if (isExcludedScopedRelPath(entry.path)) return false;
+  const base = path.posix.basename(entry.path);
+  const ext = path.posix.extname(base).toLowerCase();
+  const isText =
+    (TEXT_EXTS.has(ext) || base === "Pipfile" || base === "Makefile") &&
+    base.toLowerCase() !== "bun.lockb";
+  if (!isText) return false;
+  if (typeof entry.size === "number" && entry.size > READ_ZIP_MAX_FILE_BYTES) return false;
+  return true;
+}
+
+export function summarizeCompanionFiles(params: {
+  entries: readonly CompanionFileInventoryInput[];
+  entryPath?: string | null;
+  scriptsCount: number;
+  packageSource: "zip" | "db_metadata_only";
+  warnings: readonly string[];
+  packMode?: string | null;
+  omittedDocsCount?: number | null;
+  hasTextPayloadInfo?: boolean;
+}): CompanionFileSummary {
+  const entryDocName = resolveEntryDocLabel(params.entryPath);
+  const seen = new Set<string>();
+  const authorEntries: CompanionFileInventoryInput[] = [];
+  for (const item of params.entries) {
+    const norm = item.path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+    if (!norm || isCardWrapperFile(norm) || seen.has(norm)) continue;
+    seen.add(norm);
+    authorEntries.push({ path: norm, size: item.size, text: item.text });
+  }
+  if (authorEntries.length === 0) {
+    return {
+      companionFilesCount: 0,
+      analyzedCompanionFilesCount: 0,
+      companionAnalysisCoverage: "none",
+      entryDocName,
+    };
+  }
+
+  const explicitEntry = (params.entryPath ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .trim();
+  const targetEntry = explicitEntry || "SKILL.md";
+  const targetLower = targetEntry.toLowerCase();
+
+  let entryIdx = authorEntries.findIndex((e) => e.path === targetEntry);
+  if (entryIdx < 0) {
+    entryIdx = authorEntries.findIndex((e) => e.path.endsWith(`/${targetEntry}`));
+  }
+  if (entryIdx < 0) {
+    entryIdx = authorEntries.findIndex((e) => e.path.toLowerCase() === targetLower);
+  }
+  if (entryIdx < 0) {
+    entryIdx = authorEntries.findIndex((e) => e.path.toLowerCase().endsWith(`/${targetLower}`));
+  }
+  if (entryIdx < 0 && (!explicitEntry || targetLower === "skill.md")) {
+    entryIdx = authorEntries.findIndex((e) => {
+      const lower = e.path.toLowerCase();
+      return lower === "skill.md" || lower.endsWith("/skill.md");
+    });
+  }
+
+  const nonEntryEntries = entryIdx >= 0 ? authorEntries.filter((_, idx) => idx !== entryIdx) : authorEntries;
+  const scriptFloor = Math.max(0, params.scriptsCount);
+  const companionFilesCount = Math.max(0, nonEntryEntries.length - scriptFloor);
+  if (companionFilesCount === 0) {
+    return {
+      companionFilesCount: 0,
+      analyzedCompanionFilesCount: 0,
+      companionAnalysisCoverage: "none",
+      entryDocName,
+    };
+  }
+  if (params.packageSource !== "zip") {
+    return {
+      companionFilesCount,
+      analyzedCompanionFilesCount: 0,
+      companionAnalysisCoverage: "unfetched",
+      entryDocName,
+    };
+  }
+
+  const packableTotal = nonEntryEntries.filter((e) =>
+    isPackableCompanionEntry(e, Boolean(params.hasTextPayloadInfo)),
+  ).length;
+  const packableCompanions = Math.min(companionFilesCount, Math.max(0, packableTotal - scriptFloor));
+  if (packableCompanions === 0) {
+    return {
+      companionFilesCount,
+      analyzedCompanionFilesCount: 0,
+      companionAnalysisCoverage: "not_text",
+      entryDocName,
+    };
+  }
+
+  const hasIncompleteWarning =
+    params.warnings.includes("oversized_or_unextracted_docs") ||
+    params.warnings.includes("incomplete_pre_strip_inspection");
+  const hasOmittedDocs = typeof params.omittedDocsCount === "number" && params.omittedDocsCount > 0;
+  const isFullVerbatim = params.packMode === "full_verbatim";
+  if (isFullVerbatim && !hasIncompleteWarning && !hasOmittedDocs && packableCompanions === companionFilesCount) {
+    return {
+      companionFilesCount,
+      analyzedCompanionFilesCount: companionFilesCount,
+      companionAnalysisCoverage: "full",
+      entryDocName,
+    };
+  }
+
+  return {
+    companionFilesCount,
+    analyzedCompanionFilesCount: packableCompanions,
+    companionAnalysisCoverage: "partial",
+    entryDocName,
+  };
+}
+
+export function countCompanionFiles(
+  filePaths: readonly string[],
+  entryPath?: string | null,
+  scriptsCount = 0,
+): number {
+  return summarizeCompanionFiles({
+    entries: filePaths.map((p) => ({ path: p })),
+    entryPath,
+    scriptsCount,
+    packageSource: "zip",
+    warnings: [],
+    packMode: "full_verbatim",
+  }).companionFilesCount;
+}
+
+export function formatCompanionFilesPhrase(count: number): string {
+  return `${count} ${count === 1 ? "companion file" : "companion files"}`;
+}
+
+export function formatDocOnlyAnalysisScope(
+  completeness: Pick<
+    SkillCardV1["completeness"],
+    "companionFilesCount" | "companionAnalysisCoverage" | "entryDocName" | "packageSource" | "warnings"
+  >,
+): string {
+  const entryLabel = resolveEntryDocLabel(completeness.entryDocName);
+  const companions = completeness.companionFilesCount ?? 0;
+  if (companions <= 0) {
+    return `${entryLabel} only (not runtime-tested)`;
+  }
+  const coverage: SkillCardCompanionCoverage =
+    completeness.companionAnalysisCoverage ??
+    (completeness.packageSource !== "zip" ? "unfetched" : "partial");
+  if (coverage === "none") {
+    return `${entryLabel} only (not runtime-tested)`;
+  }
+  if (coverage === "unfetched") {
+    return `${entryLabel} only (companion files not fetched; not runtime-tested)`;
+  }
+  if (coverage === "not_text") {
+    return `${entryLabel} only (companion files are non-text or skipped; not runtime-tested)`;
+  }
+  if (coverage === "full") {
+    const partialWarning =
+      completeness.warnings.includes("oversized_or_unextracted_docs") ||
+      completeness.warnings.includes("incomplete_pre_strip_inspection");
+    if (!partialWarning && completeness.packageSource === "zip") {
+      return `${entryLabel} + ${formatCompanionFilesPhrase(companions)} (not runtime-tested)`;
+    }
+  }
+  return `${entryLabel} + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)`;
+}
+
+export function formatUninspectedSecurityReason(
+  warnings: readonly string[],
+  packageSource?: "zip" | "db_metadata_only",
+  entryDocName?: string | null,
+): string {
+  const entryLabel = resolveEntryDocLabel(entryDocName);
   if (warnings.includes("incomplete_pre_strip_inspection")) {
     return "uninspected (bounded pre-strip archive scan or upstream package fetch was incomplete — audit package before running)";
   }
@@ -4887,6 +5251,9 @@ export function formatUninspectedSecurityReason(warnings: readonly string[]): st
     warnings.includes("oversized_or_unextracted_docs") &&
     !warnings.includes("oversized_or_unextracted_scripts")
   ) {
+    if (packageSource === "db_metadata_only") {
+      return `uninspected (companion files were not fetched; only ${entryLabel} was reviewed — audit full package before installing)`;
+    }
     return "uninspected (oversized companion doc exceeded archive extraction cap; bundled scripts were inspected where present, but full archive was not reviewed)";
   }
   return "uninspected (bundled scripts not AI-reviewed or runtime-tested — audit code before running)";
@@ -4919,9 +5286,13 @@ function sanitizeInlineMeta(raw: string | null | undefined, maxLen = 80): string
 }
 
 export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillCardRenderMeta): string {
+  const entryLabel = resolveEntryDocLabel(card.completeness.entryDocName);
+  const companionCount = card.completeness.companionFilesCount ?? 0;
   const scriptLabel =
     card.completeness.scriptsCount === 0
-      ? "SKILL.md only"
+      ? companionCount > 0
+        ? `${entryLabel} + ${formatCompanionFilesPhrase(companionCount)}`
+        : `${entryLabel} only`
       : `${card.completeness.scriptsCount} ${card.completeness.scriptsCount === 1 ? "script" : "scripts"}, ${card.completeness.hasManifest ? "with dependency manifest" : "no dependency manifest"}`;
   const assetsFormatted = card.domain.finance.assetClasses.map(formatAssetClassLabel).join(", ") || "general";
   const marketsFormatted = card.domain.finance.markets.join(", ") || "Regional / unspecified";
@@ -4980,9 +5351,18 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
     secStatus === "suspicious" && card.completeness.securityNote
       ? `${SECURITY_STATUS_LABELS.suspicious} — ${card.completeness.securityNote}`
       : secStatus === "uninspected"
-        ? formatUninspectedSecurityReason(card.completeness.warnings)
+        ? formatUninspectedSecurityReason(
+            card.completeness.warnings,
+            card.completeness.packageSource,
+            card.completeness.entryDocName,
+          )
         : SECURITY_STATUS_LABELS[secStatus];
-  const implLabel = IMPL_QUALITY_LABELS[card.completeness.implementationQuality];
+  const implLabel =
+    card.completeness.implementationQuality === "no_code"
+      ? companionCount > 0
+        ? `no bundled code (${entryLabel} + ${formatCompanionFilesPhrase(companionCount)})`
+        : `no bundled code (${entryLabel} only)`
+      : IMPL_QUALITY_LABELS[card.completeness.implementationQuality];
   const implLine =
     (card.completeness.implementationQuality === "doc_code_mismatch" ||
       card.completeness.implementationQuality === "stub_or_mock") &&
@@ -5007,7 +5387,11 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
     const reviewLine =
       secStatus === "suspicious"
         ? secLine
-        : formatUninspectedSecurityReason(card.completeness.warnings);
+        : formatUninspectedSecurityReason(
+            card.completeness.warnings,
+            card.completeness.packageSource,
+            card.completeness.entryDocName,
+          );
     lines.push(`- **Security & review**: ${reviewLine}`);
     const confirmedSignals: string[] = [];
     if (card.runtime.mutationScope !== "unverified") {
@@ -5026,7 +5410,11 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
     if (showImplLine) {
       lines.push(`- **Implementation**: ${implLine}`);
     }
-    lines.push(`- **Analyzed**: ${ANALYSIS_SCOPE_LABELS[card.completeness.analysisScope]}`);
+    const analyzedLabel =
+      card.completeness.analysisScope === "doc_only"
+        ? formatDocOnlyAnalysisScope(card.completeness)
+        : ANALYSIS_SCOPE_LABELS[card.completeness.analysisScope];
+    lines.push(`- **Analyzed**: ${analyzedLabel}`);
     lines.push(`- **Mutation scope & live trading**: ${sideText}`);
   }
   if (caveatList.length > 0) {

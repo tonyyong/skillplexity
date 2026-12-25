@@ -332,11 +332,41 @@ describe("repo-wide call-site invariants and docs parity", () => {
       expect(readmeZh, `MCP client ${tabLabel} missing from README.zh-CN.md`).toContain(tabLabel);
     }
     const zhJson = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "web/i18n/zh.json"), "utf8")) as {
-      card: { warningLabels: Record<string, string> };
+      card: {
+        entryDocOnly: string;
+        entryDocWithOneCompanion: string;
+        entryDocWithCompanions: string;
+        securityStatuses: Record<string, string>;
+        implQualities: Record<string, string>;
+        analysisScopes: Record<string, string>;
+        warningLabels: Record<string, string>;
+      };
       types: Record<string, string>;
       investmentPhilosophies: Record<string, string>;
       accessTiers: Record<string, string>;
     };
+    for (const secKey of ["uninspectedPreStrip", "uninspectedOversizedDocs", "uninspectedUnfetchedDocs"]) {
+      expect(webApp, `security status label "${secKey}" missing from web/app.js`).toContain(`${secKey}:`);
+      expect(zhJson.card.securityStatuses[secKey], `ZH security status "${secKey}" missing from web/i18n/zh.json`).toBeTruthy();
+    }
+    for (const cardKey of ["entryDocOnly", "entryDocWithOneCompanion", "entryDocWithCompanions"] as const) {
+      expect(webApp, `card label "${cardKey}" missing from web/app.js`).toContain(`${cardKey}:`);
+      expect(zhJson.card[cardKey], `ZH card label "${cardKey}" missing from web/i18n/zh.json`).toBeTruthy();
+    }
+    for (const implKey of ["no_code", "no_code_with_companions"]) {
+      expect(webApp, `impl quality label "${implKey}" missing from web/app.js`).toContain(`${implKey}:`);
+      expect(zhJson.card.implQualities[implKey], `ZH impl quality "${implKey}" missing from web/i18n/zh.json`).toBeTruthy();
+    }
+    for (const scopeKey of [
+      "doc_only",
+      "doc_only_with_companions",
+      "doc_only_partial_companions",
+      "doc_only_not_text_companions",
+      "doc_only_companions_unfetched",
+    ]) {
+      expect(webApp, `analysis scope label "${scopeKey}" missing from web/app.js`).toContain(`${scopeKey}:`);
+      expect(zhJson.card.analysisScopes[scopeKey], `ZH analysis scope "${scopeKey}" missing from web/i18n/zh.json`).toBeTruthy();
+    }
     for (const warnKey of Object.keys(WARNING_LABELS)) {
       expect(webApp, `warning label "${warnKey}" missing from web/app.js`).toContain(`${warnKey}:`);
       expect(zhJson.card.warningLabels[warnKey], `ZH warning label "${warnKey}" missing from web/i18n/zh.json`).toBeTruthy();

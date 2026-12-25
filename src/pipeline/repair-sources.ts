@@ -55,6 +55,7 @@ export interface SourceRepairSummary {
   authorsFixed: number;
   duplicatesRemoved: number;
   sameRepoDuplicatesRemoved: number;
+  exactDuplicateObjectsMerged: number;
   orphanPrimariesFixed: number;
   mirrorPrimariesDemoted: number;
   primaryFlagsFixed: number;
@@ -97,7 +98,54 @@ export function canonicalizeGitHubUrlPath(rawUrl: string): string | null {
   }
 }
 
-function extractGitHubRepoKey(rawUrl: string): { repoKey: string; targetKey: string; pinned: boolean; pathLen: number; mirrorPenalty: number } | null {
+export const GITHUB_HOSTED_SOURCE_PLATFORMS = new Set([
+  "github",
+  "agentskill",
+  "skillssh",
+  "skillsmp",
+]);
+
+export interface GitHubRepoKeyMeta {
+  repoKey: string;
+  targetKey: string;
+  pinned: boolean;
+  pathLen: number;
+  mirrorPenalty: number;
+}
+
+export interface GitHubSourcePriorityCandidate {
+  installable: boolean;
+  meta: GitHubRepoKeyMeta;
+  fetchedAt: string;
+  downloads: number;
+  id?: number;
+}
+
+export function compareGitHubSourceStructure(
+  a: Pick<GitHubSourcePriorityCandidate, "installable" | "meta">,
+  b: Pick<GitHubSourcePriorityCandidate, "installable" | "meta">,
+): number {
+  if (a.installable !== b.installable) return a.installable ? -1 : 1;
+  if (a.meta.pinned !== b.meta.pinned) return a.meta.pinned ? -1 : 1;
+  if (a.meta.mirrorPenalty !== b.meta.mirrorPenalty) return a.meta.mirrorPenalty - b.meta.mirrorPenalty;
+  return 0;
+}
+
+export function compareGitHubSourcePriority(
+  a: GitHubSourcePriorityCandidate,
+  b: GitHubSourcePriorityCandidate,
+): number {
+  if (a.installable !== b.installable) return a.installable ? -1 : 1;
+  if (a.meta.pinned !== b.meta.pinned) return a.meta.pinned ? -1 : 1;
+  if (a.meta.mirrorPenalty !== b.meta.mirrorPenalty) return a.meta.mirrorPenalty - b.meta.mirrorPenalty;
+  const fetchedCmp = parseIsoTimestampMs(b.fetchedAt) - parseIsoTimestampMs(a.fetchedAt);
+  if (fetchedCmp !== 0) return fetchedCmp;
+  if (a.meta.pathLen !== b.meta.pathLen) return a.meta.pathLen - b.meta.pathLen;
+  if (a.downloads !== b.downloads) return b.downloads - a.downloads;
+  return (a.id ?? 0) - (b.id ?? 0);
+}
+
+export function extractGitHubRepoKey(rawUrl: string): GitHubRepoKeyMeta | null {
   try {
     const targetKey = canonicalGithubTargetKey(rawUrl);
     if (!targetKey) return null;
@@ -356,6 +404,204 @@ function matchesTakedownUrl(rawUrl: string, takedownUrls: ReadonlySet<string>): 
   return false;
 }
 
+export function mergeExactDuplicateV4Objects(db: DatabaseSync, dryRun = false): number {
+  const objCols = new Set(
+    (db.prepare("PRAGMA table_info(objects)").all() as { name: string }[]).map((c) => c.name),
+  );
+  const verCols = new Set(
+    (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
+  );
+  if (
+    !verCols.has("clean_package_sha256") ||
+    !verCols.has("skill_md") ||
+    !verCols.has("security_status") ||
+    !verCols.has("implementation_quality")
+  ) {
+    return 0;
+  }
+
+  const dupKeys = db
+    .prepare(
+      `SELECT v.clean_package_sha256, v.skill_md
+       FROM object_versions v
+       JOIN objects o ON o.primary_version_id = v.version_id
+       WHERE v.is_primary = 1
+         AND v.clean_package_sha256 IS NOT NULL AND v.clean_package_sha256 != ''
+         AND v.skill_md IS NOT NULL AND trim(v.skill_md) != ''
+         AND COALESCE(v.security_status, 'clean') != 'suspicious'
+         AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'
+       GROUP BY v.clean_package_sha256, length(v.skill_md), v.skill_md
+       HAVING count(DISTINCT v.object_id) > 1`,
+    )
+    .all() as { clean_package_sha256: string; skill_md: string }[];
+
+  if (dupKeys.length === 0) return 0;
+
+  const hasStarsCol = objCols.has("stars");
+  const hasInstallsCol = objCols.has("installs");
+  const hasAliasesTable = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_aliases'").get(),
+  );
+  const hasFtsTable = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='objects_fts'").get(),
+  );
+
+  const selectGroupStmt = db.prepare(
+    `SELECT o.object_id, o.primary_version_id, o.downloads,
+            ${hasStarsCol ? "COALESCE(o.stars, 0)" : "0"} AS stars,
+            ${hasInstallsCol ? "COALESCE(o.installs, 0)" : "0"} AS installs,
+            o.source_count, o.first_seen
+     FROM objects o
+     JOIN object_versions v ON v.version_id = o.primary_version_id
+     WHERE v.is_primary = 1
+       AND v.clean_package_sha256 = ?
+       AND v.skill_md = ?
+       AND COALESCE(v.security_status, 'clean') != 'suspicious'
+       AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'`,
+  );
+  const selectObjSrcUrlsStmt = db.prepare("SELECT url FROM object_sources WHERE object_id = ?");
+  const moveSourcesToPrimaryStmt = db.prepare(
+    "UPDATE object_sources SET object_id = ?, version_id = ? WHERE object_id = ? AND (version_id IS NULL OR version_id = ?)",
+  );
+  const moveSourcesKeepVerStmt = db.prepare(
+    "UPDATE object_sources SET object_id = ? WHERE object_id = ? AND version_id = ?",
+  );
+  const selectLoserVersStmt = db.prepare(
+    "SELECT version_id, clean_package_sha256, skill_md FROM object_versions WHERE object_id = ?",
+  );
+  const selectWinnerVersStmt = db.prepare(
+    "SELECT clean_package_sha256, skill_md FROM object_versions WHERE object_id = ?",
+  );
+  const moveSecondaryVerStmt = db.prepare(
+    "UPDATE object_versions SET object_id = ?, is_primary = 0 WHERE version_id = ?",
+  );
+  const deleteVerStmt = db.prepare("DELETE FROM object_versions WHERE version_id = ?");
+  const deleteObjStmt = db.prepare("DELETE FROM objects WHERE object_id = ?");
+  const updateWinnerObjStmt = db.prepare(
+    hasInstallsCol
+      ? "UPDATE objects SET downloads = MAX(downloads, ?), installs = MAX(installs, ?), first_seen = CASE WHEN first_seen = '' OR (? != '' AND ? < first_seen) THEN ? ELSE first_seen END WHERE object_id = ?"
+      : "UPDATE objects SET downloads = MAX(downloads, ?), first_seen = CASE WHEN first_seen = '' OR (? != '' AND ? < first_seen) THEN ? ELSE first_seen END WHERE object_id = ?",
+  );
+  const moveAliasesStmt = hasAliasesTable
+    ? db.prepare("UPDATE skill_aliases SET object_id = ?, version_id = ? WHERE object_id = ?")
+    : null;
+  const insertLoserObjAliasStmt = hasAliasesTable
+    ? db.prepare("INSERT OR IGNORE INTO skill_aliases (skill_id, object_id, version_id) VALUES (?, ?, ?)")
+    : null;
+  const deleteFtsStmt = hasFtsTable
+    ? db.prepare("DELETE FROM objects_fts WHERE object_id = ?")
+    : null;
+
+  let mergedCount = 0;
+  for (const key of dupKeys) {
+    const members = selectGroupStmt.all(key.clean_package_sha256, key.skill_md) as {
+      object_id: string;
+      primary_version_id: string;
+      downloads: number;
+      stars: number;
+      installs: number;
+      source_count: number;
+      first_seen: string;
+    }[];
+    if (members.length < 2) continue;
+
+    const scored = members.map((m) => {
+      const urls = (selectObjSrcUrlsStmt.all(m.object_id) as { url: string }[]).map((r) => r.url);
+      const prov = classifyVersionProvenance(urls);
+      const provRank = prov.isLowTrustMirror ? 0 : prov.isInstalledCopyMirror ? 1 : 2;
+      return { m, provRank };
+    });
+    scored.sort((a, b) => {
+      if (a.provRank !== b.provRank) return b.provRank - a.provRank;
+      if (a.m.stars !== b.m.stars) return b.m.stars - a.m.stars;
+      if (a.m.downloads !== b.m.downloads) return b.m.downloads - a.m.downloads;
+      if (a.m.source_count !== b.m.source_count) return b.m.source_count - a.m.source_count;
+      const fa = a.m.first_seen || "9999";
+      const fb = b.m.first_seen || "9999";
+      if (fa !== fb) return fa < fb ? -1 : 1;
+      return a.m.object_id < b.m.object_id ? -1 : a.m.object_id > b.m.object_id ? 1 : 0;
+    });
+
+    const winner = scored[0].m;
+    const winnerVers = selectWinnerVersStmt.all(winner.object_id) as {
+      clean_package_sha256: string | null;
+      skill_md: string | null;
+    }[];
+    const winnerShas = new Set(
+      winnerVers.map((r) => r.clean_package_sha256).filter((x): x is string => Boolean(x)),
+    );
+    const winnerMdShas = new Set(
+      winnerVers
+        .filter((r) => Boolean(r.skill_md && r.skill_md.trim()))
+        .map((r) => sha256Hex(normalizeForChecksum(r.skill_md ?? ""))),
+    );
+
+    for (let i = 1; i < scored.length; i += 1) {
+      const loser = scored[i].m;
+      mergedCount += 1;
+      if (dryRun) continue;
+
+      const loserVers = selectLoserVersStmt.all(loser.object_id) as {
+        version_id: string;
+        clean_package_sha256: string | null;
+        skill_md: string | null;
+      }[];
+      const movedVerIds = new Set<string>();
+      for (const lv of loserVers) {
+        const isPrimaryDup = lv.version_id === loser.primary_version_id;
+        const lvMdSha = lv.skill_md && lv.skill_md.trim() ? sha256Hex(normalizeForChecksum(lv.skill_md)) : null;
+        const isDistinctSecondary =
+          !isPrimaryDup &&
+          ((lv.clean_package_sha256 && !winnerShas.has(lv.clean_package_sha256)) ||
+            (!lv.clean_package_sha256 && lvMdSha !== null && !winnerMdShas.has(lvMdSha)));
+        if (isDistinctSecondary) {
+          moveSecondaryVerStmt.run(winner.object_id, lv.version_id);
+          moveSourcesKeepVerStmt.run(winner.object_id, loser.object_id, lv.version_id);
+          movedVerIds.add(lv.version_id);
+          if (lv.clean_package_sha256) winnerShas.add(lv.clean_package_sha256);
+          if (lvMdSha) winnerMdShas.add(lvMdSha);
+        }
+      }
+      moveSourcesToPrimaryStmt.run(winner.object_id, winner.primary_version_id, loser.object_id, loser.primary_version_id);
+      for (const lv of loserVers) {
+        if (!movedVerIds.has(lv.version_id)) {
+          moveSourcesToPrimaryStmt.run(winner.object_id, winner.primary_version_id, loser.object_id, lv.version_id);
+          deleteVerStmt.run(lv.version_id);
+        }
+      }
+      if (moveAliasesStmt) {
+        moveAliasesStmt.run(winner.object_id, winner.primary_version_id, loser.object_id);
+      }
+      if (insertLoserObjAliasStmt) {
+        insertLoserObjAliasStmt.run(loser.object_id, winner.object_id, winner.primary_version_id);
+      }
+      if (hasInstallsCol) {
+        updateWinnerObjStmt.run(
+          loser.downloads,
+          loser.installs,
+          loser.first_seen,
+          loser.first_seen,
+          loser.first_seen,
+          winner.object_id,
+        );
+      } else {
+        updateWinnerObjStmt.run(
+          loser.downloads,
+          loser.first_seen,
+          loser.first_seen,
+          loser.first_seen,
+          winner.object_id,
+        );
+      }
+      if (deleteFtsStmt) {
+        deleteFtsStmt.run(loser.object_id);
+      }
+      deleteObjStmt.run(loser.object_id);
+    }
+  }
+  return mergedCount;
+}
+
 export function repairV3Sources(
   db: DatabaseSync,
   opts: {
@@ -372,6 +618,7 @@ export function repairV3Sources(
     inTx = true;
   }
   try {
+    const exactDuplicateObjectsMerged = mergeExactDuplicateV4Objects(db, dryRun);
     const takedownUrls = loadTakedownUrls(db);
     const rows = db
       .prepare(
@@ -400,6 +647,7 @@ export function repairV3Sources(
       authorsFixed: 0,
       duplicatesRemoved: 0,
       sameRepoDuplicatesRemoved: 0,
+      exactDuplicateObjectsMerged,
       orphanPrimariesFixed: 0,
       mirrorPrimariesDemoted: 0,
       primaryFlagsFixed: 0,
@@ -583,12 +831,7 @@ export function repairV3Sources(
       }[]
     >();
     for (const sr of survivingRows) {
-      if (
-        sr.platform !== "github" &&
-        sr.platform !== "agentskill" &&
-        sr.platform !== "skillssh" &&
-        sr.platform !== "skillsmp"
-      ) {
+      if (!GITHUB_HOSTED_SOURCE_PLATFORMS.has(sr.platform)) {
         continue;
       }
       const meta = extractGitHubRepoKey(sr.url);
@@ -608,16 +851,12 @@ export function repairV3Sources(
 
     for (const list of ghGroups.values()) {
       if (list.length <= 1) continue;
-      list.sort((a, b) => {
-        if (a.installable !== b.installable) return a.installable ? -1 : 1;
-        if (a.meta.pinned !== b.meta.pinned) return a.meta.pinned ? -1 : 1;
-        if (a.meta.mirrorPenalty !== b.meta.mirrorPenalty) return a.meta.mirrorPenalty - b.meta.mirrorPenalty;
-        const fetchedCmp = parseIsoTimestampMs(b.row.fetchedAt) - parseIsoTimestampMs(a.row.fetchedAt);
-        if (fetchedCmp !== 0) return fetchedCmp;
-        if (a.meta.pathLen !== b.meta.pathLen) return a.meta.pathLen - b.meta.pathLen;
-        if (a.row.downloads !== b.row.downloads) return b.row.downloads - a.row.downloads;
-        return a.row.id - b.row.id;
-      });
+      list.sort((a, b) =>
+        compareGitHubSourcePriority(
+          { installable: a.installable, meta: a.meta, fetchedAt: a.row.fetchedAt, downloads: a.row.downloads, id: a.row.id },
+          { installable: b.installable, meta: b.meta, fetchedAt: b.row.fetchedAt, downloads: b.row.downloads, id: b.row.id },
+        ),
+      );
       for (let i = 1; i < list.length; i += 1) {
         const loser = list[i].row;
         deleteIds.add(loser.id);
@@ -1079,6 +1318,7 @@ export function reconcileV4StaticFacts(
   opts: {
     dryRun?: boolean;
     force?: boolean;
+    retryIncomplete?: boolean;
     packagesDir?: string;
     batchSize?: number;
     onBeforeWriteBatch?: () => void;
@@ -1086,6 +1326,7 @@ export function reconcileV4StaticFacts(
 ): StaticFactReconcileSummary {
   const dryRun = opts.dryRun ?? false;
   const force = opts.force ?? false;
+  const retryIncomplete = opts.retryIncomplete ?? false;
   const batchSize = Math.max(50, opts.batchSize ?? 500);
   const summary: StaticFactReconcileSummary = {
     scannerVersion: SKILL_CARD_SCANNER_VERSION,
@@ -1127,23 +1368,44 @@ export function reconcileV4StaticFacts(
            WHERE v.skill_md IS NOT NULL AND trim(v.skill_md) != ''
              AND (NOT json_valid(v.pipeline_meta) OR COALESCE(json_extract(v.pipeline_meta, '$.syntheticDemo'), 0) != 1)
            ORDER BY o.rowid ASC`
-        : `SELECT o.object_id, o.primary_version_id
-           FROM objects o
-           JOIN object_versions v ON v.version_id = o.primary_version_id
-           WHERE v.skill_md IS NOT NULL AND trim(v.skill_md) != ''
-             AND (
-               NOT json_valid(v.pipeline_meta)
-               OR (
-                 COALESCE(json_extract(v.pipeline_meta, '$.syntheticDemo'), 0) != 1
-                 AND (
-                   COALESCE(json_extract(v.pipeline_meta, '$.scannerVersion'), '') != ?
-                   OR json_extract(v.pipeline_meta, '$.staticReconcileIncomplete') IN (1, 'true')
+        : retryIncomplete
+          ? `SELECT o.object_id, o.primary_version_id
+             FROM objects o
+             JOIN object_versions v ON v.version_id = o.primary_version_id
+             WHERE v.skill_md IS NOT NULL AND trim(v.skill_md) != ''
+               AND (
+                 NOT json_valid(v.pipeline_meta)
+                 OR (
+                   COALESCE(json_extract(v.pipeline_meta, '$.syntheticDemo'), 0) != 1
+                   AND (
+                     COALESCE(json_extract(v.pipeline_meta, '$.scannerVersion'), '') != ?
+                     OR json_extract(v.pipeline_meta, '$.staticReconcileIncomplete') IN (1, 'true')
+                   )
                  )
                )
-             )
-           ORDER BY o.rowid ASC`,
+             ORDER BY o.rowid ASC`
+          : `SELECT o.object_id, o.primary_version_id
+             FROM objects o
+             JOIN object_versions v ON v.version_id = o.primary_version_id
+             WHERE v.skill_md IS NOT NULL AND trim(v.skill_md) != ''
+               AND (
+                 NOT json_valid(v.pipeline_meta)
+                 OR (
+                   COALESCE(json_extract(v.pipeline_meta, '$.syntheticDemo'), 0) != 1
+                   AND (
+                     COALESCE(json_extract(v.pipeline_meta, '$.scannerVersion'), '') != ?
+                     OR json_extract(v.pipeline_meta, '$.staticReconcileIncomplete') IN (1, 'true')
+                   )
+                   AND NOT (
+                     json_extract(v.pipeline_meta, '$.staticReconcileIncomplete') IN (1, 'true')
+                     AND COALESCE(json_extract(v.pipeline_meta, '$.staticReconcilePartialVersion'), '') = ?
+                     AND COALESCE(json_extract(v.pipeline_meta, '$.staticReconcileReason'), '') = 'oversized_zip_entries'
+                   )
+                 )
+               )
+             ORDER BY o.rowid ASC`,
     )
-    .all(...(force ? [] : [SKILL_CARD_SCANNER_VERSION])) as {
+    .all(...(force ? [] : retryIncomplete ? [SKILL_CARD_SCANNER_VERSION] : [SKILL_CARD_SCANNER_VERSION, SKILL_CARD_SCANNER_VERSION])) as {
       object_id: string;
       primary_version_id: string;
     }[];
@@ -1210,7 +1472,7 @@ export function reconcileV4StaticFacts(
     const chunk = db
       .prepare(
         `SELECT o.object_id, o.primary_version_id, o.name, o.summary, o.language,
-                v.entry_path, v.root_dir, v.zip_key, v.package_sha256, v.skill_md, v.file_tree,
+                v.entry_path, v.root_dir, v.zip_key, v.package_sha256, v.package_source, v.skill_md, v.file_tree,
                 v.capabilities, v.expected_input, v.credentials, v.config_env_vars,
                 v.data_providers, v.outbound_hosts, v.pipeline_meta
          FROM objects o
@@ -1228,6 +1490,7 @@ export function reconcileV4StaticFacts(
         root_dir: string;
         zip_key: string | null;
         package_sha256: string | null;
+        package_source: string | null;
         skill_md: string;
         file_tree: string;
         capabilities: string;
@@ -1289,10 +1552,13 @@ export function reconcileV4StaticFacts(
         }
       } catch {
       }
-      const requiresLocalZip = hasCompanionFiles && Boolean(r.zip_key);
-      const resolvedZip = requiresLocalZip ? resolvePackageZipFile(r.zip_key, pkgDirRaw) : null;
+      const hasZipPackageSource = r.package_source === "zip";
+      const requiresLocalZip = hasZipPackageSource && hasCompanionFiles && Boolean(r.zip_key);
+      const tryLocalZip = hasCompanionFiles && Boolean(r.zip_key);
+      const resolvedZip = tryLocalZip ? resolvePackageZipFile(r.zip_key, pkgDirRaw) : null;
       let zipEntries: PackageTextEntry[] | null = null;
       let zipScanComplete = false;
+      let incompleteReason: string | null = null;
       if (resolvedZip) {
         const expectedSkillMdSha = r.package_sha256 ? null : sha256Hex(normalizeForChecksum(r.skill_md));
         const zipRes = readPackageForStaticReconcile(resolvedZip, {
@@ -1307,6 +1573,20 @@ export function reconcileV4StaticFacts(
           summary.usedLocalZips += 1;
         }
         zipScanComplete = zipRes.complete;
+        if (!zipScanComplete) {
+          const unextractedRels = new Set(
+            (zipRes.textEntries ?? []).filter((e) => e.text === null).map((e) => e.rel),
+          );
+          const trulyMissing = zipRes.missingExpectedPaths.filter((p) => !unextractedRels.has(p));
+          if (!zipRes.archiveOk) incompleteReason = "archive_unreadable";
+          else if (!zipRes.integrityOk) incompleteReason = "zip_integrity_mismatch";
+          else if (zipRes.exceededTotal) incompleteReason = "exceeded_total_bytes";
+          else if (trulyMissing.length > 0) incompleteReason = "missing_expected_paths";
+          else if (zipRes.hasUnextractedTextEntries) incompleteReason = "oversized_zip_entries";
+          else incompleteReason = "incomplete_zip";
+        }
+      } else if (requiresLocalZip) {
+        incompleteReason = "missing_local_zip";
       }
       const scanComplete = !requiresLocalZip || zipScanComplete;
 
@@ -1349,9 +1629,13 @@ export function reconcileV4StaticFacts(
         nextMeta.scannerVersion = SKILL_CARD_SCANNER_VERSION;
         delete nextMeta.staticReconcileIncomplete;
         delete nextMeta.staticReconcilePartialVersion;
+        delete nextMeta.staticReconcileReason;
       } else {
         nextMeta.staticReconcileIncomplete = true;
         nextMeta.staticReconcilePartialVersion = SKILL_CARD_SCANNER_VERSION;
+        if (incompleteReason) {
+          nextMeta.staticReconcileReason = incompleteReason;
+        }
       }
       if (addedProvidersCount > 0 || addedHostsCount > 0 || nameChanged) {
         nextMeta.staticReconciledAt = reconciledAt;
@@ -1845,6 +2129,7 @@ async function main() {
   const pinGithub = process.argv.includes("--pin-github");
   const reconcileStatic = process.argv.includes("--reconcile-static");
   const forceStatic = process.argv.includes("--force-static");
+  const retryIncomplete = process.argv.includes("--retry-incomplete");
 
   const db = dryRun ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
   if (!dryRun) {
@@ -1864,8 +2149,8 @@ async function main() {
     }
     const summary = repairV3Sources(db, { dryRun, clawhubHandles, skillhubNamespaces, pinnedGithubUrls });
     const staticReconcile =
-      reconcileStatic || forceStatic
-        ? reconcileV4StaticFacts(db, { dryRun, force: forceStatic })
+      reconcileStatic || forceStatic || retryIncomplete
+        ? reconcileV4StaticFacts(db, { dryRun, force: forceStatic, retryIncomplete })
         : undefined;
     console.log(
       JSON.stringify({ dbPath, dryRun, ...summary, ...(staticReconcile ? { staticReconcile } : {}) }, null, 2),

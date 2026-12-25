@@ -170,6 +170,7 @@ npm run typecheck
 npm run lint
 npm run audit
 npm run audit-db          # 全库 SQLite 数据一致性门禁
+npm run bench:search      # 搜索质量与延迟回归基准（FTS5 或混合检索）
 npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
 npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机，中英双语）
 ```

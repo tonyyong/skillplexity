@@ -819,6 +819,24 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     const copyPath = path.join(tmpDir, "demo-src.db");
     const pubOutPath = path.join(tmpDir, "demo-public.db");
     fs.copyFileSync(DEMO_DB_PATH, copyPath);
+    const seedSrcDb = new DatabaseSync(copyPath);
+    const sampleVers = seedSrcDb.prepare("SELECT version_id FROM object_versions LIMIT 2").all() as { version_id: string }[];
+    seedSrcDb
+      .prepare("UPDATE object_versions SET pipeline_meta = ? WHERE version_id = ?")
+      .run(
+        JSON.stringify({
+          scannerVersion: "access-scanner@5.10",
+          provider: "glm",
+          llmModel: "glm-5.3-flash",
+          packMode: "full_verbatim",
+          omittedDocsCount: 0,
+        }),
+        sampleVers[0].version_id,
+      );
+    seedSrcDb
+      .prepare("UPDATE object_versions SET pipeline_meta = ? WHERE version_id = ?")
+      .run("{bad-json", sampleVers[1].version_id);
+    seedSrcDb.close();
 
     exportPublicIndexDb(copyPath, pubOutPath, false, { skipAudit: true });
     const pubDb = new DatabaseSync(pubOutPath, { readOnly: true });
@@ -830,8 +848,25 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     const excluded = (pubDb.prepare("SELECT count(*) AS c FROM excluded_fingerprints").get() as { c: number }).c;
     const totalObjs = (pubDb.prepare("SELECT count(*) AS c FROM objects").get() as { c: number }).c;
     if (verCols.has("pipeline_meta")) {
-      const nonEmptyMeta = (pubDb.prepare("SELECT count(*) AS c FROM object_versions WHERE pipeline_meta != '{}'").get() as { c: number }).c;
-      expect(nonEmptyMeta).toBe(0);
+      const allowedPublicMetaKeys = new Set(["packMode", "omittedDocsCount"]);
+      const pubMetaRows = pubDb.prepare("SELECT pipeline_meta FROM object_versions").all() as { pipeline_meta: string }[];
+      for (const r of pubMetaRows) {
+        const parsed = JSON.parse(r.pipeline_meta) as Record<string, unknown>;
+        for (const k of Object.keys(parsed)) {
+          expect(allowedPublicMetaKeys.has(k), `unexpected public pipeline_meta key "${k}"`).toBe(true);
+        }
+      }
+      const exportedSample = pubDb
+        .prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = ?")
+        .get(sampleVers[0].version_id) as { pipeline_meta: string };
+      expect(JSON.parse(exportedSample.pipeline_meta)).toEqual({
+        packMode: "full_verbatim",
+        omittedDocsCount: 0,
+      });
+      const exportedMalformed = pubDb
+        .prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = ?")
+        .get(sampleVers[1].version_id) as { pipeline_meta: string };
+      expect(JSON.parse(exportedMalformed.pipeline_meta)).toEqual({});
     }
     pubDb.close();
 
@@ -3820,6 +3855,41 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(mcpSus).toContain("- **Side effects**: Unverified \u00b7 live broker/exchange orders");
     expect(webSusEn).toContain("- **Side effects**: Unverified \u00b7 live broker/exchange orders");
     expect(webSusZh).toContain("- **\u526f\u4f5c\u7528\u4e0e\u4ea4\u6613**: \u672a\u9a8c\u8bc1 \u00b7 \u652f\u6301\u5b9e\u76d8\u4e0b\u5355");
+
+    const webParityEdgeCard: SkillCardV1 = {
+      ...singleRefCard,
+      purpose: {
+        ...singleRefCard.purpose,
+        dataInput: "none",
+      },
+      domain: {
+        ...singleRefCard.domain,
+        finance: {
+          ...singleRefCard.domain.finance,
+          dataProviders: [],
+        },
+      },
+      runtime: {
+        ...singleRefCard.runtime,
+        accessTier: "free_with_key",
+        credentials: [],
+        outboundHosts: Array.from({ length: 10 }, (_, i) => `api${i}.example.com`),
+        packageDependencies: {
+          hasManifest: false,
+          pip: Array.from({ length: 22 }, (_, i) => `pkg${i}`),
+          npm: [],
+          systemRequirements: [],
+        },
+      },
+    };
+    const webParityEn = renderWebCard(webParityEdgeCard, enDict);
+    expect(webParityEn).toContain("- **Snapshot / reference sources (offline)**: api0.example.com");
+    expect(webParityEn).toContain("(+2 more)");
+    expect(webParityEn).toContain("No credential env var named statically");
+    const webParityZh = renderWebCard(webParityEdgeCard, zhDict);
+    expect(webParityZh).toContain("- **\u79bb\u7ebf\u53c2\u8003/\u5feb\u7167\u6765\u6e90**: api0.example.com");
+    expect(webParityZh).toContain("\uff08\u53e6\u6709 2 \u9879\uff09");
+    expect(webParityZh).toContain("\u9759\u6001\u626b\u63cf\u672a\u53d1\u73b0\u660e\u786e\u73af\u5883\u53d8\u91cf\u540d");
   });
 
   it("recognizes PowerShell, batch, WSH, and multi-language host scripts with accurate runtimes and security signals", () => {

@@ -92,7 +92,7 @@ sequenceDiagram
 
   U->>S: GET /api/objects/search?q=...&market=...&accessTier=...&page=1
   alt Empty query (Browse Mode)
-    S->>SQL: Visible ID scan + 500-ID chunk hydration + in-memory filter & sort (downloads / recent)
+    S->>SQL: Covering-index SQL LIMIT/OFFSET (idx_v4_objects_browse_dl + idx_v4_versions_browse_cover) + single-page hydration (<= 100 IDs)
     SQL-->>S: Exact total + Page rows
     S-->>U: 200 JSON (mode: browse)
   else Keyword / Semantic Query (Hybrid Mode)

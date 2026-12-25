@@ -66,7 +66,7 @@ const INSPECT_SKILLS_INPUT_SCHEMA = z
       .array(z.string().trim().min(1).max(200))
       .min(1)
       .max(10)
-      .describe("1..10 canonical objectIds from search_skills (prefer 2-4 per call)."),
+      .describe("1..10 canonical 'obj:...' IDs from search_skills (exact param name: objectIds; prefer 2-4 per call)."),
     versionId: z
       .string()
       .trim()
@@ -75,10 +75,13 @@ const INSPECT_SKILLS_INPUT_SCHEMA = z
       .optional()
       .describe("Optional specific versionId (single objectId only)."),
     agent: z
-      .enum(SUPPORTED_AGENTS)
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
       .optional()
       .describe(
-        `Your host agent id (${SUPPORTED_AGENTS.join(", ")}) for tailored install commands and skills directory.`,
+        "Optional host agent id (e.g. codex, claude-code, cursor, openclaw, windsurf) for tailored install flags; omit or pass any other agent for universal install commands.",
       ),
   })
   .strict();
@@ -400,7 +403,7 @@ function createPerRequestServer(
     {
       title: "Inspect Skills & Resolve Pre-Install Cards",
       description:
-        "Batch-inspect 1..10 objectIds (prefer 2-4) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
+        "Batch-inspect 1..10 skills via objectIds (obj:...; prefer 2-4) and optional host agent id (omit or pass any agent for universal install commands). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
       inputSchema: INSPECT_SKILLS_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
@@ -411,7 +414,11 @@ function createPerRequestServer(
     },
     (args) => {
       const t0 = Date.now();
-      const agent: TargetAgent | null = args.agent ?? null;
+      const rawAgent = args.agent?.trim() || null;
+      const agent: TargetAgent | null =
+        rawAgent && (SUPPORTED_AGENTS as readonly string[]).includes(rawAgent)
+          ? (rawAgent as TargetAgent)
+          : null;
       const uniqueIds = [...new Set(args.objectIds)];
       if (args.versionId && uniqueIds.length > 1) {
         onToolEmitted();

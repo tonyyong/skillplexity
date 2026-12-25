@@ -1873,6 +1873,7 @@ export async function syncIncrementalObjects(opts: {
   if (candidates.length === 0) {
     const integrityRepair = repairV3Sources(db);
     const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+    if (staticReconcile.updated > 0) db.exec("ANALYZE");
     const integrityAudit = auditV3Db(db);
     const corpusAfter = countVisibleV4Objects(db);
     const rawCorpusAfter = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
@@ -3240,6 +3241,7 @@ export async function syncIncrementalObjects(opts: {
 
   const integrityRepair = repairV3Sources(db);
   const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+  if (staticReconcile.updated > 0) db.exec("ANALYZE");
   const integrityAudit = auditV3Db(db);
   if (!integrityAudit.ok) {
     console.warn(

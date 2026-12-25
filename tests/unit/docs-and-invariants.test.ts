@@ -342,6 +342,10 @@ describe("repo-wide call-site invariants and docs parity", () => {
     }
     const zhJson = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "web/i18n/zh.json"), "utf8")) as {
       card: {
+        dataSourcesOffline: string;
+        credsNonFreeStaticMissing: string;
+        moreCount: string;
+        liveTradingBanner: string;
         securityAndReview: string;
         codeCheck: string;
         review: string;
@@ -360,10 +364,25 @@ describe("repo-wide call-site invariants and docs parity", () => {
         reviewTemplates: Record<string, string>;
         warningLabels: Record<string, string>;
       };
+      connect: {
+        mcpNotes: Record<string, string>;
+        toolGetDesc: string;
+      };
       types: Record<string, string>;
       investmentPhilosophies: Record<string, string>;
       accessTiers: Record<string, string>;
     };
+    expect(webApp).toContain("Batch-inspect 1-10 skills");
+    expect(webApp).not.toContain("Batch-inspect 1-5 skills");
+    expect(zhJson.connect.toolGetDesc).toContain("1\u201310");
+    expect(zhJson.connect.toolGetDesc).not.toContain("1\u20135");
+    for (const mcpTab of ["claude-code", "codex", "json", "gemini-cli", "opencode"]) {
+      expect(webApp, `EN mcpNote "${mcpTab}" missing from web/app.js`).toContain(mcpTab);
+      expect(zhJson.connect.mcpNotes[mcpTab], `ZH mcpNote "${mcpTab}" missing from web/i18n/zh.json`).toBeTruthy();
+    }
+    expect(webApp).toContain("~/.gemini/settings.json");
+    expect(webApp).toContain("trust: true");
+    expect(webApp).not.toContain("gemini mcp add --transport http");
     for (const secKey of [
       "clean",
       "suspicious",
@@ -380,6 +399,10 @@ describe("repo-wide call-site invariants and docs parity", () => {
       expect(zhJson.card.securityStatuses[secKey], `ZH security status "${secKey}" missing from web/i18n/zh.json`).toBeTruthy();
     }
     for (const cardKey of [
+      "dataSourcesOffline",
+      "credsNonFreeStaticMissing",
+      "moreCount",
+      "liveTradingBanner",
       "securityAndReview",
       "codeCheck",
       "review",

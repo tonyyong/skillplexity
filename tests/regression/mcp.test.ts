@@ -779,6 +779,31 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       expect(inspectJson.result?.structuredContent).toBeUndefined();
       expect(inspectJson.result?.content?.[0]?.text ?? "").not.toContain("stale-mirror.example");
 
+      const unlistedAgentRes = await mcpHandler(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 32,
+            method: "tools/call",
+            params: {
+              name: "inspect_skills",
+              arguments: { objectIds: [secObjectId], agent: "cline" },
+            },
+          }),
+        }),
+      );
+      expect(unlistedAgentRes.status).toBe(200);
+      const unlistedAgentJson = (await unlistedAgentRes.json()) as {
+        error?: unknown;
+        result?: { content?: { text: string }[] };
+      };
+      expect(unlistedAgentJson.error).toBeUndefined();
+      const unlistedAgentText = unlistedAgentJson.result?.content?.[0]?.text ?? "";
+      expect(unlistedAgentText).toContain("## 4. Install & Source");
+      expect(unlistedAgentText).not.toContain("-a cline");
+
       const orderDocRow = db
         .prepare("SELECT object_id, primary_version_id, name, summary FROM objects ORDER BY object_id ASC LIMIT 1")
         .get() as { object_id: string; primary_version_id: string; name: string; summary: string };

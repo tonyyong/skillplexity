@@ -26,6 +26,7 @@ import {
   parseV4Credentials,
   visibleV4ObjectWhere,
 } from "./schema-v4.js";
+import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 
 export { visibleV4ObjectWhere };
 
@@ -224,6 +225,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
     skill_id: string;
     version_label: string;
     published_at: string;
+    entry_path: string | null;
     root_dir: string;
     zip_key: string | null;
     markets: string;
@@ -256,7 +258,7 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
       .prepare(
         `SELECT o.object_id, o.name, o.author, o.summary, o.language, o.primary_version_id,
                 o.downloads, o.installs, ${starsExpr}, o.source_count, o.version_count, o.last_updated,
-                v.skill_id, v.version_label, v.published_at, v.root_dir, v.zip_key,
+                v.skill_id, v.version_label, v.published_at, v.entry_path, v.root_dir, v.zip_key,
                 v.markets, v.asset_classes, ${philExpr} AS investment_philosophy,
                 v.execution_mode, v.data_input, v.implementation_quality, ${secCol}, ${liveCol},
                 v.access_tier, v.credentials, v.config_env_vars
@@ -306,12 +308,16 @@ function hydrateV4CardsByIds(db: DatabaseSync, orderedIds: readonly string[]): V
         ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
       ]),
     ];
+    const verSources =
+      sourcesByObjVer.get(`${r.object_id}|${r.primary_version_id}`) ??
+      sourcesByObj.get(r.object_id) ??
+      [];
     byId.set(r.object_id, {
       objectId: r.object_id,
       primarySkillId: r.skill_id || r.object_id,
       primaryVersionId: r.primary_version_id,
       primaryVersionLabel: r.version_label.trim(),
-      name: r.name,
+      name: repairCorruptedSkillName(r.name, "", null, r.entry_path, verSources[0]?.url ?? null),
       author: r.author,
       summary: r.summary,
       executionMode: r.execution_mode,

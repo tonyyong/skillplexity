@@ -4,9 +4,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { DEMO_DB_PATH, resolveV3DbPath } from "../core/db.js";
+import { DEMO_DB_PATH, resolveV3DbPath, searchV3FtsPage } from "../core/db.js";
 import { GeminiV3Client } from "../core/gemini-client.js";
-import { loadV4SearchDocuments } from "../core/schema-v4.js";
+import { loadV4SearchDocuments, normalizeV4Markets } from "../core/schema-v4.js";
 import {
   buildFtsMatchExpression,
   HybridSearchEngine,
@@ -203,7 +203,7 @@ function loadVisibleBenchmarkRows(db: DatabaseSync): Map<string, CorpusSearchabl
       language: r.language || "en",
       executionMode: r.execution_mode || "methodology_guide",
       accessTier: r.access_tier || "free",
-      markets: parseJsonStringArray(r.markets),
+      markets: normalizeV4Markets(parseJsonStringArray(r.markets)),
       assetClasses: parseJsonStringArray(r.asset_classes),
       investmentPhilosophy: parseJsonStringArray(r.investment_philosophy),
       haystackLower,
@@ -217,30 +217,18 @@ function searchFtsOnly(
   query: string,
   filters: BenchmarkQuery["filters"] | undefined,
   limit: number,
-  rowsById: ReadonlyMap<string, CorpusSearchableRow>,
 ): string[] {
   const expr = buildFtsMatchExpression(query);
   if (!expr) return [];
-  const stmt = db.prepare(
-    `SELECT f.object_id
-     FROM objects_fts f
-     JOIN objects o ON o.object_id = f.object_id
-     JOIN object_versions v ON v.version_id = o.primary_version_id
-     WHERE objects_fts MATCH ?
-       AND COALESCE(v.security_status, 'clean') != 'suspicious'
-       AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'
-     ORDER BY bm25(objects_fts) ASC`,
-  );
-  const out: string[] = [];
-  for (const raw of stmt.iterate(expr)) {
-    const objectId = (raw as { object_id?: unknown }).object_id;
-    if (typeof objectId !== "string") continue;
-    const meta = rowsById.get(objectId);
-    if (!meta || !matchesFilters(meta, filters)) continue;
-    out.push(objectId);
-    if (out.length >= limit) break;
-  }
-  return out;
+  const searchFilters: SearchFilters = {
+    ...(filters?.market ? { market: filters.market } : {}),
+    ...(filters?.assetClass ? { assetClass: filters.assetClass } : {}),
+    ...(filters?.executionMode ? { executionMode: filters.executionMode } : {}),
+    ...(filters?.investmentPhilosophy ? { investmentPhilosophy: filters.investmentPhilosophy } : {}),
+    ...(filters?.accessTier ? { accessTier: filters.accessTier } : {}),
+    ...(filters?.language ? { language: filters.language } : {}),
+  };
+  return searchV3FtsPage(db, expr, searchFilters, 1, limit).items.map((item) => item.objectId);
 }
 
 export async function evaluateBenchmarkQueries(params: {
@@ -300,7 +288,7 @@ export async function evaluateBenchmarkQueries(params: {
         const out = await engine.search(q.q, searchFilters, { page: 1, pageSize: limit });
         returnedIds = out.items.map((x) => x.objectId);
       } else {
-        returnedIds = searchFtsOnly(db, q.q, q.filters, limit, rowsById);
+        returnedIds = searchFtsOnly(db, q.q, q.filters, limit);
       }
       const latencyMs = Math.round((performance.now() - t0) * 10) / 10;
 

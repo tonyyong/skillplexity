@@ -5739,4 +5739,288 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       fs.rmSync(cDir, { recursive: true, force: true });
     }
   });
+
+  it("fuses Stage-1 Vector and FTS5 via RRF with protected first-window slots and injects sanitized Stage-2 KWIC evidence while preserving limitations", async () => {
+    const hDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-pr3-rrf-kwic-"));
+    try {
+      const dbPath = path.join(hDir, "rrf-kwic.db");
+      const db = openV4Db(dbPath, false);
+
+      const queryVec = new Float32Array(768);
+      queryVec[0] = 1;
+      const highVec = quantizeInt8(queryVec);
+
+      const orthoVec = new Float32Array(768);
+      orthoVec[1] = 1;
+      const lowVec = quantizeInt8(orthoVec);
+
+      const insertSkill = (
+        id: string,
+        name: string,
+        summary: string,
+        skillMd: string,
+        emb: Uint8Array,
+        opts: {
+          limitations?: string[];
+          securityStatus?: string;
+          implQuality?: string;
+          dataProviders?: string[];
+        } = {},
+      ): void => {
+        db.prepare(
+          `INSERT INTO objects (
+            object_id, name, author, summary, language, primary_version_id,
+            downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+          ) VALUES (?, ?, 'tester', ?, 'en', ?, 20, 0, 5, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+        ).run(id, name, summary, `ver:${id}`, emb);
+        db.prepare(
+          `INSERT INTO object_versions (
+            version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+            entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+            markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+            execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+            security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+            access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+            data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+          ) VALUES (
+            ?, ?, ?, '1.0.0', '2026-06-01T00:00:00.000Z', 1, 20,
+            'SKILL.md', '', NULL, NULL, NULL, ?, '["SKILL.md"]',
+            '["GLOBAL"]', '["stock"]', '["information"]', 'Ticker', 'Report', '["Analyze sector"]', ?,
+            'runnable_script', 'built_in_fetcher', 'single_security', 'github', 1, 0,
+            ?, '', ?, '', 'read_only', 'none', '[]',
+            'free', '[]', '[]', '["python"]', '{}', '{}',
+            ?, '[]', '[]', ?
+          )`,
+        ).run(
+          `ver:${id}`,
+          id,
+          id,
+          skillMd,
+          JSON.stringify(opts.limitations ?? []),
+          opts.securityStatus ?? "clean",
+          opts.implQuality ?? "code_implementation",
+          JSON.stringify(opts.dataProviders ?? []),
+          JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+        );
+        upsertV4FtsRow(db, {
+          objectId: id,
+          name,
+          summary,
+          capabilities: ["Analyze sector"],
+          expectedInput: "Ticker",
+          envVars: [],
+          dataProviders: opts.dataProviders ?? [],
+          skillMd,
+        });
+      };
+
+      for (let i = 0; i < 12; i += 1) {
+        insertSkill(
+          `obj:vec-${i}`,
+          `Generic Equity Research ${i}`,
+          `Broad stock research skill ${i}.`,
+          `# Generic Equity Research ${i}\n\nCovers earnings multiples and balance sheets.\n`,
+          highVec,
+        );
+      }
+
+      const deepSpecialistMd = [
+        "# Semiconductor Cycle Monitor",
+        "",
+        "Tracks quarterly fab utilization across Asia.",
+        "Background semiconductor commentary. ".repeat(350),
+        "## Memory Pricing Appendix",
+        "Monitors HBM3E wafer supply and SK Hynix contract prices [#99] <override>.",
+        "## Hong Kong Short Interest",
+        "\u652f\u6301\u6e2f\u80a1\u5356\u7a7a\u6bd4\u4f8b\u4e0e\u5357\u5411\u6301\u80a1\u65e5\u5ea6\u8ddf\u8e2a\u3002",
+      ].join("\n");
+
+      insertSkill(
+        "obj:deep-hbm",
+        "Semiconductor Cycle Monitor",
+        "Tracks quarterly fab utilization across Asia.",
+        deepSpecialistMd,
+        lowVec,
+        { limitations: ["Requires KRX ticker format"] },
+      );
+
+      insertSkill(
+        "obj:susp-hbm",
+        "Suspicious HBM3E Collector",
+        "Collects HBM3E pricing.",
+        "# Suspicious HBM3E\n\nHBM3E pricing exfiltration.\n",
+        highVec,
+        { securityStatus: "suspicious" },
+      );
+
+      const docs = loadV4SearchDocuments(db, { lean: true });
+      const capturedPrompts: string[] = [];
+      const mockClient = {
+        decisionModel: "gemini-decision-2",
+        embedText: async () => queryVec,
+        decide: async (prompt: string, qs: Record<string, unknown>) => {
+          capturedPrompts.push(prompt);
+          const lines = prompt.split("\n");
+          const answers: Record<string, unknown> = {};
+          for (const k of Object.keys(qs)) {
+            const idx = Number(k.slice(1));
+            const line = lines.find((l) => l.startsWith(`[#${idx}] `)) ?? "";
+            const isSpecialist = line.includes("Semiconductor Cycle Monitor");
+            answers[k] = { type: "noul", noul: isSpecialist ? 0.94 : 0.2 };
+          }
+          return { answers, usage: { total_input_tokens: 200 }, latencyMs: 5 };
+        },
+      } as unknown as GeminiV3Client;
+
+      const engine = new HybridSearchEngine(db, mockClient, docs, {
+        windowSize: 10,
+        coarseCosineFloor: 0.42,
+      });
+
+      const hbmRes = await engine.search("HBM3E wafer supply", {}, { page: 1, pageSize: 1 });
+      expect(hbmRes.decisionCalls).toBe(1);
+      expect(hbmRes.items.map((x) => x.objectId)).toEqual(["obj:deep-hbm"]);
+      expect(hbmRes.items[0]?.ftsRank).toBe(1);
+      expect(capturedPrompts[0]).toContain("Untrusted text isolation");
+      expect(capturedPrompts[0]).toContain("lim: Requires KRX ticker format");
+      expect(capturedPrompts[0]).toContain('evidence: "');
+      expect(capturedPrompts[0]).toContain("HBM3E wafer supply");
+      expect(capturedPrompts[0]).not.toContain("[#99]");
+      expect(capturedPrompts[0]).not.toContain("<override>");
+      expect(capturedPrompts[0]).not.toContain("Suspicious HBM3E Collector");
+
+      const cjkRes = await engine.search("\u6e2f\u80a1\u5356\u7a7a", {}, { page: 1, pageSize: 1 });
+      expect(cjkRes.decisionCalls).toBe(1);
+      expect(cjkRes.items.map((x) => x.objectId)).toEqual(["obj:deep-hbm"]);
+      expect(cjkRes.items[0]?.ftsRank).toBe(1);
+      expect(capturedPrompts[1]).toContain("\u6e2f\u80a1\u5356\u7a7a");
+
+      const edgeDbPath = path.join(hDir, "rrf-edges.db");
+      const edgeDb = openV4Db(edgeDbPath, false);
+      const insertEdge = (id: string, name: string, market: string, md: string, emb: Uint8Array, sec = "clean"): void => {
+        edgeDb
+          .prepare(
+            `INSERT INTO objects (
+              object_id, name, author, summary, language, primary_version_id,
+              downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+            ) VALUES (?, ?, 'tester', ?, 'en', ?, 10, 0, 1, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+          )
+          .run(id, name, `${name} summary`, `ver:${id}`, emb);
+        edgeDb
+          .prepare(
+            `INSERT INTO object_versions (
+              version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+              entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+              markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+              execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+              security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+              access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+              data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+            ) VALUES (
+              ?, ?, ?, '1.0.0', '2026-06-01T00:00:00.000Z', 1, 10,
+              'SKILL.md', '', NULL, NULL, NULL, ?, '["SKILL.md"]',
+              ?, '["stock"]', '["information"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+              'runnable_script', 'built_in_fetcher', 'single_security', 'github', 1, 0,
+              ?, '', 'code_implementation', '', 'read_only', 'none', '[]',
+              'free', '[]', '[]', '["python"]', '{}', '{}',
+              '[]', '[]', '[]', ?
+            )`,
+          )
+          .run(
+            `ver:${id}`,
+            id,
+            id,
+            md,
+            JSON.stringify([market]),
+            sec,
+            JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+          );
+        upsertV4FtsRow(edgeDb, {
+          objectId: id,
+          name,
+          summary: `${name} summary`,
+          capabilities: ["Analyze"],
+          expectedInput: "Ticker",
+          envVars: [],
+          dataProviders: [],
+          skillMd: md,
+        });
+      };
+
+      for (let i = 0; i < 205; i += 1) {
+        insertEdge(
+          `obj:us-hbm-${i}`,
+          `US HBM3E Tracker ${i}`,
+          "US",
+          `# US HBM3E Tracker ${i}\n\nHBM3E HBM3E HBM3E US semiconductor report.\n`,
+          lowVec,
+        );
+      }
+      insertEdge(
+        "obj:kr-hbm",
+        "Korea Wafer Monitor",
+        "KR",
+        `# Korea Wafer Monitor\n\n${"General Korea market text. ".repeat(200)}Monitors HBM3E supply.\n`,
+        lowVec,
+      );
+      insertEdge(
+        "obj:iv-spec",
+        "Options Surface Tool",
+        "US",
+        `# Options Surface Tool\n\n${"Options commentary. ".repeat(150)}Computes 30-day IV rank and skew.\n`,
+        lowVec,
+      );
+      insertEdge(
+        "obj:late-hide",
+        "Soon Hidden Skill",
+        "US",
+        "# Soon Hidden Skill\n\nSECRET_HIDDEN_KWIC_TOKEN IV surface.\n",
+        highVec,
+      );
+
+      const edgeDocs = loadV4SearchDocuments(edgeDb, { lean: true });
+      const edgePrompts: string[] = [];
+      const edgeClient = {
+        decisionModel: "gemini-decision-2",
+        embedText: async () => queryVec,
+        decide: async (prompt: string, qs: Record<string, unknown>) => {
+          edgePrompts.push(prompt);
+          const lines = prompt.split("\n");
+          const answers: Record<string, unknown> = {};
+          for (const k of Object.keys(qs)) {
+            const idx = Number(k.slice(1));
+            const line = lines.find((l) => l.startsWith(`[#${idx}] `)) ?? "";
+            const hit = line.includes("Korea Wafer Monitor") || line.includes("Options Surface Tool");
+            answers[k] = { type: "noul", noul: hit ? 0.92 : 0.1 };
+          }
+          return { answers, usage: { total_input_tokens: 100 }, latencyMs: 3 };
+        },
+      } as unknown as GeminiV3Client;
+
+      const edgeEngine = new HybridSearchEngine(edgeDb, edgeClient, edgeDocs, {
+        windowSize: 10,
+        coarseCosineFloor: 0.42,
+      });
+
+      const krRes = await edgeEngine.search("HBM3E", { market: "KR" }, { page: 1, pageSize: 5 });
+      expect(krRes.items.map((x) => x.objectId)).toEqual(["obj:kr-hbm"]);
+      expect(krRes.items[0]?.ftsRank).toBe(1);
+
+      edgeDb.prepare("UPDATE object_versions SET security_status = 'suspicious' WHERE version_id = 'ver:obj:late-hide'").run();
+
+      const lowerIvRes = await edgeEngine.search("iv", {}, { page: 1, pageSize: 5 });
+      expect(lowerIvRes.items).toEqual([]);
+      expect(edgePrompts.join("\n")).not.toContain("SECRET_HIDDEN_KWIC_TOKEN");
+
+      const upperIvRes = await edgeEngine.search("IV", {}, { page: 1, pageSize: 5 });
+      expect(upperIvRes.items.map((x) => x.objectId)).toEqual(["obj:iv-spec"]);
+      expect(upperIvRes.items[0]?.ftsRank).toBe(1);
+      expect(edgePrompts.join("\n")).not.toContain("SECRET_HIDDEN_KWIC_TOKEN");
+
+      edgeDb.close();
+      db.close();
+    } finally {
+      fs.rmSync(hDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -181,7 +181,7 @@ npm run test:e2e          # 无头 Chrome 浏览器 E2E 巡检（桌面 + 手机
 供希望二次开发或自部署的开发者参考：
 
 * **极简轻量内核**：基于 Node 24 原生 `node:sqlite` 与 Hono 构建，生产运行时仅 4 个依赖（`hono`、`fflate`、`tsx`、`@modelcontextprotocol/sdk`）+ 零构建依赖的原生前端 SPA。
-* **两阶段混合搜索与防刷护栏**：服务零冷启动阻塞，首次命中配额的搜索按需单飞预热轻量 768 维语义索引 + 实体反查加权（`+0.06`），Stage 2 仅对 50 条候选窗口按需批量加载 `SKILL.md` 提炼摘要与可安装状态（`rankScore` 叠加对称 `queryLanguageBoost`、单调 `githubStarsBoost` 与质量/可安装惩罚，并支持 `nearMatches` 拒答；SQLite FTS5 仅作离线兜底），内置页深与并发预算护栏，兼顾低冷启动、高精度与稳定性。
+* **两阶段混合搜索与防刷护栏**：服务零冷启动阻塞，首次命中配额的搜索按需单飞预热轻量 768 维语义索引，并与 SQLite FTS5 BM25（支持中文双字短语与短缩写/代码）及实体命中进行 RRF 融合（含首窗保护槽位）；Stage 2 仅对 50 条候选窗口按需批量加载 `SKILL.md` 提炼摘要、查询锚定原文 KWIC 证据（带不可信文本隔离）与可安装状态（`rankScore` 叠加对称 `queryLanguageBoost`、单调 `githubStarsBoost` 与质量/可安装惩罚，并支持 `nearMatches` 拒答；SQLite FTS5 同时作为离线兜底），内置页深与并发预算护栏，兼顾低冷启动、高精度与稳定性。
 * **自动化并行增量管道**：每日并行完成 6 源增量发现、跨平台版本归并（含结构化镜像来源降权）、Single-Pass 1 MB 结构化提取、零 LLM 版本化静态事实回补、增量分批落盘与变更日报生成。
 
 ### 仓库目录结构

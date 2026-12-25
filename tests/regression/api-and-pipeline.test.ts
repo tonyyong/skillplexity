@@ -174,6 +174,16 @@ describe("regression: API, filters, 5 downstream compatibility contracts, takedo
     const missJson = (await miss.json()) as { abstained: boolean; data: unknown[] };
     expect(missJson.abstained).toBe(true);
     expect(missJson.data).toHaveLength(0);
+
+    const missPage2 = await app.request("/objects/search?q=POLYGON_API_KEY&assetClass=bond&page=2");
+    const missPage2Json = (await missPage2.json()) as { abstained: boolean; data: unknown[] };
+    expect(missPage2Json.abstained).toBe(true);
+    expect(missPage2Json.data).toHaveLength(0);
+
+    const hitPage2 = await app.request("/objects/search?q=POLYGON_API_KEY&assetClass=option&page=2");
+    const hitPage2Json = (await hitPage2.json()) as { abstained: boolean; data: unknown[] };
+    expect(hitPage2Json.abstained).toBe(false);
+    expect(hitPage2Json.data).toHaveLength(0);
   });
 
   it("supports multi-version object inspection and guards companion file reading publicly", async () => {

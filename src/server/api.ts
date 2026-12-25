@@ -1098,7 +1098,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       total: ftsPage.total,
       totalPages,
       hasMore: offset + cards.length < ftsPage.total && page < MAX_SEARCH_PAGE,
-      abstained: page === 1 && cards.length === 0,
+      abstained: cards.length === 0 && ftsPage.total === 0,
       searchEngine: "fts5",
       ...(fallbackReason ? { fallbackReason } : {}),
     };

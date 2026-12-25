@@ -17,6 +17,7 @@ import {
   cosineInt8,
   deduplicateSearchHits,
   DEFAULT_SEARCH_CONFIG,
+  deriveNameFamilyKey,
   deriveServiceDiversityKey,
   diversifySearchHitsByProvider,
   extractDocEntityTerms,
@@ -1169,6 +1170,167 @@ describe("cross-platform version resolution", () => {
     ]);
     const partialPage2 = await partialEng.search("US options flow", {}, { page: 2, pageSize: 4 });
     expect(partialPage2.items.map((x) => x.objectId)).toEqual(["obj:poly-3"]);
+
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-1", "Serenity"))?.key).toBe("serenity");
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-1b", "Serenity-v2"))?.key).toBe("serenity");
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-1c", "Serenity_v2"))?.key).toBe("serenity");
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-1d", "EdgarTools-v1.2"))?.key).toBe("edgartools");
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-2", "Serenity.skill", { dataProviders: ["SEC EDGAR"] }))?.key).toBe(
+      "serenity",
+    );
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-3", "Serenity Invest Skill"))?.key).toBe("serenity");
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-4", "EdgarTools", { dataProviders: ["SEC EDGAR"] }))?.key).toBe(
+      "edgartools",
+    );
+    expect(
+      deriveNameFamilyKey(makeDoc("obj:fam-5", "edgartools — SEC EDGAR Data", { dataProviders: ["SEC EDGAR"] }))?.key,
+    ).toBe("edgartools");
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-6", "Stock Market Pro"))).toBeNull();
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-7", "SaaS Valuation Analyzer"))).toBeNull();
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-8", "Grid Infrastructure Analyst"))).toBeNull();
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-9", "Real Estate Yield Tracker"))).toBeNull();
+
+    const stemDocs = new Map([
+      ["obj:cg1", makeDoc("obj:cg1", "CoinPulse Scanner", { dataProviders: ["CoinGecko"] })],
+      ["obj:cg2", makeDoc("obj:cg2", "CoinPulse Tracker", { dataProviders: ["CoinGecko"] })],
+      ["obj:cg3", makeDoc("obj:cg3", "CoinPulse Monitor", { dataProviders: ["CoinGecko"] })],
+      ["obj:cg4", makeDoc("obj:cg4", "CoinGecko Market Cap", { dataProviders: ["CoinGecko"] })],
+      ["obj:ib1", makeDoc("obj:ib1", "IBKR TWS Options", { dataProviders: ["Interactive Brokers (IBKR)"] })],
+      ["obj:ib2", makeDoc("obj:ib2", "IBKR Flex Report", { dataProviders: ["Interactive Brokers (IBKR)"] })],
+      ["obj:ib3", makeDoc("obj:ib3", "IBKR Portfolio Sync", { dataProviders: ["Interactive Brokers (IBKR)"] })],
+      ["obj:ib4", makeDoc("obj:ib4", "Equity Risk Dashboard", { dataProviders: ["Polygon"] })],
+    ]);
+    const cgHits = ["obj:cg1", "obj:cg2", "obj:cg3", "obj:cg4"].map((id, idx) => ({
+      objectId: id,
+      name: stemDocs.get(id)?.name ?? id,
+      likelihood: 0.95 - idx * 0.01,
+      rankScore: 0.95 - idx * 0.01,
+      cosine: 0.9,
+      ftsRank: null,
+      rrfScore: 0.9,
+    }));
+    const cgDiversified = diversifySearchHitsByProvider(cgHits, stemDocs, 3, 3, "CoinGecko market cap");
+    expect(cgDiversified.slice(0, 3).map((h) => h.objectId)).toEqual(["obj:cg1", "obj:cg2", "obj:cg4"]);
+    const ibHits = ["obj:ib1", "obj:ib2", "obj:ib3", "obj:ib4"].map((id, idx) => ({
+      objectId: id,
+      name: stemDocs.get(id)?.name ?? id,
+      likelihood: 0.95 - idx * 0.01,
+      rankScore: 0.95 - idx * 0.01,
+      cosine: 0.9,
+      ftsRank: null,
+      rrfScore: 0.9,
+    }));
+    const ibDiversified = diversifySearchHitsByProvider(ibHits, stemDocs, 3, 3, "Interactive Brokers options");
+    expect(ibDiversified.slice(0, 3).map((h) => h.objectId)).toEqual(["obj:ib1", "obj:ib2", "obj:ib3"]);
+
+    const familyDocs = new Map([
+      ["obj:s1", makeDoc("obj:s1", "Serenity Invest Skill")],
+      ["obj:s2", makeDoc("obj:s2", "Serenity")],
+      ["obj:s3", makeDoc("obj:s3", "Serenity.skill", { dataProviders: ["SEC EDGAR"] })],
+      ["obj:s4", makeDoc("obj:s4", "Serenity Chokepoint Investing")],
+      ["obj:s5", makeDoc("obj:s5", "Serenity.skill", { envVars: ["X_USERNAME", "ANTHROPIC_API_KEY"] })],
+      ["obj:o1", makeDoc("obj:o1", "AIDC Liquid Cooling & Power v2")],
+      ["obj:o2", makeDoc("obj:o2", "Supply Chain CapEx Tracker")],
+      ["obj:o3", makeDoc("obj:o3", "Grid Infrastructure Analyst")],
+      ["obj:o4", makeDoc("obj:o4", "Data Center Thermal Model")],
+    ]);
+    const familyHits = ["obj:s1", "obj:s2", "obj:s3", "obj:s4", "obj:s5", "obj:o1", "obj:o2", "obj:o3", "obj:o4"].map(
+      (id, idx) => ({
+        objectId: id,
+        name: familyDocs.get(id)?.name ?? id,
+        likelihood: 0.98 - idx * 0.01,
+        rankScore: 0.98 - idx * 0.01,
+        cosine: 0.9,
+        ftsRank: null,
+        rrfScore: 0.9,
+      }),
+    );
+    const familyDiversified = diversifySearchHitsByProvider(
+      familyHits,
+      familyDocs,
+      3,
+      6,
+      "industrial backlog CapEx supply chain data center power infrastructure",
+    );
+    expect(familyDiversified.slice(0, 6).map((h) => h.objectId)).toEqual([
+      "obj:s1",
+      "obj:s2",
+      "obj:o1",
+      "obj:o2",
+      "obj:o3",
+      "obj:o4",
+    ]);
+    const familyWithPrefix = diversifySearchHitsByProvider(
+      familyHits.slice(2),
+      familyDocs,
+      3,
+      6,
+      "industrial backlog CapEx supply chain data center power infrastructure",
+      familyHits.slice(0, 2),
+    );
+    expect(familyWithPrefix.slice(0, 4).map((h) => h.objectId)).toEqual(["obj:o1", "obj:o2", "obj:o3", "obj:o4"]);
+    const familyExplicit = diversifySearchHitsByProvider(familyHits, familyDocs, 3, 6, "Serenity chokepoint");
+    expect(familyExplicit.slice(0, 5).map((h) => h.objectId)).toEqual([
+      "obj:s1",
+      "obj:s2",
+      "obj:s3",
+      "obj:s4",
+      "obj:s5",
+    ]);
+
+    const edgarDocs = new Map([
+      ["obj:e1", makeDoc("obj:e1", "EdgarTools", { dataProviders: ["SEC EDGAR"] })],
+      ["obj:e2", makeDoc("obj:e2", "edgartools — SEC EDGAR Data", { dataProviders: ["SEC EDGAR"] })],
+      ["obj:e3", makeDoc("obj:e3", "EDGARTools", { dataProviders: ["SEC EDGAR"] })],
+      ["obj:e4", makeDoc("obj:e4", "SEC Data Pull 10K", { dataProviders: ["SEC EDGAR"] })],
+      ["obj:e5", makeDoc("obj:e5", "Filing Footnotes Parser", { dataProviders: ["SEC EDGAR"] })],
+    ]);
+    const edgarHits = ["obj:e1", "obj:e2", "obj:e3", "obj:e4", "obj:e5"].map((id, idx) => ({
+      objectId: id,
+      name: edgarDocs.get(id)?.name ?? id,
+      likelihood: 0.98 - idx * 0.01,
+      rankScore: 0.98 - idx * 0.01,
+      cosine: 0.9,
+      ftsRank: null,
+      rrfScore: 0.9,
+    }));
+    const edgarDiversified = diversifySearchHitsByProvider(
+      edgarHits,
+      edgarDocs,
+      3,
+      4,
+      "SEC 10-K footnotes filing parser EDGAR",
+    );
+    expect(edgarDiversified.slice(0, 4).map((h) => h.objectId)).toEqual(["obj:e1", "obj:e2", "obj:e4", "obj:e5"]);
+
+    const abstainClient = {
+      embedText: () => Promise.resolve(vBase),
+      decide: async (_prompt: string, questions: Record<string, unknown>) => {
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(questions)) {
+          answers[k] = { type: "noul", noul: 0.42, confidence: 0.8 };
+        }
+        return { answers, latencyMs: 3, usage: { total_input_tokens: 20, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+    const abstainEng = new HybridSearchEngine(memDb, abstainClient, [makeDoc("obj:a1", "Macro Board")], {
+      windowSize: 4,
+    });
+    const absP1 = await abstainEng.search("PJM FERC nuclear power grid", {}, { page: 1, pageSize: 4 });
+    expect(absP1.abstained).toBe(true);
+    expect(absP1.items).toEqual([]);
+    expect(absP1.nearMatches?.length).toBe(1);
+    const absP2 = await abstainEng.search("PJM FERC nuclear power grid", {}, { page: 2, pageSize: 4 });
+    expect(absP2.abstained).toBe(true);
+    expect(absP2.cacheHit).toBe(true);
+    expect(absP2.items).toEqual([]);
+    expect(absP2.nearMatches).toBeUndefined();
+
+    const matchedP1 = await partialEng.search("US options flow", {}, { page: 3, pageSize: 4 });
+    expect(matchedP1.items).toEqual([]);
+    expect(matchedP1.abstained).toBe(false);
+    expect(matchedP1.nearMatches).toBeUndefined();
+
     memDb.close();
   });
 });

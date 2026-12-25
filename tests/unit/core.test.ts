@@ -17,12 +17,14 @@ import {
   cosineInt8,
   deduplicateSearchHits,
   DEFAULT_SEARCH_CONFIG,
+  deriveServiceDiversityKey,
   diversifySearchHitsByProvider,
   extractDocEntityTerms,
   extractExactIdentifiers,
   foldSkillNameForDedup,
   formatVerifyCandidateLine,
   HybridSearchEngine,
+  isServiceExplicitlyRequested,
   matchesDocEntity,
   tokenizeForFts,
   updatedSinceCutoffIso,
@@ -801,5 +803,372 @@ describe("cross-platform version resolution", () => {
     );
     expect(verifyWithEvidence).toContain("lim: Requires paid subscription for daily feeds");
     expect(verifyWithEvidence).toContain('evidence: "Tracks HBM3E wafer supply (#) script \'fast\'"');
+  });
+
+  it("derives confidence-weighted service keys, relaxes diversity when query names the service, never caps colliding generic names, and locks committed pages atomically", async () => {
+    expect(
+      deriveServiceDiversityKey({
+        name: "Polygon Market Data",
+        dataProviders: ["Polygon.io"],
+        outboundHosts: [],
+        envVars: [],
+      }),
+    ).toMatchObject({ key: "polygon", confidence: "provider" });
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Multi Source Aggregator",
+        dataProviders: ["Yahoo Finance", "SEC EDGAR"],
+        outboundHosts: ["api.polygon.io"],
+        envVars: ["POLYGON_API_KEY"],
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Options Feed",
+        dataProviders: [],
+        outboundHosts: ["api.polygon.io", "github.com"],
+        envVars: [],
+      }),
+    ).toMatchObject({ key: "polygon", confidence: "host" });
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Korea Filings",
+        dataProviders: [],
+        outboundHosts: ["opendart.fss.or.kr"],
+        envVars: [],
+      }),
+    ).toMatchObject({ key: "opendart", confidence: "host" });
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Custom Equity Fetcher",
+        dataProviders: [],
+        outboundHosts: [],
+        envVars: ["POLYGON_API_KEY"],
+      }),
+    ).toMatchObject({ key: "polygon", confidence: "env" });
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Polygon Options Flow",
+        dataProviders: [],
+        outboundHosts: [],
+        envVars: [],
+      }),
+    ).toMatchObject({ key: "polygon", confidence: "brand" });
+
+    for (const genericName of [
+      "\u8d22\u62a5\u4e0b\u8f7d",
+      "\u8d22\u62a5\u4e0b\u8f7d v2",
+      "Company Report",
+      "Corporate Filings",
+      "Ticker Lookup",
+      "Financial Report Downloader",
+      "Stock Earnings Analyzer",
+      "Options Skew Monitor",
+      "A-Share Screener",
+      "US-Stock Tool",
+    ]) {
+      expect(
+        deriveServiceDiversityKey({
+          name: genericName,
+          dataProviders: [],
+          outboundHosts: [],
+          envVars: [],
+        }),
+        genericName,
+      ).toBeNull();
+    }
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Multi Host Aggregator",
+        dataProviders: ["Yahoo Finance"],
+        outboundHosts: ["api.polygon.io", "api.finnhub.io"],
+        envVars: [],
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Conflicting Env Aggregator",
+        dataProviders: ["Yahoo Finance"],
+        outboundHosts: [],
+        envVars: ["FINNHUB_API_KEY"],
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Conflicting Host Env",
+        dataProviders: [],
+        outboundHosts: ["api.polygon.io"],
+        envVars: ["FINNHUB_API_KEY"],
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Aligned Polygon Suite",
+        dataProviders: ["Polygon.io"],
+        outboundHosts: ["api.polygon.io"],
+        envVars: ["POLYGON_API_KEY"],
+      }),
+    ).toMatchObject({ key: "polygon", confidence: "provider" });
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "SEC Filings Reader",
+        dataProviders: ["SEC EDGAR"],
+        outboundHosts: ["data.sec.gov"],
+        envVars: [],
+      }),
+    ).toMatchObject({ key: "secedgar", confidence: "provider" });
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "FRED Macro Monitor",
+        dataProviders: ["FRED"],
+        outboundHosts: ["api.stlouisfed.org"],
+        envVars: ["FRED_API_KEY"],
+      }),
+    ).toMatchObject({ key: "fred", confidence: "provider" });
+
+    expect(
+      deriveServiceDiversityKey({
+        name: "Alpha Vantage Conflict",
+        dataProviders: ["Alpha Vantage"],
+        outboundHosts: [],
+        envVars: ["VANTAGE_API_KEY"],
+      }),
+    ).toBeNull();
+
+    const cmcFromAlias = deriveServiceDiversityKey({
+      name: "CMC Tracker",
+      dataProviders: ["CMC"],
+      outboundHosts: ["pro-api.coinmarketcap.com"],
+      envVars: ["CMC_API_KEY"],
+    });
+    expect(cmcFromAlias).toMatchObject({ key: "coinmarketcap", confidence: "provider" });
+    if (!cmcFromAlias) throw new Error("expected cmcFromAlias");
+    expect(isServiceExplicitlyRequested("CMC quotes", cmcFromAlias)).toBe(true);
+    expect(isServiceExplicitlyRequested("CoinMarketCap quotes", cmcFromAlias)).toBe(true);
+    expect(isServiceExplicitlyRequested("crypto quotes", cmcFromAlias)).toBe(false);
+
+    const cmcFromName = deriveServiceDiversityKey({
+      name: "CoinMarketCap Feed",
+      dataProviders: ["CoinMarketCap"],
+      outboundHosts: [],
+      envVars: [],
+    });
+    expect(cmcFromName).toMatchObject({ key: "coinmarketcap", confidence: "provider" });
+    if (!cmcFromName) throw new Error("expected cmcFromName");
+    expect(isServiceExplicitlyRequested("CMC quotes", cmcFromName)).toBe(true);
+
+    const cmcFromHost = deriveServiceDiversityKey({
+      name: "Token Quotes",
+      dataProviders: [],
+      outboundHosts: ["pro-api.coinmarketcap.com"],
+      envVars: [],
+    });
+    expect(cmcFromHost).toMatchObject({ key: "coinmarketcap", confidence: "host" });
+    if (!cmcFromHost) throw new Error("expected cmcFromHost");
+    expect(isServiceExplicitlyRequested("CMC quotes", cmcFromHost)).toBe(true);
+
+    const ibkrKey = deriveServiceDiversityKey({
+      name: "IBKR Helper",
+      dataProviders: ["Interactive Brokers (IBKR)"],
+      outboundHosts: [],
+      envVars: [],
+    });
+    expect(ibkrKey).not.toBeNull();
+    if (!ibkrKey) throw new Error("expected ibkrKey");
+    expect(isServiceExplicitlyRequested("IBKR options greeks", ibkrKey)).toBe(true);
+    expect(isServiceExplicitlyRequested("Interactive Brokers options", ibkrKey)).toBe(true);
+    expect(isServiceExplicitlyRequested("best brokers for options", ibkrKey)).toBe(false);
+    expect(isServiceExplicitlyRequested("interactive options chart", ibkrKey)).toBe(false);
+    expect(isServiceExplicitlyRequested("US options greeks", ibkrKey)).toBe(false);
+
+    const avKey = deriveServiceDiversityKey({
+      name: "AV Helper",
+      dataProviders: ["Alpha Vantage"],
+      outboundHosts: ["www.alphavantage.co"],
+      envVars: ["ALPHA_VANTAGE_API_KEY"],
+    });
+    expect(avKey).not.toBeNull();
+    if (!avKey) throw new Error("expected avKey");
+    expect(isServiceExplicitlyRequested("alphavantage quotes", avKey)).toBe(true);
+    expect(isServiceExplicitlyRequested("alpha vantage quotes", avKey)).toBe(true);
+    expect(isServiceExplicitlyRequested("vantage quotes", avKey)).toBe(false);
+    expect(isServiceExplicitlyRequested("US equity quotes", avKey)).toBe(false);
+
+    const dartKey = deriveServiceDiversityKey({
+      name: "Korea Filings",
+      dataProviders: [],
+      outboundHosts: ["opendart.fss.or.kr"],
+      envVars: [],
+    });
+    expect(dartKey).not.toBeNull();
+    if (!dartKey) throw new Error("expected dartKey");
+    expect(isServiceExplicitlyRequested("standard filings", dartKey)).toBe(false);
+    expect(isServiceExplicitlyRequested("OpenDART filings", dartKey)).toBe(true);
+
+    const vBase = l2Normalize(Array.from({ length: 16 }, (_, i) => (i === 0 ? 1 : 0.01)));
+    const qBase = quantizeInt8(vBase);
+    const makeDoc = (
+      id: string,
+      name: string,
+      extra: { dataProviders?: string[]; outboundHosts?: string[]; envVars?: string[] } = {},
+    ) => ({
+      objectId: id,
+      name,
+      summary: `${name} summary`,
+      executionMode: "runnable_script",
+      accessTier: "free",
+      cardMode: "runnable_script",
+      cardDataInput: "built_in_fetcher",
+      markets: ["US"],
+      assetClasses: ["option"],
+      dataProviders: extra.dataProviders ?? [],
+      outboundHosts: extra.outboundHosts ?? [],
+      tags: [],
+      envVars: extra.envVars ?? [],
+      downloads: 10,
+      skillMdHead: "",
+      embedding: qBase,
+    });
+
+    const mixedDocs = new Map([
+      ["obj:p1", makeDoc("obj:p1", "Options Desk 1", { dataProviders: ["Polygon.io"] })],
+      ["obj:p2", makeDoc("obj:p2", "Options Desk 2", { outboundHosts: ["api.polygon.io"] })],
+      ["obj:p3", makeDoc("obj:p3", "Options Desk 3", { envVars: ["POLYGON_API_KEY"] })],
+      ["obj:p4", makeDoc("obj:p4", "Polygon Flow Scanner")],
+      ["obj:p5", makeDoc("obj:p5", "Polygon Skew Monitor")],
+      ["obj:f1", makeDoc("obj:f1", "Finnhub Options", { dataProviders: ["Finnhub"] })],
+    ]);
+    const mixedHits = ["obj:p1", "obj:p2", "obj:p3", "obj:p4", "obj:p5", "obj:f1"].map((id, idx) => ({
+      objectId: id,
+      name: id,
+      likelihood: 0.98 - idx * 0.01,
+      rankScore: 0.98 - idx * 0.01,
+      cosine: 0.9,
+      ftsRank: null,
+      rrfScore: 0.9,
+    }));
+
+    const genericDiversified = diversifySearchHitsByProvider(mixedHits, mixedDocs, 3, 4, "US options flow");
+    expect(genericDiversified.slice(0, 4).map((h) => h.objectId)).toEqual(["obj:p1", "obj:p2", "obj:p3", "obj:f1"]);
+
+    const explicitRelaxed = diversifySearchHitsByProvider(mixedHits, mixedDocs, 3, 4, "Polygon options flow");
+    expect(explicitRelaxed.slice(0, 4).map((h) => h.objectId)).toEqual(["obj:p1", "obj:p2", "obj:p3", "obj:p4"]);
+
+    const collidingDocs = new Map([
+      ["obj:g1", makeDoc("obj:g1", "\u8d22\u62a5\u4e0b\u8f7d")],
+      ["obj:g2", makeDoc("obj:g2", "\u8d22\u62a5\u4e0b\u8f7d")],
+      ["obj:g3", makeDoc("obj:g3", "\u8d22\u62a5\u4e0b\u8f7d")],
+      ["obj:g4", makeDoc("obj:g4", "\u8d22\u62a5\u4e0b\u8f7d")],
+      ["obj:o1", makeDoc("obj:o1", "Other Filing Tool", { dataProviders: ["SEC EDGAR"] })],
+    ]);
+    const collidingHits = ["obj:g1", "obj:g2", "obj:g3", "obj:g4", "obj:o1"].map((id, idx) => ({
+      objectId: id,
+      name: id,
+      likelihood: 0.98 - idx * 0.01,
+      rankScore: 0.98 - idx * 0.01,
+      cosine: 0.9,
+      ftsRank: null,
+      rrfScore: 0.9,
+    }));
+    const collidingOut = diversifySearchHitsByProvider(collidingHits, collidingDocs, 3, 4, "\u4e0a\u5e02\u516c\u53f8\u8d22\u62a5");
+    expect(collidingOut.slice(0, 4).map((h) => h.objectId)).toEqual(["obj:g1", "obj:g2", "obj:g3", "obj:g4"]);
+
+    const memDb = new DatabaseSync(":memory:");
+    const lockDocs = [
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeDoc(`obj:acme-${i}`, `AcmeTool ${i}`, { dataProviders: ["AcmeFeed"] }),
+      ),
+      ...Array.from({ length: 4 }, (_, i) =>
+        makeDoc(`obj:beta-${i}`, `BetaTool ${i}`, { dataProviders: ["BetaFeed"] }),
+      ),
+    ];
+    const lockClient = {
+      embedText: () => Promise.resolve(vBase),
+      decide: async (prompt: string, questions: Record<string, unknown>) => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const lines = prompt.split("\n");
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(questions)) {
+          const idx = Number(k.slice(1));
+          const line = lines.find((l) => l.startsWith(`[#${idx}] `)) ?? "";
+          const m = /\b(AcmeTool|BetaTool) (\d+)\b/.exec(line);
+          const n = m ? Number(m[2]) : 0;
+          const isBeta = m?.[1] === "BetaTool";
+          answers[k] = { type: "noul", noul: isBeta ? 0.85 - n * 0.01 : 0.98 - n * 0.01, confidence: 0.9 };
+        }
+        return { answers, latencyMs: 5, usage: { total_input_tokens: 50, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+
+    const lockEng = new HybridSearchEngine(memDb, lockClient, lockDocs, { windowSize: 8 });
+    const [concP1, concP2] = await Promise.all([
+      lockEng.search("US equity analytics", {}, { page: 1, pageSize: 4 }),
+      lockEng.search("US equity analytics", {}, { page: 2, pageSize: 4 }),
+    ]);
+    const p1Recheck = await lockEng.search("US equity analytics", {}, { page: 1, pageSize: 4 });
+    expect(concP1.items.map((x) => x.objectId)).toEqual(p1Recheck.items.map((x) => x.objectId));
+    const p1Ids = new Set(concP1.items.map((x) => x.objectId));
+    expect(concP2.items.some((x) => p1Ids.has(x.objectId))).toBe(false);
+    expect(concP1.items.filter((x) => x.objectId.startsWith("obj:acme-")).length).toBeLessThanOrEqual(3);
+
+    const relaxedEng = new HybridSearchEngine(memDb, lockClient, lockDocs, { windowSize: 10 });
+    const relaxedP1 = await relaxedEng.search("AcmeFeed equity analytics", {}, { page: 1, pageSize: 4 });
+    expect(relaxedP1.items.map((x) => x.objectId)).toEqual([
+      "obj:acme-0",
+      "obj:acme-1",
+      "obj:acme-2",
+      "obj:acme-3",
+    ]);
+
+    const partialDocs = [
+      makeDoc("obj:poly-0", "Poly 0", { dataProviders: ["Polygon.io"] }),
+      makeDoc("obj:poly-1", "Poly 1", { dataProviders: ["Polygon.io"] }),
+      makeDoc("obj:poly-2", "Poly 2", { dataProviders: ["Polygon.io"] }),
+      makeDoc("obj:poly-3", "Poly 3", { dataProviders: ["Polygon.io"] }),
+      makeDoc("obj:finn-0", "Finn 0", { dataProviders: ["Finnhub"] }),
+    ];
+    const partialClient = {
+      embedText: () => Promise.resolve(vBase),
+      decide: async (prompt: string, questions: Record<string, unknown>) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const lines = prompt.split("\n");
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(questions)) {
+          const idx = Number(k.slice(1));
+          const line = lines.find((l) => l.startsWith(`[#${idx}] `)) ?? "";
+          const isPoly = line.includes("Poly ");
+          const num = /\b(?:Poly|Finn) (\d+)\b/.exec(line)?.[1] ?? "0";
+          answers[k] = { type: "noul", noul: isPoly ? 0.98 - Number(num) * 0.01 : 0.85, confidence: 0.9 };
+        }
+        return { answers, latencyMs: 2, usage: { total_input_tokens: 40, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+    const partialEng = new HybridSearchEngine(memDb, partialClient, partialDocs, {
+      windowSize: 3,
+      maxDecisionCallsPerSearch: 1,
+    });
+    const partialFirst = await partialEng.search("US options flow", {}, { page: 1, pageSize: 4 });
+    expect(partialFirst.items.map((x) => x.objectId)).toEqual(["obj:poly-0", "obj:poly-1", "obj:poly-2"]);
+    const partialCompleted = await partialEng.search("US options flow", {}, { page: 1, pageSize: 4 });
+    expect(partialCompleted.items.map((x) => x.objectId)).toEqual([
+      "obj:poly-0",
+      "obj:poly-1",
+      "obj:poly-2",
+      "obj:finn-0",
+    ]);
+    const partialPage2 = await partialEng.search("US options flow", {}, { page: 2, pageSize: 4 });
+    expect(partialPage2.items.map((x) => x.objectId)).toEqual(["obj:poly-3"]);
+    memDb.close();
   });
 });

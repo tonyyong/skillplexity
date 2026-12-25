@@ -6006,6 +6006,14 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       expect(krRes.items.map((x) => x.objectId)).toEqual(["obj:kr-hbm"]);
       expect(krRes.items[0]?.ftsRank).toBe(1);
 
+      edgeDb
+        .prepare("UPDATE object_versions SET outbound_hosts = '[\"api.polygon.io\"]' WHERE version_id = 'ver:obj:kr-hbm'")
+        .run();
+      const eagerCheck = loadV4SearchDocuments(edgeDb, { lean: false }).find((d) => d.objectId === "obj:kr-hbm");
+      const leanCheck = loadV4SearchDocuments(edgeDb, { lean: true }).find((d) => d.objectId === "obj:kr-hbm");
+      expect(eagerCheck?.outboundHosts).toEqual(["api.polygon.io"]);
+      expect(leanCheck?.outboundHosts).toEqual(["api.polygon.io"]);
+
       edgeDb.prepare("UPDATE object_versions SET security_status = 'suspicious' WHERE version_id = 'ver:obj:late-hide'").run();
 
       const lowerIvRes = await edgeEngine.search("iv", {}, { page: 1, pageSize: 5 });

@@ -282,6 +282,8 @@ describe("repo-wide call-site invariants and docs parity", () => {
     const searchEngineTs = fs.readFileSync(path.join(PROJECT_ROOT, "src/core/search-engine.ts"), "utf8");
     expect(searchEngineTs).toContain("buildFtsMatchExpression(");
     expect(searchEngineTs).toContain("extractQueryAnchoredKwic(");
+    expect(searchEngineTs).toContain("deriveServiceDiversityKey(");
+    expect(searchEngineTs).toContain("isServiceExplicitlyRequested(");
     expect(dbTs).toContain("visibleV4ObjectWhere(");
     expect(mcpTs).not.toContain("code_and_doc");
     expect(mcpTs).not.toContain("static_only");

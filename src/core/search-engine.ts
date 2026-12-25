@@ -14,7 +14,13 @@ import {
   MAX_STAGE2_SKILL_MD_CHARS,
   sanitizeUntrustedEvidence,
 } from "./markdown-distill.js";
-import { deriveInstallSummaryFromSources, normalizeImplQuality } from "./skill-card.js";
+import {
+  deriveInstallSummaryFromSources,
+  getCanonicalProviderAliases,
+  mapEnvPrefixToCanonicalProvider,
+  mapHostToCanonicalProvider,
+  normalizeImplQuality,
+} from "./skill-card.js";
 
 export interface SearchFilters {
   market?: string;
@@ -93,6 +99,7 @@ export interface SearchDocumentSummary {
   assetClasses: string[];
   investmentPhilosophy?: string[];
   dataProviders?: string[];
+  outboundHosts?: string[];
   tags: string[];
   envVars: string[];
   downloads: number;
@@ -454,23 +461,488 @@ export function deduplicateSearchHits(
   return kept;
 }
 
+const GENERIC_ENV_VARS = new Set([
+  "api_key",
+  "auth_token",
+  "access_token",
+  "secret_key",
+  "token",
+  "skill_dir",
+  "cache_dir",
+  "output_dir",
+  "work_dir",
+  "data_dir",
+  "base_url",
+  "api_url",
+  "endpoint",
+  "log_level",
+  "timeout",
+  "proxy",
+  "http_proxy",
+  "https_proxy",
+  "user_agent",
+  "debug",
+  "env",
+  "home",
+  "path",
+  "port",
+  "host",
+]);
+
+const INFRA_BASE_DOMAINS = new Set([
+  "github.com",
+  "githubusercontent.com",
+  "gitlab.com",
+  "bitbucket.org",
+  "pypi.org",
+  "npmjs.org",
+  "npmjs.com",
+  "jsdelivr.net",
+  "unpkg.com",
+  "cloudflare.com",
+  "googleapis.com",
+  "gstatic.com",
+  "amazonaws.com",
+  "cloudfront.net",
+  "azureedge.net",
+  "vercel.app",
+  "netlify.app",
+  "herokuapp.com",
+  "huggingface.co",
+  "docker.io",
+  "gcr.io",
+  "w3.org",
+  "ietf.org",
+  "schema.org",
+  "wikipedia.org",
+  "mozilla.org",
+  "example.com",
+  "example.org",
+  "example.net",
+  "localhost",
+]);
+
+const TWO_PART_PUBLIC_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "com.hk",
+  "org.hk",
+  "gov.hk",
+  "or.kr",
+  "co.kr",
+  "go.kr",
+  "ne.kr",
+  "co.jp",
+  "or.jp",
+  "go.jp",
+  "ne.jp",
+  "com.tw",
+  "org.tw",
+  "com.au",
+  "com.sg",
+  "com.br",
+]);
+
+const GENERIC_HOST_SUBDOMAINS = new Set([
+  "www",
+  "api",
+  "apis",
+  "data",
+  "open",
+  "openapi",
+  "query",
+  "query1",
+  "query2",
+  "v1",
+  "v2",
+  "v3",
+  "app",
+  "cdn",
+  "docs",
+  "doc",
+  "dev",
+  "portal",
+  "m",
+  "mobile",
+  "quote",
+  "quotes",
+  "market",
+  "markets",
+  "finance",
+  "rest",
+  "ws",
+  "wss",
+  "stream",
+  "public",
+  "gateway",
+  "sandbox",
+  "beta",
+]);
+
+const GENERIC_BRAND_STOP_TOKENS = new Set([
+  "finance", "financial", "financials", "data", "market", "markets", "stock", "stocks",
+  "equity", "equities", "crypto", "cryptocurrency", "trading", "trade", "trader", "traders",
+  "news", "research", "analysis", "analyst", "analysts", "analyzer", "report", "reports",
+  "reporting", "cloud", "open", "global", "world", "china", "chinese", "hong", "kong",
+  "korea", "korean", "japan", "japanese", "india", "indian", "europe", "european", "american",
+  "taiwan", "singapore", "asia", "asian", "emerging", "developed", "domestic", "international",
+  "foreign", "pro", "plus", "lite", "mini", "super", "ultra", "deep", "quick", "fast",
+  "simple", "basic", "advanced", "ultimate", "complete", "full", "all", "multi", "cross",
+  "smart", "auto", "best", "api", "apis", "sdk", "cli", "web", "free", "core", "hub", "lab",
+  "labs", "bot", "bots", "agent", "agents", "skill", "skills", "sec", "fed", "etf", "etfs",
+  "nav", "eps", "dcf", "roi", "roe", "ipo", "mcp", "public", "official", "platform",
+  "platforms", "service", "services", "server", "servers", "client", "clients", "exchange",
+  "exchanges", "broker", "brokers", "wallet", "wallets", "chain", "onchain", "index",
+  "indices", "macro", "micro", "economy", "economic", "price", "prices", "pricing", "quote",
+  "quotes", "feed", "feeds", "direct", "live", "local", "online", "docs", "guide", "guides",
+  "tool", "tools", "toolkit", "kit", "python", "node", "script", "scripts", "earnings",
+  "valuation", "screener", "scanner", "tracker", "monitor", "watcher", "downloader",
+  "fetcher", "collector", "assistant", "helper", "advisor", "advisors", "manager",
+  "management", "planner", "calculator", "predictor", "detector", "backtest", "backtester",
+  "strategy", "strategies", "signal", "signals", "alert", "alerts", "brief", "briefing",
+  "digest", "summary", "update", "updates", "review", "audit", "check", "checker", "lookup",
+  "search", "query", "finder", "explorer", "viewer", "chart", "charts", "indicator",
+  "indicators", "technical", "fundamental", "fundamentals", "quant", "quantitative", "factor",
+  "factors", "momentum", "value", "growth", "dividend", "dividends", "income", "portfolio",
+  "portfolios", "risk", "hedge", "hedging", "derivative", "derivatives", "option", "options",
+  "future", "futures", "bond", "bonds", "forex", "currency", "currencies", "commodity",
+  "commodities", "gold", "silver", "oil", "energy", "sentiment", "insider", "insiders",
+  "whale", "whales", "filing", "filings", "disclosure", "disclosures", "statement",
+  "statements", "balance", "sheet", "cashflow", "forecast", "consensus", "estimate",
+  "estimates", "rating", "ratings", "sector", "sectors", "industry", "industries", "supply",
+  "short", "selling", "flow", "flows", "fund", "funds", "mutual", "reit", "reits", "defi",
+  "token", "tokens", "alpha", "beta", "gamma", "delta", "skew", "volatility", "calendar",
+  "daily", "weekly", "monthly", "quarterly", "annual", "realtime", "morning", "evening",
+  "money", "wealth", "invest", "investing", "investment", "investments", "investor",
+  "investors", "capital", "asset", "assets", "credit", "debt", "yield", "yields", "rate",
+  "rates", "ashare", "ashares", "hkstock", "usstock", "intraday", "swing", "day", "long",
+  "term", "personal", "budget", "tax", "company", "companies", "corporate", "business",
+  "enterprise", "ticker", "tickers", "symbol", "symbols", "security", "securities", "share",
+  "shares", "shareholder", "institutional", "retail", "interactive", "providers", "provider",
+  "network", "networks", "partner", "partners", "system", "systems", "solution", "solutions",
+  "technology", "technologies", "group", "holdings", "venture", "ventures", "analytics",
+  "intelligence", "insight", "insights", "metric", "metrics", "model", "models", "modeling",
+  "template", "templates", "workflow", "workflows", "pipeline", "playbook", "framework",
+  "blueprint", "primer", "overview", "dashboard", "portal", "stream", "historical",
+  "bank", "banks", "banking", "treasury", "sovereign", "semiconductor", "semiconductors",
+  "biotech", "healthcare", "consumer", "tech", "memo", "note", "notes", "thesis", "pitch",
+  "deck", "spreadsheet", "excel", "table", "database", "terminal", "desktop", "mobile",
+  "express", "connect", "bridge", "gateway", "engine", "stack", "suite", "center", "office",
+  "desk", "social", "media", "headline", "headlines", "transcript", "transcripts", "standard",
+  "custom", "universal", "general", "unified", "integrated", "modern", "classic", "primary",
+]);
+
+function isGenericBrandToken(token: string): boolean {
+  const lower = token.trim().toLowerCase();
+  if (!lower) return true;
+  if (GENERIC_BRAND_STOP_TOKENS.has(lower)) return true;
+  if (lower.length > 4 && lower.endsWith("s") && GENERIC_BRAND_STOP_TOKENS.has(lower.slice(0, -1))) {
+    return true;
+  }
+  return false;
+}
+
+const PROVIDER_TRAILING_SUFFIX_RE =
+  /\s+(?:pro|plus|api|sdk|cli|mcp|cloud|finance|financial|data|market|markets|platform|service|services|terminal|analytics|official|public)$/i;
+
+const ENV_SERVICE_PREFIX_RE =
+  /^([A-Z][A-Z0-9_]{1,40}?)_(?:API_?KEY|API_?SECRET|ACCESS_?KEY(?:_ID)?|SECRET_?ACCESS_?KEY|SECRET_?KEY|APP_?KEY|APP_?SECRET|APP_?ID|CLIENT_?ID|CLIENT_?SECRET|ACCESS_?TOKEN|AUTH_?TOKEN|API_?TOKEN|BEARER_?TOKEN|PRIVATE_?KEY|SIGNING_?KEY|TOKEN|SECRET|KEY|PASSWORD|COOKIE)$/i;
+
+export interface ServiceDiversityKey {
+  key: string;
+  confidence: "provider" | "host" | "env" | "brand";
+  matchTerms: string[];
+}
+
+function canonicalizeServiceCore(raw: string): { key: string; matchTerms: string[] } | null {
+  const trimmed = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!trimmed) return null;
+  const terms = new Set<string>();
+  const addTerm = (t: string): void => {
+    const clean = t.trim().toLowerCase().replace(/\s+/g, " ");
+    if (!clean) return;
+    if (/[\u4e00-\u9fff]/u.test(clean)) {
+      if (clean.length >= 2 && clean.length <= 20) terms.add(clean);
+      return;
+    }
+    if (clean.length >= 3 && !isGenericBrandToken(clean)) {
+      terms.add(clean);
+    }
+  };
+
+  const parenMatches = [...trimmed.matchAll(/\(([^()]{2,24})\)/g)];
+  for (const m of parenMatches) addTerm(m[1]);
+
+  let core = trimmed
+    .replace(/\([^()]*\)/g, " ")
+    .replace(/\.(?:io|com|ai|org|net|cn|kr|hk|jp|co)\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  addTerm(trimmed.replace(/\([^()]*\)/g, " "));
+  addTerm(core);
+
+  for (let i = 0; i < 2; i += 1) {
+    const stripped = core.replace(PROVIDER_TRAILING_SUFFIX_RE, "").trim();
+    const isCjk = /[\u4e00-\u9fff]/u.test(stripped);
+    if (
+      stripped &&
+      stripped !== core &&
+      ((isCjk && stripped.length >= 2) || (!isCjk && stripped.length >= 3 && !isGenericBrandToken(stripped)))
+    ) {
+      core = stripped;
+      addTerm(core);
+    } else {
+      break;
+    }
+  }
+
+  const normKey = core.replace(/[\s\-_./]+/g, "");
+  if (!normKey) return null;
+  if (!/[\u4e00-\u9fff]/u.test(normKey) && (normKey.length < 3 || isGenericBrandToken(normKey))) {
+    return null;
+  }
+  return { key: normKey, matchTerms: [...terms] };
+}
+
+function parseRegistrableHost(rawHost: string): { baseDomain: string; sld: string; subdomain: string } | null {
+  const host = rawHost.trim().toLowerCase().replace(/^\.+|\.+$/g, "").replace(/:\d+$/, "");
+  if (!host || !host.includes(".") || /^\d+(?:\.\d+){3}$/.test(host)) return null;
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length < 2) return null;
+  const lastTwo = parts.slice(-2).join(".");
+  const suffixLen = TWO_PART_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3 ? 2 : 1;
+  const baseParts = parts.slice(-(suffixLen + 1));
+  const baseDomain = baseParts.join(".");
+  const sld = baseParts[0] ?? "";
+  const subParts = parts.slice(0, parts.length - (suffixLen + 1));
+  const subdomain = subParts.at(-1) ?? "";
+  return { baseDomain, sld, subdomain };
+}
+
+function serviceKeysAlign(a: Pick<ServiceDiversityKey, "key" | "matchTerms">, b: Pick<ServiceDiversityKey, "key" | "matchTerms">): boolean {
+  if (a.key === b.key) return true;
+  const compactSet = (s: Pick<ServiceDiversityKey, "key" | "matchTerms">): Set<string> => {
+    const out = new Set<string>([s.key]);
+    for (const t of s.matchTerms) {
+      const c = t.trim().toLowerCase().replace(/[\s\-_./]+/g, "");
+      if (c.length >= 3) out.add(c);
+    }
+    return out;
+  };
+  const setA = compactSet(a);
+  const setB = compactSet(b);
+  for (const x of setA) {
+    if (setB.has(x)) return true;
+  }
+  return false;
+}
+
+export function deriveServiceDiversityKey(
+  doc: Pick<SearchDocumentSummary, "name" | "dataProviders" | "outboundHosts" | "envVars">,
+): ServiceDiversityKey | null {
+  const providers = (doc.dataProviders ?? []).map((p) => p.trim()).filter(Boolean);
+  if (providers.length > 1) return null;
+
+  let providerCandidate: ServiceDiversityKey | null = null;
+  if (providers.length === 1) {
+    const resolvedProv = mapEnvPrefixToCanonicalProvider(providers[0]) ?? providers[0];
+    const parsed = canonicalizeServiceCore(resolvedProv);
+    const aliases = getCanonicalProviderAliases(resolvedProv);
+    if (parsed) {
+      providerCandidate = {
+        key: parsed.key,
+        confidence: "provider",
+        matchTerms: [...new Set([...parsed.matchTerms, ...aliases])],
+      };
+    } else {
+      const fallback = resolvedProv.toLowerCase().replace(/\s+/g, " ");
+      providerCandidate = {
+        key: fallback,
+        confidence: "provider",
+        matchTerms: [...new Set([fallback, ...aliases])],
+      };
+    }
+  }
+
+  let hostCandidate: ServiceDiversityKey | null = null;
+  const hosts = (doc.outboundHosts ?? []).map((h) => h.trim()).filter(Boolean);
+  if (hosts.length > 0) {
+    const mappedHostKeys = new Map<string, Set<string>>();
+    for (const h of hosts) {
+      const p = parseRegistrableHost(h);
+      if (!p || INFRA_BASE_DOMAINS.has(p.baseDomain)) continue;
+      const mappedProvider = mapHostToCanonicalProvider(h);
+      if (mappedProvider) {
+        const parsedProv = canonicalizeServiceCore(mappedProvider);
+        const key = parsedProv?.key ?? mappedProvider.toLowerCase().replace(/\s+/g, "");
+        let terms = mappedHostKeys.get(key);
+        if (!terms) {
+          terms = new Set();
+          mappedHostKeys.set(key, terms);
+        }
+        for (const t of parsedProv?.matchTerms ?? [mappedProvider.toLowerCase()]) terms.add(t);
+        for (const a of getCanonicalProviderAliases(mappedProvider)) terms.add(a);
+        terms.add(p.baseDomain);
+        continue;
+      }
+      const useSubdomain =
+        p.sld.length <= 3 || isGenericBrandToken(p.sld) || p.sld === "gov";
+      let key: string;
+      let matchTerms: string[];
+      if (useSubdomain) {
+        const hasSub =
+          p.subdomain.length >= 4 &&
+          !GENERIC_HOST_SUBDOMAINS.has(p.subdomain) &&
+          !isGenericBrandToken(p.subdomain);
+        if (hasSub) {
+          key = p.subdomain.replace(/[-_]+/g, "");
+          matchTerms = [p.subdomain, p.baseDomain];
+        } else {
+          key = p.baseDomain;
+          matchTerms = [p.baseDomain];
+        }
+      } else {
+        const core = canonicalizeServiceCore(p.sld);
+        key = core?.key ?? p.sld.replace(/[-_]+/g, "");
+        matchTerms = [p.baseDomain, p.sld, ...(core?.matchTerms ?? [])];
+      }
+      let terms = mappedHostKeys.get(key);
+      if (!terms) {
+        terms = new Set();
+        mappedHostKeys.set(key, terms);
+      }
+      for (const t of matchTerms) terms.add(t);
+    }
+    if (mappedHostKeys.size > 1) return null;
+    if (mappedHostKeys.size === 1) {
+      const [[key, terms]] = [...mappedHostKeys.entries()];
+      hostCandidate = { key, confidence: "host", matchTerms: [...terms] };
+    }
+  }
+
+  let envCandidate: ServiceDiversityKey | null = null;
+  const envVars = doc.envVars.map((e) => e.trim()).filter(Boolean);
+  if (envVars.length > 0) {
+    const envKeys = new Map<string, Set<string>>();
+    for (const ev of envVars) {
+      const lower = ev.toLowerCase();
+      if (GENERIC_ENV_VARS.has(lower)) continue;
+      const m = ENV_SERVICE_PREFIX_RE.exec(ev);
+      if (!m) continue;
+      const mappedProvider = mapEnvPrefixToCanonicalProvider(m[1]);
+      const rawPrefix = m[1].replace(/_/g, " ").trim();
+      const parsed = canonicalizeServiceCore(mappedProvider ?? rawPrefix);
+      if (!parsed) continue;
+      let terms = envKeys.get(parsed.key);
+      if (!terms) {
+        terms = new Set();
+        envKeys.set(parsed.key, terms);
+      }
+      for (const t of parsed.matchTerms) terms.add(t);
+      if (mappedProvider) {
+        for (const a of getCanonicalProviderAliases(mappedProvider)) terms.add(a);
+      }
+      terms.add(lower);
+    }
+    if (envKeys.size > 1) return null;
+    if (envKeys.size === 1) {
+      const [[key, terms]] = [...envKeys.entries()];
+      envCandidate = { key, confidence: "env", matchTerms: [...terms] };
+    }
+  }
+
+  if (providerCandidate) {
+    if (hostCandidate && !serviceKeysAlign(providerCandidate, hostCandidate)) return null;
+    if (envCandidate && !serviceKeysAlign(providerCandidate, envCandidate)) return null;
+    const mergedTerms = new Set(providerCandidate.matchTerms);
+    if (hostCandidate) for (const t of hostCandidate.matchTerms) mergedTerms.add(t);
+    if (envCandidate) for (const t of envCandidate.matchTerms) mergedTerms.add(t);
+    return { ...providerCandidate, matchTerms: [...mergedTerms] };
+  }
+  if (hostCandidate) {
+    if (envCandidate && !serviceKeysAlign(hostCandidate, envCandidate)) return null;
+    const mergedTerms = new Set(hostCandidate.matchTerms);
+    if (envCandidate) for (const t of envCandidate.matchTerms) mergedTerms.add(t);
+    return { ...hostCandidate, matchTerms: [...mergedTerms] };
+  }
+  if (envCandidate) {
+    return envCandidate;
+  }
+
+  const rawName = doc.name.trim();
+  const brandMatch = /^([A-Za-z][A-Za-z0-9]{3,24})(?:[\s\-_:/]+|\s+[—–-]\s+)(.+)$/.exec(rawName);
+  if (brandMatch) {
+    const lead = brandMatch[1].toLowerCase();
+    const rest = brandMatch[2].trim();
+    const restAlpha = rest.replace(/[^A-Za-z0-9\u4e00-\u9fff]+/gu, "");
+    if (
+      !isGenericBrandToken(lead) &&
+      restAlpha.length >= 2 &&
+      !/^v?\d+(?:\.\d+)*$/i.test(rest)
+    ) {
+      return { key: lead, confidence: "brand", matchTerms: [lead] };
+    }
+  }
+
+  return null;
+}
+
+export function isServiceExplicitlyRequested(
+  query: string,
+  service: Pick<ServiceDiversityKey, "key" | "matchTerms">,
+): boolean {
+  const queryLower = query.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!queryLower) return false;
+  const queryWords = queryLower.split(/[^a-z0-9]+/).filter(Boolean);
+  const adjacentWordPairs = new Set<string>();
+  for (let i = 0; i + 1 < queryWords.length; i += 1) {
+    adjacentWordPairs.add(`${queryWords[i]}${queryWords[i + 1]}`);
+  }
+  const candidates = [...new Set([service.key, ...service.matchTerms])];
+  for (const term of candidates) {
+    const clean = term.trim().toLowerCase();
+    if (!clean) continue;
+    if (/[\u4e00-\u9fff]/u.test(clean)) {
+      if (clean.length >= 2 && queryLower.includes(clean)) return true;
+      continue;
+    }
+    if (hasAsciiWordMatch(queryLower, clean)) return true;
+    const compact = clean.replace(/[\s\-_.]+/g, "");
+    if (compact.length >= 5) {
+      if (hasAsciiWordMatch(queryLower, compact)) return true;
+      if (adjacentWordPairs.has(compact)) return true;
+    }
+  }
+  return false;
+}
+
 export function diversifySearchHitsByProvider(
   hits: readonly SearchHit[],
   docsById: ReadonlyMap<string, SearchDocumentSummary>,
   maxPerProvider = MAX_SINGLE_PROVIDER_PER_PAGE,
   pageSize = 12,
+  query = "",
+  initialPagePrefix: readonly SearchHit[] = [],
 ): SearchHit[] {
-  if (hits.length <= maxPerProvider || maxPerProvider < 1) return [...hits];
-  const primaryProviderOf = (hit: SearchHit): string | null => {
-    const dp = docsById.get(hit.objectId)?.dataProviders ?? [];
-    if (dp.length !== 1) return null;
-    const key = dp[0]?.trim().toLowerCase() ?? "";
-    return key || null;
+  if (maxPerProvider < 1 || hits.length === 0) return [...hits];
+  if (initialPagePrefix.length === 0 && hits.length <= maxPerProvider) return [...hits];
+  const serviceKeyOf = (hit: SearchHit): string | null => {
+    const doc = docsById.get(hit.objectId);
+    if (!doc) return null;
+    const svc = deriveServiceDiversityKey(doc);
+    if (!svc) return null;
+    if (query && isServiceExplicitlyRequested(query, svc)) return null;
+    return svc.key;
   };
   const distinctKeys = new Set<string>();
   let hasUncapped = false;
-  for (const h of hits) {
-    const p = primaryProviderOf(h);
+  for (const h of [...initialPagePrefix, ...hits]) {
+    const p = serviceKeyOf(h);
     if (p) distinctKeys.add(p);
     else hasUncapped = true;
   }
@@ -480,16 +952,27 @@ export function diversifySearchHitsByProvider(
   const chunkSize = Math.max(maxPerProvider, pageSize);
   let remaining = [...hits];
   const out: SearchHit[] = [];
+  let isFirstChunk = true;
   while (remaining.length > 0) {
     const counts = new Map<string, number>();
+    let targetLen = chunkSize;
+    if (isFirstChunk && initialPagePrefix.length > 0) {
+      const prefixSlice = initialPagePrefix.slice(-Math.min(initialPagePrefix.length, chunkSize - 1));
+      for (const ph of prefixSlice) {
+        const pk = serviceKeyOf(ph);
+        if (pk) counts.set(pk, (counts.get(pk) ?? 0) + 1);
+      }
+      targetLen = Math.max(1, chunkSize - prefixSlice.length);
+    }
+    isFirstChunk = false;
     const chunk: SearchHit[] = [];
     const nextRemaining: SearchHit[] = [];
     for (const h of remaining) {
-      if (chunk.length >= chunkSize) {
+      if (chunk.length >= targetLen) {
         nextRemaining.push(h);
         continue;
       }
-      const p = primaryProviderOf(h);
+      const p = serviceKeyOf(h);
       if (!p) {
         chunk.push(h);
         continue;
@@ -502,8 +985,8 @@ export function diversifySearchHitsByProvider(
         nextRemaining.push(h);
       }
     }
-    if (chunk.length < chunkSize && nextRemaining.length > 0) {
-      const need = chunkSize - chunk.length;
+    if (chunk.length < targetLen && nextRemaining.length > 0) {
+      const need = targetLen - chunk.length;
       chunk.push(...nextRemaining.splice(0, need));
     }
     out.push(...chunk);
@@ -683,34 +1166,6 @@ const GENERIC_ENTITY_WORDS = new Set([
   "node",
   "script",
   "scripts",
-]);
-
-const GENERIC_ENV_VARS = new Set([
-  "api_key",
-  "auth_token",
-  "access_token",
-  "secret_key",
-  "token",
-  "skill_dir",
-  "cache_dir",
-  "output_dir",
-  "work_dir",
-  "data_dir",
-  "base_url",
-  "api_url",
-  "endpoint",
-  "log_level",
-  "timeout",
-  "proxy",
-  "http_proxy",
-  "https_proxy",
-  "user_agent",
-  "debug",
-  "env",
-  "home",
-  "path",
-  "port",
-  "host",
 ]);
 
 function isAsciiAlphaNum(code: number): boolean {
@@ -1686,17 +2141,27 @@ export class HybridSearchEngine {
     let stage2Ms = 0;
     let decisionCalls = 0;
     let decisionInputTokens = 0;
+    let items: SearchHit[] = [];
+    let hasMore = false;
+    let verifiedSoFar = 0;
 
     const runLocked = async (): Promise<void> => {
       this.pruneHiddenSessionHits(activeSession);
       const diversifyUnserved = (): void => {
-        if (activeSession.verified.length <= activeSession.servedCount + MAX_SINGLE_PROVIDER_PER_PAGE) return;
+        if (activeSession.verified.length <= activeSession.servedCount) return;
+        const prefixLen = activeSession.servedCount % pageSize;
+        const pagePrefix =
+          prefixLen > 0
+            ? activeSession.verified.slice(activeSession.servedCount - prefixLen, activeSession.servedCount)
+            : [];
         const unserved = activeSession.verified.slice(activeSession.servedCount);
         const diversified = diversifySearchHitsByProvider(
           unserved,
-          this.docsById,
+          this.buildEffectiveDocsMap([...pagePrefix, ...unserved], activeSession.hydratedOverlays),
           MAX_SINGLE_PROVIDER_PER_PAGE,
           pageSize,
+          boundedQuery,
+          pagePrefix,
         );
         activeSession.verified.splice(activeSession.servedCount, unserved.length, ...diversified);
       };
@@ -1772,21 +2237,21 @@ export class HybridSearchEngine {
         diversifyUnserved();
       }
       this.pruneHiddenSessionHits(activeSession);
+      const start = (page - 1) * pageSize;
+      items = activeSession.verified.slice(start, neededEnd);
+      if (items.length > 0) {
+        activeSession.servedCount = Math.max(activeSession.servedCount, start + items.length);
+      }
+      verifiedSoFar = activeSession.verified.length;
+      hasMore =
+        page < this.config.maxPage &&
+        (activeSession.verified.length > neededEnd ||
+          (!activeSession.tailExhausted && activeSession.verified.length >= neededEnd));
     };
 
     const nextLock = activeSession.lock.then(runLocked, runLocked);
     activeSession.lock = nextLock.catch(() => undefined);
     await nextLock;
-
-    const start = (page - 1) * pageSize;
-    const items = activeSession.verified.slice(start, neededEnd);
-    if (items.length > 0) {
-      activeSession.servedCount = Math.max(activeSession.servedCount, start + items.length);
-    }
-    const hasMore =
-      page < this.config.maxPage &&
-      (activeSession.verified.length > neededEnd ||
-        (!activeSession.tailExhausted && activeSession.verified.length >= neededEnd));
 
     const abstained = page === 1 && items.length === 0;
     return {
@@ -1800,7 +2265,7 @@ export class HybridSearchEngine {
       hasMore,
       abstained,
       poolSize: activeSession.pool.length,
-      verifiedSoFar: activeSession.verified.length,
+      verifiedSoFar,
       stage1Ms,
       stage2Ms,
       decisionCalls,

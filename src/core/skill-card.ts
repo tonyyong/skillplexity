@@ -545,6 +545,72 @@ const GATED_DOMAIN_TO_ENV_PREFIXES: Record<string, readonly string[]> = {
   "api.alpaca.markets": ["ALPACA"],
 };
 
+const EXTRA_ENV_PREFIX_TO_PROVIDER: Readonly<Record<string, string>> = {
+  LONGPORT: "Longbridge",
+  LONGBRIDGE: "Longbridge",
+  IBKR: "Interactive Brokers (IBKR)",
+  OPENDART: "OpenDART",
+  DART: "OpenDART",
+  SENTISENSE: "SentiSense",
+  EQUIBLES: "Equibles",
+  UNUSUAL_WHALES: "Unusual Whales",
+  DUNE: "Dune Analytics",
+  BIRDEYE: "Birdeye",
+};
+
+export function mapHostToCanonicalProvider(rawHost: string): string | null {
+  const host = rawHost.trim().toLowerCase().replace(/^\.+|\.+$/g, "").replace(/:\d+$/, "");
+  if (!host) return null;
+  for (const [re, provider] of DOMAIN_TO_PROVIDER) {
+    if (re.test(host)) return provider;
+  }
+  return null;
+}
+
+const ENV_PREFIX_TO_PROVIDER_MAP: ReadonlyMap<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const [domain, prefixes] of Object.entries(GATED_DOMAIN_TO_ENV_PREFIXES)) {
+    const provider = mapHostToCanonicalProvider(domain);
+    if (!provider) continue;
+    for (const p of prefixes) {
+      map.set(p.toUpperCase(), provider);
+    }
+  }
+  for (const [prefix, provider] of Object.entries(EXTRA_ENV_PREFIX_TO_PROVIDER)) {
+    if (!map.has(prefix)) map.set(prefix, provider);
+  }
+  return map;
+})();
+
+export function mapEnvPrefixToCanonicalProvider(rawPrefix: string): string | null {
+  const norm = rawPrefix.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (!norm) return null;
+  return ENV_PREFIX_TO_PROVIDER_MAP.get(norm) ?? ENV_PREFIX_TO_PROVIDER_MAP.get(norm.replace(/_/g, "")) ?? null;
+}
+
+const PROVIDER_TO_ALIASES_MAP: ReadonlyMap<string, readonly string[]> = (() => {
+  const byProv = new Map<string, Set<string>>();
+  for (const [prefix, provider] of ENV_PREFIX_TO_PROVIDER_MAP.entries()) {
+    const provKey = provider.toLowerCase();
+    let set = byProv.get(provKey);
+    if (!set) {
+      set = new Set();
+      byProv.set(provKey, set);
+    }
+    const readable = prefix.toLowerCase().replace(/_/g, " ").trim();
+    if (readable.length >= 3) set.add(readable);
+  }
+  const out = new Map<string, readonly string[]>();
+  for (const [k, v] of byProv.entries()) out.set(k, [...v]);
+  return out;
+})();
+
+export function getCanonicalProviderAliases(provider: string): readonly string[] {
+  const canonical = mapEnvPrefixToCanonicalProvider(provider) ?? provider.trim();
+  if (!canonical) return [];
+  return PROVIDER_TO_ALIASES_MAP.get(canonical.toLowerCase()) ?? [];
+}
+
 const GATED_DOMAINS = Object.keys(GATED_DOMAIN_TO_ENV_PREFIXES);
 
 const CTRL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/gu;

@@ -182,7 +182,7 @@ For contributors and self-hosters who want to extend or deploy Skillplexity:
 
 * **Lightweight Single-SQLite Core**: Built on Node 24's built-in `node:sqlite` and Hono with minimal runtime dependencies (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`) and a dependency-free vanilla web UI.
 * **Two-Stage Hybrid Search**: Lazily warms a lean in-memory 768-dimensional semantic + reverse entity boost (`+0.06`) index on first admitted search, then batch-hydrates `SKILL.md` distillation and install readiness strictly for the 50-candidate precision verification window (`rankScore` with symmetric `queryLanguageBoost`, monotonic `githubStarsBoost`, and quality/readiness penalties, plus `nearMatches` abstention; SQLite FTS5 as offline fallback only) with page-depth/concurrency budget guardrails.
-* **Automated Daily Pipeline**: Runs parallel discovery, cross-platform version consolidation, Single-Pass 1 MB structured extraction, batched checkpoint commits, and daily change reporting.
+* **Automated Daily Pipeline**: Runs parallel discovery, cross-platform version consolidation with structural mirror provenance demotion, Single-Pass 1 MB structured extraction, zero-LLM versioned static fact reconciliation, batched checkpoint commits, and daily change reporting.
 
 ### Repository Layout
 

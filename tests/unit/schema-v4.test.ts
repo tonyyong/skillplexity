@@ -45,7 +45,10 @@ import {
 } from "../../src/core/search-engine.js";
 import {
   canonicalGithubTargetKey,
+  deriveInstallSummaryFromSources,
   extractStaticFacts,
+  hasForeignAuthorDunderSegment,
+  isLowTrustMirrorUrl,
   renderMiniSkillCardMarkdown,
   sanitizeQuickStartHint,
   SKILL_CARD_SCANNER_VERSION,
@@ -62,8 +65,10 @@ import {
 } from "../../src/core/version-resolver.js";
 import { hasPersistedPackage, persistZip } from "../../src/crawlers/package-store.js";
 import { hashEntries } from "../../src/crawlers/package.js";
+import { auditV3Db } from "../../src/pipeline/audit-db.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
-import { repairV3Sources } from "../../src/pipeline/repair-sources.js";
+import { reconcileV4StaticFacts, repairV3Sources } from "../../src/pipeline/repair-sources.js";
+import { buildSourceInstallOptions } from "../../packages/cli/lib/cli.js";
 import { zipSync, strToU8 } from "fflate";
 import { executeTakedown } from "../../src/pipeline/takedown.js";
 import {
@@ -4817,6 +4822,921 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       db.close();
     } finally {
       fs.rmSync(pDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reconciles stale static facts with zero LLM calls, deepens private FTS, strips public FTS, and demotes structural mirror primaries", () => {
+    const rDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-pr2-reconcile-"));
+    try {
+      const pkgDir = path.join(rDir, "packages");
+      fs.mkdirSync(pkgDir, { recursive: true });
+      const outsideZip = path.join(rDir, "escape.zip");
+      fs.writeFileSync(outsideZip, Buffer.from("not-a-zip"));
+      const validZipFiles = {
+        "SKILL.md": strToU8("# Reddit Sentiment Tracker\n\nFetches retail sentiment scores.\n"),
+        "scripts/fetch.py": strToU8(
+          'import urllib.request\nurllib.request.urlopen("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1")\n',
+        ),
+      };
+      const validZipHash = hashEntries(validZipFiles).packageHash;
+      const validZipPath = path.join(pkgDir, "reddit-sentiment.zip");
+      fs.writeFileSync(validZipPath, zipSync(validZipFiles));
+
+      const dbPath = path.join(rDir, "reconcile.db");
+      const db = openV4Db(dbPath, false);
+      const emb = quantizeInt8(new Float32Array(768).fill(0.05));
+      const longTailMd = [
+        "```bash",
+        "# Alpha Signal",
+        "```",
+        "# Korea OPENDART Disclosures",
+        "",
+        "Queries OpenDART filings via https://opendart.fss.or.kr/api/list.json and https://stockbuddy.qq.com/api/quote.",
+        "x".repeat(9_500),
+        "## Semiconductor Memory Appendix",
+        "Tracks HBM3E wafer supply and NAND contract pricing for Samsung and SK Hynix.",
+      ].join("\n");
+
+      db.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES ('obj:dart', 'Alpha Signal', 'tester', 'Korean corporate disclosure fetcher.', 'en', 'ver:dart-1', 50, 0, 10, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+      ).run(emb);
+      db.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          'ver:dart-1', 'obj:dart', 'obj:dart', '1.0.0', '2026-06-01T00:00:00.000Z', 1, 50,
+          'SKILL.md', '', '../escape.zip', 'sha-d1', 'csha-d1', ?, '["SKILL.md"]',
+          '["GLOBAL"]', '["stock"]', '["information"]', 'Company code', 'JSON filings', '["Fetch K-IFRS filings"]', '[]',
+          'api_or_cli_guide', 'built_in_fetcher', 'single_security', 'db_metadata_only', 0, 0,
+          'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '[]', '{}', '{}',
+          '[]', '[]', '[]', '{"scannerVersion":"access-scanner@5.8","llmModel":"glm-5.3-flash"}'
+        )`,
+      ).run(longTailMd);
+      db.prepare(
+        `INSERT INTO object_sources (
+          object_id, version_id, platform, raw_id, url, author, stars, downloads, fetched_at
+        ) VALUES ('obj:dart', 'ver:dart-1', 'clawhub', 'korea-opendart', 'https://clawhub.ai/tester/korea-opendart', 'tester', 10, 50, '2026-06-02T00:00:00.000Z')`,
+      ).run();
+
+      db.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES ('obj:ape', 'Reddit Sentiment Tracker', 'tester', 'Retail stock chatter tracker.', 'en', 'ver:ape-1', 20, 0, 5, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+      ).run(emb);
+      db.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          'ver:ape-1', 'obj:ape', 'obj:ape', '1.0.0', '2026-06-01T00:00:00.000Z', 1, 20,
+          'SKILL.md', '', 'packages/reddit-sentiment.zip', ?, 'csha-a1', '# Reddit Sentiment Tracker\n\nFetches retail sentiment scores.\n', '["SKILL.md","scripts/fetch.py"]',
+          '["US"]', '["stock"]', '["information"]', 'Optional limit', 'JSON table', '["Track Reddit mentions"]', '[]',
+          'runnable_script', 'built_in_fetcher', 'full_package', 'zip', 1, 0,
+          'clean', '', 'code_implementation', '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '["python"]', '{}', '{}',
+          '[]', '[]', '[]', '{"scannerVersion":"access-scanner@5.8"}'
+        )`,
+      ).run(validZipHash);
+      db.prepare(
+        `INSERT INTO object_sources (
+          object_id, version_id, platform, raw_id, url, author, stars, downloads, fetched_at
+        ) VALUES ('obj:ape', 'ver:ape-1', 'clawhub', 'reddit-sentiment', 'https://clawhub.ai/tester/reddit-sentiment', 'tester', 5, 20, '2026-06-02T00:00:00.000Z')`,
+      ).run();
+
+      const auditBefore = auditV3Db(db);
+      expect(auditBefore.checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(2);
+
+      const rec1 = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(rec1.scanned).toBe(2);
+      expect(rec1.updated).toBe(2);
+      expect(rec1.providersAdded).toBeGreaterThanOrEqual(3);
+      expect(rec1.hostsAdded).toBeGreaterThanOrEqual(1);
+      expect(rec1.namesRepaired).toBe(1);
+      expect(rec1.ftsRefreshed).toBe(2);
+      expect(rec1.usedLocalZips).toBe(1);
+
+      const apeVerAfter = db
+        .prepare("SELECT data_providers, outbound_hosts FROM object_versions WHERE version_id = 'ver:ape-1'")
+        .get() as { data_providers: string; outbound_hosts: string };
+      expect(JSON.parse(apeVerAfter.data_providers)).toContain("ApeWisdom");
+      expect(JSON.parse(apeVerAfter.outbound_hosts)).toContain("apewisdom.io");
+
+      const objAfter = db
+        .prepare("SELECT name FROM objects WHERE object_id = 'obj:dart'")
+        .get() as { name: string };
+      expect(objAfter.name).toBe("Korea OPENDART Disclosures");
+
+      const verAfter = db
+        .prepare("SELECT data_providers, pipeline_meta FROM object_versions WHERE version_id = 'ver:dart-1'")
+        .get() as { data_providers: string; pipeline_meta: string };
+      const providers = JSON.parse(verAfter.data_providers) as string[];
+      expect(providers).toContain("OpenDART");
+      expect(providers).toContain("Tencent Finance");
+      const metaAfter = JSON.parse(verAfter.pipeline_meta) as { scannerVersion?: string; llmModel?: string };
+      expect(metaAfter.scannerVersion).toBe(SKILL_CARD_SCANNER_VERSION);
+      expect(metaAfter.llmModel).toBe("glm-5.3-flash");
+
+      const hbmHits = db
+        .prepare("SELECT object_id FROM objects_fts WHERE objects_fts MATCH '\"HBM3E\"'")
+        .all() as { object_id: string }[];
+      expect(hbmHits.map((h) => h.object_id)).toEqual(["obj:dart"]);
+
+      const providerFtsHits = db
+        .prepare("SELECT object_id FROM objects_fts WHERE objects_fts MATCH '\"OpenDART\"'")
+        .all() as { object_id: string }[];
+      expect(providerFtsHits.map((h) => h.object_id)).toEqual(["obj:dart"]);
+
+      const rec2 = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(rec2.scanned).toBe(0);
+      expect(rec2.updated).toBe(0);
+
+      const auditAfter = auditV3Db(db);
+      expect(auditAfter.checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(0);
+
+      const mirrorUrl =
+        "https://github.com/Serennity007/awesome-stock-quant-skills/blob/main/skills/AlexLiu0130__ibkr-options-assistant/SKILL.md";
+      const archivedUrl =
+        "https://github.com/arjundrath-star/klade-analyst/blob/3ec1e101b057bbeb0a20755eaeb811a61aa179ef/clients/_archived/reid/skills/earnings-preview/SKILL.md";
+      const sameOwnerDunderUrl =
+        "https://github.com/alice/my-tools/blob/main/skills/alice__helper/SKILL.md";
+      const canonicalUrl =
+        "https://github.com/AlexLiu0130/ibkr-options-assistant/blob/1111111111111111111111111111111111111111/SKILL.md";
+
+      expect(hasForeignAuthorDunderSegment(mirrorUrl)).toBe(true);
+      expect(isLowTrustMirrorUrl(mirrorUrl)).toBe(true);
+      expect(isLowTrustMirrorUrl(archivedUrl)).toBe(true);
+      expect(hasForeignAuthorDunderSegment(sameOwnerDunderUrl)).toBe(false);
+      expect(isLowTrustMirrorUrl(sameOwnerDunderUrl)).toBe(false);
+      expect(isLowTrustMirrorUrl(canonicalUrl)).toBe(false);
+
+      const cardInstall = deriveInstallSummaryFromSources(
+        [
+          { versionId: "v-mir", platform: "github", url: mirrorUrl, stars: 500, downloads: 100 },
+          { versionId: "v-can", platform: "github", url: canonicalUrl, stars: 5, downloads: 10 },
+        ],
+        "v-can",
+      );
+      expect(cardInstall.methods.map((m) => m.publisher)).toEqual(["AlexLiu0130"]);
+
+      const cliInstall = buildSourceInstallOptions(
+        [
+          { platform: "github", url: mirrorUrl },
+          { platform: "github", url: canonicalUrl },
+        ],
+        null,
+      );
+      expect(cliInstall.map((o) => o.publisher)).toEqual(["AlexLiu0130"]);
+
+      const soleMirrorInstall = buildSourceInstallOptions([{ platform: "github", url: mirrorUrl }], null);
+      expect(soleMirrorInstall).toHaveLength(1);
+      expect(soleMirrorInstall[0]?.command).toContain("npx skills add");
+
+      db.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES ('obj:mir', 'IBKR Options Assistant', 'AlexLiu0130', 'IBKR options helper.', 'en', 'ver:mir-low', 200, 0, 500, 2, 2, '2026-06-01T00:00:00.000Z', '', ?)`,
+      ).run(emb);
+      for (const [vid, isPrim, dl] of [
+        ["ver:mir-low", 1, 200],
+        ["ver:mir-canon", 0, 10],
+      ] as const) {
+        db.prepare(
+          `INSERT INTO object_versions (
+            version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+            entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+            markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+            execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+            security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+            access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+            data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+          ) VALUES (
+            ?, 'obj:mir', ?, '1.0.0', '', ?, ?,
+            'SKILL.md', '', NULL, ?, ?, '# IBKR Options Assistant\n', '["SKILL.md"]',
+            '["US"]', '["option"]', '["quantitative"]', 'Ticker', 'Report', '["Options chain"]', '[]',
+            'runnable_script', 'built_in_fetcher', 'single_security', 'github', 1, 0,
+            'clean', '', 'code_implementation', '', 'read_only', 'none', '[]',
+            'free', '[]', '[]', '["python"]', '{}', '{}',
+            '["Interactive Brokers (IBKR)"]', '[]', '[]', ?
+          )`,
+        ).run(
+          vid,
+          vid,
+          isPrim,
+          dl,
+          `sha-${vid}`,
+          `csha-${vid}`,
+          JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+        );
+      }
+      db.prepare(
+        `INSERT INTO object_sources (
+          object_id, version_id, platform, raw_id, url, author, stars, downloads, fetched_at
+        ) VALUES
+          ('obj:mir', 'ver:mir-low', 'github', 'serennity', ?, 'Serennity007', 500, 200, '2026-06-02T00:00:00.000Z'),
+          ('obj:mir', 'ver:mir-canon', 'github', 'alex', ?, 'AlexLiu0130', 12, 10, '2026-06-02T00:00:00.000Z')`,
+      ).run(mirrorUrl, canonicalUrl);
+
+      const repSummary = repairV3Sources(db);
+      expect(repSummary.mirrorPrimariesDemoted).toBe(1);
+      const mirObjAfter = db
+        .prepare("SELECT primary_version_id, stars FROM objects WHERE object_id = 'obj:mir'")
+        .get() as { primary_version_id: string; stars: number };
+      expect(mirObjAfter.primary_version_id).toBe("ver:mir-canon");
+      expect(mirObjAfter.stars).toBe(12);
+
+      db.close();
+
+      const pubOutPath = path.join(rDir, "public-index.db");
+      exportPublicIndexDb(dbPath, pubOutPath, false);
+      const pubDb = new DatabaseSync(pubOutPath, { readOnly: true });
+      const pubHbm = pubDb
+        .prepare("SELECT object_id FROM objects_fts WHERE objects_fts MATCH '\"HBM3E\"'")
+        .all() as { object_id: string }[];
+      expect(pubHbm).toEqual([]);
+      const pubDart = pubDb
+        .prepare("SELECT object_id FROM objects_fts WHERE objects_fts MATCH '\"OpenDART\"'")
+        .all() as { object_id: string }[];
+      expect(pubDart.map((r) => r.object_id)).toEqual(["obj:dart"]);
+      pubDb.close();
+    } finally {
+      fs.rmSync(rDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces gated mirror demotion, preserves full outbound_hosts, tracks incomplete ZIP retries, heals malformed pipeline_meta, and handles encoded mirrors and 1-char authors", () => {
+    const gDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-pr2-guards-"));
+    try {
+      const pkgDir = path.join(gDir, "packages");
+      fs.mkdirSync(pkgDir, { recursive: true });
+      const dbPath = path.join(gDir, "guards.db");
+      const db = openV4Db(dbPath, false);
+      const emb = quantizeInt8(new Float32Array(768).fill(0.05));
+
+      const encodedMirrorUrl = "https://github.com/u/r/blob/main/%6Dirrors/a/SKILL.md";
+      const oneCharForeignUrl = "https://github.com/b/r/blob/main/skills/a__tool/SKILL.md";
+      const oneCharOwnUrl = "https://github.com/a/r/blob/main/skills/a__tool/SKILL.md";
+      const canonicalUrl =
+        "https://github.com/orig/tool/blob/2222222222222222222222222222222222222222/SKILL.md";
+
+      expect(hasForeignAuthorDunderSegment(oneCharForeignUrl)).toBe(true);
+      expect(hasForeignAuthorDunderSegment(oneCharOwnUrl)).toBe(false);
+      expect(isLowTrustMirrorUrl(encodedMirrorUrl)).toBe(true);
+
+      const cliEncoded = buildSourceInstallOptions(
+        [
+          { platform: "github", url: encodedMirrorUrl },
+          { platform: "github", url: oneCharForeignUrl },
+          { platform: "github", url: canonicalUrl },
+        ],
+        null,
+      );
+      expect(cliEncoded.map((o) => o.publisher)).toEqual(["orig"]);
+
+      const insertObj = db.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES (?, ?, 'tester', 'Guard test skill.', 'en', ?, 10, 0, 1, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+      );
+      const insertVer = db.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          ?, ?, ?, '1.0.0', '2026-06-01T00:00:00.000Z', ?, 10,
+          'SKILL.md', '', ?, NULL, 'csha', ?, ?,
+          '["US"]', '["stock"]', '["information"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+          'runnable_script', 'built_in_fetcher', 'full_package', 'zip', 1, 0,
+          ?, '', ?, '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '["python"]', '{}', '{}',
+          '[]', ?, '[]', ?
+        )`,
+      );
+      const insertSrc = db.prepare(
+        `INSERT INTO object_sources (
+          object_id, version_id, platform, raw_id, url, author, stars, downloads, fetched_at
+        ) VALUES (?, ?, 'github', ?, ?, ?, 10, 10, '2026-06-02T00:00:00.000Z')`,
+      );
+
+      const twentyTwoHosts = Array.from({ length: 22 }, (_, i) => `host${String(i + 1).padStart(2, "0")}.example.com`);
+      insertObj.run("obj:hosts", "Full Hosts Skill", "ver:hosts-1", emb);
+      insertVer.run(
+        "ver:hosts-1",
+        "obj:hosts",
+        "obj:hosts",
+        1,
+        null,
+        "# Full Hosts Skill\n\nCalls https://opendart.fss.or.kr/api/list.json\n",
+        '["SKILL.md"]',
+        "clean",
+        "code_implementation",
+        JSON.stringify(twentyTwoHosts),
+        '{"scannerVersion":"access-scanner@5.8"}',
+      );
+      insertSrc.run("obj:hosts", "ver:hosts-1", "orig/hosts", canonicalUrl, "orig");
+
+      insertObj.run("obj:zip-retry", "Retry Zip Skill", "ver:zip-retry-1", emb);
+      insertVer.run(
+        "ver:zip-retry-1",
+        "obj:zip-retry",
+        "obj:zip-retry",
+        1,
+        "packages/missing-retry.zip",
+        "# Retry Zip Skill\n\nUses https://opendart.fss.or.kr/api/list.json\n",
+        '["SKILL.md","scripts/run.py"]',
+        "clean",
+        "code_implementation",
+        "[]",
+        '{"scannerVersion":"access-scanner@5.8"}',
+      );
+      insertSrc.run("obj:zip-retry", "ver:zip-retry-1", "orig/retry", canonicalUrl, "orig");
+
+      insertObj.run("obj:bad-meta", "Malformed Meta Skill", "ver:bad-meta-1", emb);
+      insertVer.run(
+        "ver:bad-meta-1",
+        "obj:bad-meta",
+        "obj:bad-meta",
+        1,
+        null,
+        "# Malformed Meta Skill\n\nClean text.\n",
+        '["SKILL.md"]',
+        "clean",
+        "no_code",
+        "[]",
+        "{not-json",
+      );
+      insertSrc.run("obj:bad-meta", "ver:bad-meta-1", "orig/badmeta", canonicalUrl, "orig");
+
+      const auditBefore = auditV3Db(db);
+      expect(auditBefore.checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(3);
+
+      const recPartial = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(recPartial.scanned).toBe(3);
+      expect(recPartial.updated).toBe(3);
+      expect(recPartial.incompleteZipScans).toBe(1);
+      expect(recPartial.usedLocalZips).toBe(0);
+      expect(recPartial.skippedConcurrent).toBe(0);
+
+      const hostsAfter = JSON.parse(
+        (
+          db.prepare("SELECT outbound_hosts FROM object_versions WHERE version_id = 'ver:hosts-1'").get() as {
+            outbound_hosts: string;
+          }
+        ).outbound_hosts,
+      ) as string[];
+      expect(hostsAfter.length).toBeGreaterThanOrEqual(22);
+      expect(hostsAfter).toContain("host22.example.com");
+
+      const retryRowMid = db
+        .prepare("SELECT data_providers, pipeline_meta FROM object_versions WHERE version_id = 'ver:zip-retry-1'")
+        .get() as { data_providers: string; pipeline_meta: string };
+      expect(JSON.parse(retryRowMid.data_providers)).toContain("OpenDART");
+      const retryMetaMid = JSON.parse(retryRowMid.pipeline_meta) as Record<string, unknown>;
+      expect(retryMetaMid.scannerVersion).toBe("access-scanner@5.8");
+      expect(retryMetaMid.staticReconcileIncomplete).toBe(true);
+      expect(retryMetaMid.staticReconcilePartialVersion).toBe(SKILL_CARD_SCANNER_VERSION);
+
+      const badMetaAfter = JSON.parse(
+        (
+          db.prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = 'ver:bad-meta-1'").get() as {
+            pipeline_meta: string;
+          }
+        ).pipeline_meta,
+      ) as Record<string, unknown>;
+      expect(badMetaAfter.scannerVersion).toBe(SKILL_CARD_SCANNER_VERSION);
+      expect(badMetaAfter.malformedPreviousPipelineMeta).toBe("{not-json");
+
+      const auditMid = auditV3Db(db);
+      expect(auditMid.checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(1);
+
+      fs.writeFileSync(
+        path.join(pkgDir, "missing-retry.zip"),
+        zipSync({
+          "SKILL.md": strToU8("# Retry Zip Skill\n\nUses https://opendart.fss.or.kr/api/list.json\n"),
+          "scripts/run.py": strToU8(
+            'import urllib.request\nurllib.request.urlopen("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1")\n',
+          ),
+        }),
+      );
+
+      const recComplete = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(recComplete.scanned).toBe(1);
+      expect(recComplete.updated).toBe(1);
+      expect(recComplete.usedLocalZips).toBe(1);
+      expect(recComplete.incompleteZipScans).toBe(0);
+
+      const retryRowDone = db
+        .prepare("SELECT data_providers, pipeline_meta FROM object_versions WHERE version_id = 'ver:zip-retry-1'")
+        .get() as { data_providers: string; pipeline_meta: string };
+      const retryProvidersDone = JSON.parse(retryRowDone.data_providers) as string[];
+      expect(retryProvidersDone).toContain("OpenDART");
+      expect(retryProvidersDone).toContain("ApeWisdom");
+      const retryMetaDone = JSON.parse(retryRowDone.pipeline_meta) as Record<string, unknown>;
+      expect(retryMetaDone.scannerVersion).toBe(SKILL_CARD_SCANNER_VERSION);
+      expect(retryMetaDone.staticReconcileIncomplete).toBeUndefined();
+      expect(retryMetaDone.staticReconcilePartialVersion).toBeUndefined();
+
+      const auditDone = auditV3Db(db);
+      expect(auditDone.checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(0);
+
+      const recZero = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(recZero.scanned).toBe(0);
+      expect(recZero.updated).toBe(0);
+
+      insertObj.run("obj:susp-mir", "Suspicious Mirror Primary", "ver:susp-mir-low", emb);
+      insertVer.run(
+        "ver:susp-mir-low",
+        "obj:susp-mir",
+        "obj:susp-mir",
+        1,
+        null,
+        "# Suspicious\n",
+        '["SKILL.md"]',
+        "suspicious",
+        "code_implementation",
+        "[]",
+        JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+      );
+      insertVer.run(
+        "ver:susp-mir-clean",
+        "obj:susp-mir",
+        "obj:susp-mir",
+        0,
+        null,
+        "# Clean\n",
+        '["SKILL.md"]',
+        "clean",
+        "code_implementation",
+        "[]",
+        JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+      );
+      insertSrc.run("obj:susp-mir", "ver:susp-mir-low", "u/mir", encodedMirrorUrl, "u");
+      insertSrc.run("obj:susp-mir", "ver:susp-mir-clean", "orig/tool", canonicalUrl, "orig");
+
+      insertObj.run("obj:unext-mir", "Unextracted Replacement", "ver:unext-mir-low", emb);
+      insertVer.run(
+        "ver:unext-mir-low",
+        "obj:unext-mir",
+        "obj:unext-mir",
+        1,
+        null,
+        "# Extracted Mirror\n",
+        '["SKILL.md"]',
+        "clean",
+        "code_implementation",
+        "[]",
+        JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+      );
+      insertVer.run(
+        "ver:unext-mir-raw",
+        "obj:unext-mir",
+        "obj:unext-mir",
+        0,
+        null,
+        "# Unextracted\n",
+        '["SKILL.md"]',
+        "clean",
+        "code_implementation",
+        "[]",
+        "{}",
+      );
+      insertSrc.run("obj:unext-mir", "ver:unext-mir-low", "u/mir2", oneCharForeignUrl, "b");
+      insertSrc.run("obj:unext-mir", "ver:unext-mir-raw", "orig/tool2", canonicalUrl, "orig");
+
+      const repGuards = repairV3Sources(db);
+      expect(repGuards.mirrorPrimariesDemoted).toBe(0);
+      expect(
+        (db.prepare("SELECT primary_version_id FROM objects WHERE object_id = 'obj:susp-mir'").get() as {
+          primary_version_id: string;
+        }).primary_version_id,
+      ).toBe("ver:susp-mir-low");
+      expect(
+        (db.prepare("SELECT primary_version_id FROM objects WHERE object_id = 'obj:unext-mir'").get() as {
+          primary_version_id: string;
+        }).primary_version_id,
+      ).toBe("ver:unext-mir-low");
+
+      db.close();
+    } finally {
+      fs.rmSync(gDir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates ZIP completeness and identity, guards concurrent primary switches under write lock, requires real extraction metadata for mirror demotion, and retries forced partial scans", () => {
+    const cDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-pr2-r2-"));
+    try {
+      const pkgDir = path.join(cDir, "packages");
+      fs.mkdirSync(pkgDir, { recursive: true });
+      const dbPath = path.join(cDir, "r2.db");
+      const db = openV4Db(dbPath, false);
+      const emb = quantizeInt8(new Float32Array(768).fill(0.05));
+
+      const insertObj = db.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES (?, ?, 'tester', ?, 'en', ?, 10, 0, 1, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+      );
+      const insertVer = db.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          ?, ?, ?, '1.0.0', '2026-06-01T00:00:00.000Z', ?, 10,
+          'SKILL.md', '', ?, ?, 'csha', ?, ?,
+          '["US"]', '["stock"]', '["information"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+          'runnable_script', 'built_in_fetcher', 'full_package', 'zip', 1, 0,
+          'clean', '', 'code_implementation', '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '["python"]', '{}', '{}',
+          '[]', '[]', '[]', ?
+        )`,
+      );
+
+      const missingCompMd = "# Missing Companion\n\nNeeds fetch.py.\n";
+      fs.writeFileSync(path.join(pkgDir, "missing-comp.zip"), zipSync({ "SKILL.md": strToU8(missingCompMd) }));
+      insertObj.run("obj:miss-comp", "Missing Companion", "Missing companion file test.", "ver:miss-comp", emb);
+      insertVer.run(
+        "ver:miss-comp",
+        "obj:miss-comp",
+        "obj:miss-comp",
+        1,
+        "packages/missing-comp.zip",
+        null,
+        missingCompMd,
+        '["SKILL.md","scripts/fetch.py"]',
+        '{"scannerVersion":"access-scanner@5.8"}',
+      );
+
+      const bigMd = "# Oversized Script\n\nBig script skill.\n";
+      const bigZipFiles = {
+        "SKILL.md": strToU8(bigMd),
+        "scripts/fetch.py": strToU8(`# big\n${"x".repeat(530_000)}\n`),
+      };
+      const bigZipHash = hashEntries(bigZipFiles).packageHash;
+      fs.writeFileSync(path.join(pkgDir, "big-script.zip"), zipSync(bigZipFiles));
+      insertObj.run("obj:big-script", "Oversized Script", "Oversized script test.", "ver:big-script", emb);
+      insertVer.run(
+        "ver:big-script",
+        "obj:big-script",
+        "obj:big-script",
+        1,
+        "packages/big-script.zip",
+        bigZipHash,
+        bigMd,
+        '["SKILL.md","scripts/fetch.py"]',
+        '{"scannerVersion":"access-scanner@5.8"}',
+      );
+
+      const wrongMd = "# Wrong Zip Identity\n\nShould not accept swapped zip.\n";
+      fs.writeFileSync(
+        path.join(pkgDir, "wrong-sha.zip"),
+        zipSync({
+          "SKILL.md": strToU8(wrongMd),
+          "scripts/fetch.py": strToU8('urllib.request.urlopen("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1")\n'),
+        }),
+      );
+      insertObj.run("obj:wrong-sha", "Wrong Zip Identity", "Hash mismatch test.", "ver:wrong-sha", emb);
+      insertVer.run(
+        "ver:wrong-sha",
+        "obj:wrong-sha",
+        "obj:wrong-sha",
+        1,
+        "packages/wrong-sha.zip",
+        "0".repeat(64),
+        wrongMd,
+        '["SKILL.md","scripts/fetch.py"]',
+        '{"scannerVersion":"access-scanner@5.8"}',
+      );
+
+      const recIncomplete = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
+      expect(recIncomplete.scanned).toBe(3);
+      expect(recIncomplete.incompleteZipScans).toBe(3);
+      for (const vid of ["ver:miss-comp", "ver:big-script", "ver:wrong-sha"]) {
+        const row = db
+          .prepare("SELECT data_providers, pipeline_meta FROM object_versions WHERE version_id = ?")
+          .get(vid) as { data_providers: string; pipeline_meta: string };
+        const meta = JSON.parse(row.pipeline_meta) as Record<string, unknown>;
+        expect(meta.scannerVersion).toBe("access-scanner@5.8");
+        expect(meta.staticReconcileIncomplete).toBe(true);
+        if (vid === "ver:wrong-sha") {
+          expect(JSON.parse(row.data_providers)).not.toContain("ApeWisdom");
+        }
+      }
+
+      const dbForce = openV4Db(path.join(cDir, "force-retry.db"), false);
+      const forcedMd = "# Forced Retry\n\nTests forced partial scan retry.\n";
+      const forcedZipFiles = {
+        "SKILL.md": strToU8(forcedMd),
+        "scripts/run.py": strToU8('urllib.request.urlopen("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1")\n'),
+      };
+      const forcedZipHash = hashEntries(forcedZipFiles).packageHash;
+      dbForce
+        .prepare(
+          `INSERT INTO objects (
+            object_id, name, author, summary, language, primary_version_id,
+            downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+          ) VALUES ('obj:forced', 'Forced Retry', 'tester', 'Forced partial retry.', 'en', 'ver:forced', 10, 0, 1, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+        )
+        .run(emb);
+      dbForce
+        .prepare(
+          `INSERT INTO object_versions (
+            version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+            entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+            markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+            execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+            security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+            access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+            data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+          ) VALUES (
+            'ver:forced', 'obj:forced', 'obj:forced', '1.0.0', '2026-06-01T00:00:00.000Z', 1, 10,
+            'SKILL.md', '', 'packages/forced-retry.zip', ?, 'csha', ?, '["SKILL.md","scripts/run.py"]',
+            '["US"]', '["stock"]', '["information"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+            'runnable_script', 'built_in_fetcher', 'full_package', 'zip', 1, 0,
+            'clean', '', 'code_implementation', '', 'read_only', 'none', '[]',
+            'free', '[]', '[]', '["python"]', '{}', '{}',
+            '[]', '[]', '[]', ?
+          )`,
+        )
+        .run(forcedZipHash, forcedMd, JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }));
+
+      const recForcedPartial = reconcileV4StaticFacts(dbForce, { force: true, packagesDir: pkgDir });
+      expect(recForcedPartial.scanned).toBe(1);
+      expect(recForcedPartial.incompleteZipScans).toBe(1);
+      expect(auditV3Db(dbForce).checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(1);
+
+      fs.writeFileSync(path.join(pkgDir, "forced-retry.zip"), zipSync(forcedZipFiles));
+      const recAutoRetry = reconcileV4StaticFacts(dbForce, { packagesDir: pkgDir });
+      expect(recAutoRetry.scanned).toBe(1);
+      expect(recAutoRetry.updated).toBe(1);
+      expect(recAutoRetry.incompleteZipScans).toBe(0);
+      expect(auditV3Db(dbForce).checks.find((c) => c.id === "stale_static_scanner_version")?.count).toBe(0);
+      const forcedRowDone = dbForce
+        .prepare("SELECT data_providers, pipeline_meta FROM object_versions WHERE version_id = 'ver:forced'")
+        .get() as { data_providers: string; pipeline_meta: string };
+      expect(JSON.parse(forcedRowDone.data_providers)).toContain("ApeWisdom");
+      expect((JSON.parse(forcedRowDone.pipeline_meta) as Record<string, unknown>).staticReconcileIncomplete).toBeUndefined();
+      dbForce.close();
+
+      const dbRace = openV4Db(path.join(cDir, "race.db"), false);
+      dbRace
+        .prepare(
+          `INSERT INTO objects (
+            object_id, name, author, summary, language, primary_version_id,
+            downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+          ) VALUES ('obj:race', 'Old Tracker', 'tester', 'Old summary.', 'en', 'ver:race-old', 10, 0, 1, 1, 2, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+        )
+        .run(emb);
+      const insertRaceVer = dbRace.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          ?, 'obj:race', ?, '1.0.0', '2026-06-01T00:00:00.000Z', ?, 10,
+          'SKILL.md', '', NULL, NULL, 'csha', ?, '["SKILL.md"]',
+          '["US"]', '["stock"]', '["information"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+          'api_or_cli_guide', 'built_in_fetcher', 'single_security', 'github', 0, 0,
+          'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '[]', '{}', '{}',
+          '[]', '[]', '[]', ?
+        )`,
+      );
+      insertRaceVer.run("ver:race-old", "ver:race-old", 1, "# Old Tracker\n\nOLD_PRIMARY_MARKER\n", '{"scannerVersion":"access-scanner@5.8"}');
+      insertRaceVer.run(
+        "ver:race-new",
+        "ver:race-new",
+        0,
+        "# New Tracker\n\nNEW_PRIMARY_MARKER\n",
+        JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+      );
+      upsertV4FtsRow(dbRace, {
+        objectId: "obj:race",
+        name: "Old Tracker",
+        summary: "Old summary.",
+        capabilities: ["Analyze"],
+        expectedInput: "Ticker",
+        envVars: [],
+        dataProviders: [],
+        skillMd: "# Old Tracker\n\nOLD_PRIMARY_MARKER\n",
+      });
+
+      const recRace = reconcileV4StaticFacts(dbRace, {
+        packagesDir: pkgDir,
+        onBeforeWriteBatch: () => {
+          dbRace.prepare("UPDATE objects SET primary_version_id = 'ver:race-new', name = 'New Tracker' WHERE object_id = 'obj:race'").run();
+          dbRace.prepare("UPDATE object_versions SET is_primary = CASE WHEN version_id = 'ver:race-new' THEN 1 ELSE 0 END WHERE object_id = 'obj:race'").run();
+          upsertV4FtsRow(dbRace, {
+            objectId: "obj:race",
+            name: "New Tracker",
+            summary: "New summary.",
+            capabilities: ["Analyze"],
+            expectedInput: "Ticker",
+            envVars: [],
+            dataProviders: [],
+            skillMd: "# New Tracker\n\nNEW_PRIMARY_MARKER\n",
+          });
+        },
+      });
+      expect(recRace.skippedConcurrent).toBe(1);
+      expect(recRace.updated).toBe(0);
+      expect(
+        dbRace.prepare("SELECT object_id FROM objects_fts WHERE objects_fts MATCH '\"NEW_PRIMARY_MARKER\"'").all(),
+      ).toHaveLength(1);
+      expect(
+        dbRace.prepare("SELECT object_id FROM objects_fts WHERE objects_fts MATCH '\"OLD_PRIMARY_MARKER\"'").all(),
+      ).toHaveLength(0);
+      const oldMetaAfterRace = JSON.parse(
+        (dbRace.prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = 'ver:race-old'").get() as { pipeline_meta: string }).pipeline_meta,
+      ) as Record<string, unknown>;
+      expect(oldMetaAfterRace.scannerVersion).toBe("access-scanner@5.8");
+      dbRace.close();
+
+      const mirrorUrl =
+        "https://github.com/Serennity007/awesome-stock-quant-skills/blob/main/skills/AlexLiu0130__ibkr-options-assistant/SKILL.md";
+      const canonicalUrl =
+        "https://github.com/AlexLiu0130/ibkr-options-assistant/blob/3333333333333333333333333333333333333333/SKILL.md";
+      insertObj.run("obj:partial-sec", "Partial Meta Secondary", "Partial metadata secondary test.", "ver:psec-mir", emb);
+      insertVer.run(
+        "ver:psec-mir",
+        "obj:partial-sec",
+        "obj:partial-sec",
+        1,
+        null,
+        null,
+        "# Extracted Mirror\n",
+        '["SKILL.md"]',
+        JSON.stringify({ scannerVersion: SKILL_CARD_SCANNER_VERSION }),
+      );
+      insertVer.run(
+        "ver:psec-unext",
+        "obj:partial-sec",
+        "obj:partial-sec",
+        0,
+        null,
+        null,
+        "# Partial Meta Only\n",
+        '["SKILL.md"]',
+        JSON.stringify({ staticReconcileIncomplete: true, staticReconcilePartialVersion: SKILL_CARD_SCANNER_VERSION }),
+      );
+      db.prepare(
+        `INSERT INTO object_sources (
+          object_id, version_id, platform, raw_id, url, author, stars, downloads, fetched_at
+        ) VALUES
+          ('obj:partial-sec', 'ver:psec-mir', 'github', 'ser/mir', ?, 'Serennity007', 50, 50, '2026-06-02T00:00:00.000Z'),
+          ('obj:partial-sec', 'ver:psec-unext', 'github', 'alex/can', ?, 'AlexLiu0130', 5, 5, '2026-06-02T00:00:00.000Z')`,
+      ).run(mirrorUrl, canonicalUrl);
+
+      const repPartialSec = repairV3Sources(db);
+      expect(repPartialSec.mirrorPrimariesDemoted).toBe(0);
+      expect(
+        (db.prepare("SELECT primary_version_id FROM objects WHERE object_id = 'obj:partial-sec'").get() as {
+          primary_version_id: string;
+        }).primary_version_id,
+      ).toBe("ver:psec-mir");
+
+      const dbDigest = openV4Db(path.join(cDir, "digest-guard.db"), false);
+      const swapMd = "# Swap Guard\n\nChecks companion digest.\n";
+      const origScript = strToU8('urllib.request.urlopen("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1")\n');
+      const swappedScript = strToU8('urllib.request.urlopen("https://api.dune.com/api/v1/query/1/results")\n');
+      const origTree = hashEntries({ "SKILL.md": strToU8(swapMd), "scripts/fetch.py": origScript }).files;
+      fs.writeFileSync(
+        path.join(pkgDir, "swapped-comp.zip"),
+        zipSync({ "SKILL.md": strToU8(swapMd), "scripts/fetch.py": swappedScript }),
+      );
+      fs.writeFileSync(
+        path.join(pkgDir, "malformed-tree.zip"),
+        zipSync({ "SKILL.md": strToU8(swapMd), "scripts/fetch.py": origScript }),
+      );
+
+      const insDigObj = dbDigest.prepare(
+        `INSERT INTO objects (
+          object_id, name, author, summary, language, primary_version_id,
+          downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+        ) VALUES (?, ?, 'tester', 'Digest guard.', 'en', ?, 10, 0, 1, 1, 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', ?)`,
+      );
+      const insDigVer = dbDigest.prepare(
+        `INSERT INTO object_versions (
+          version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+          entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+          markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+          execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+          security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+          access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+          data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+        ) VALUES (
+          ?, ?, ?, '1.0.0', '2026-06-01T00:00:00.000Z', 1, 10,
+          'SKILL.md', '', ?, NULL, 'csha', ?, ?,
+          '["US"]', '["stock"]', '["information"]', 'Ticker', 'Report', '["Analyze"]', '[]',
+          'runnable_script', 'built_in_fetcher', 'full_package', 'zip', 1, 0,
+          'clean', '', 'code_implementation', '', 'read_only', 'none', '[]',
+          'free', '[]', '[]', '["python"]', '{}', '{}',
+          '[]', '[]', '[]', '{"scannerVersion":"access-scanner@5.8"}'
+        )`,
+      );
+
+      insDigObj.run("obj:swap-comp", "Swap Guard", "ver:swap-comp", emb);
+      insDigVer.run("ver:swap-comp", "obj:swap-comp", "obj:swap-comp", "packages/swapped-comp.zip", swapMd, JSON.stringify(origTree));
+
+      insDigObj.run("obj:bad-tree", "Malformed Tree", "ver:bad-tree", emb);
+      insDigVer.run(
+        "ver:bad-tree",
+        "obj:bad-tree",
+        "obj:bad-tree",
+        "packages/malformed-tree.zip",
+        swapMd,
+        JSON.stringify([{ path: "SKILL.md" }, {}]),
+      );
+
+      insDigObj.run("obj:sole-malformed", "Sole Malformed Tree", "ver:sole-malformed", emb);
+      insDigVer.run(
+        "ver:sole-malformed",
+        "obj:sole-malformed",
+        "obj:sole-malformed",
+        "packages/malformed-tree.zip",
+        swapMd,
+        JSON.stringify([{}]),
+      );
+
+      insDigObj.run("obj:sole-script", "Sole Script Tree", "ver:sole-script", emb);
+      insDigVer.run(
+        "ver:sole-script",
+        "obj:sole-script",
+        "obj:sole-script",
+        "packages/malformed-tree.zip",
+        swapMd,
+        JSON.stringify(["scripts/fetch.py"]),
+      );
+
+      const recDig = reconcileV4StaticFacts(dbDigest, { packagesDir: pkgDir });
+      expect(recDig.scanned).toBe(4);
+      expect(recDig.incompleteZipScans).toBe(3);
+
+      const swapRowAfter = dbDigest
+        .prepare("SELECT data_providers, pipeline_meta FROM object_versions WHERE version_id = 'ver:swap-comp'")
+        .get() as { data_providers: string; pipeline_meta: string };
+      expect(JSON.parse(swapRowAfter.data_providers)).not.toContain("Dune Analytics");
+      const swapMetaAfter = JSON.parse(swapRowAfter.pipeline_meta) as Record<string, unknown>;
+      expect(swapMetaAfter.scannerVersion).toBe("access-scanner@5.8");
+      expect(swapMetaAfter.staticReconcileIncomplete).toBe(true);
+
+      const badTreeMetaAfter = JSON.parse(
+        (dbDigest.prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = 'ver:bad-tree'").get() as { pipeline_meta: string })
+          .pipeline_meta,
+      ) as Record<string, unknown>;
+      expect(badTreeMetaAfter.scannerVersion).toBe("access-scanner@5.8");
+      expect(badTreeMetaAfter.staticReconcileIncomplete).toBe(true);
+
+      const soleMalformedMeta = JSON.parse(
+        (dbDigest.prepare("SELECT pipeline_meta FROM object_versions WHERE version_id = 'ver:sole-malformed'").get() as { pipeline_meta: string })
+          .pipeline_meta,
+      ) as Record<string, unknown>;
+      expect(soleMalformedMeta.scannerVersion).toBe("access-scanner@5.8");
+      expect(soleMalformedMeta.staticReconcileIncomplete).toBe(true);
+
+      const soleScriptRow = dbDigest
+        .prepare("SELECT data_providers, pipeline_meta FROM object_versions WHERE version_id = 'ver:sole-script'")
+        .get() as { data_providers: string; pipeline_meta: string };
+      expect(JSON.parse(soleScriptRow.data_providers)).toContain("ApeWisdom");
+      expect((JSON.parse(soleScriptRow.pipeline_meta) as Record<string, unknown>).scannerVersion).toBe(
+        SKILL_CARD_SCANNER_VERSION,
+      );
+      dbDigest.close();
+
+      db.close();
+    } finally {
+      fs.rmSync(cDir, { recursive: true, force: true });
     }
   });
 });

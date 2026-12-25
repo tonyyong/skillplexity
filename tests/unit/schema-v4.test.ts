@@ -6403,4 +6403,85 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       fs.rmSync(pDir, { recursive: true, force: true });
     }
   });
+
+  it("creates browse covering indexes and ANALYZE stats so browse, count, and facets stay index-only", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillplexity-cover-idx-"));
+    try {
+      const coverDbPath = path.join(tmpDir, "cover.db");
+      const db = openV4Db(coverDbPath, false);
+      const insObj = db.prepare(
+        `INSERT INTO objects (
+           object_id, name, author, summary, language, primary_version_id,
+           downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding
+         ) VALUES (?, ?, 'tester', 'summary', ?, ?, ?, 0, ?, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
+      );
+      const insVer = db.prepare(
+        `INSERT INTO object_versions (
+           version_id, object_id, skill_id, version_label, is_primary, downloads,
+           markets, asset_classes, investment_philosophy, execution_mode, data_input,
+           implementation_quality, security_status, access_tier, skill_md
+         ) VALUES (?, ?, ?, '1.0.0', 1, ?, '["US"]', '["stock"]', '["value"]', 'runnable_script', 'built_in_fetcher', 'code_implementation', 'clean', 'free', ?)`,
+      );
+      const bigMd = "x".repeat(4096);
+      const embed = quantizeInt8(new Float32Array(768).fill(0.05));
+      for (let i = 0; i < 60; i++) {
+        insObj.run(`obj:c-${i}`, `Skill ${i}`, i % 2 === 0 ? "en" : "zh", `ver:c-${i}`, 1000 - i, i, embed);
+        insVer.run(`ver:c-${i}`, `obj:c-${i}`, `skill:c-${i}`, 1000 - i, bigMd);
+      }
+      db.close();
+
+      const reopened = openV4Db(coverDbPath, false);
+      try {
+        const countPlan = (
+          reopened
+            .prepare(
+              `EXPLAIN QUERY PLAN
+               SELECT count(*) AS c
+               FROM objects o
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE COALESCE(v.security_status, 'clean') != 'suspicious'
+                 AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'`,
+            )
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(countPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_browse_cover");
+
+        const pagePlan = (
+          reopened
+            .prepare(
+              `EXPLAIN QUERY PLAN
+               SELECT o.object_id
+               FROM objects o
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE COALESCE(v.security_status, 'clean') != 'suspicious'
+                 AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'
+               ORDER BY o.downloads DESC, o.stars DESC, o.installs DESC, o.object_id ASC
+               LIMIT 24 OFFSET 0`,
+            )
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(pagePlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_objects_browse_dl");
+        expect(pagePlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_browse_cover");
+        expect(pagePlan.join(" | ")).not.toContain("USE TEMP B-TREE");
+
+        const facetsPlan = (
+          reopened
+            .prepare(
+              `EXPLAIN QUERY PLAN
+               SELECT v.markets, v.execution_mode, v.investment_philosophy, v.access_tier, v.asset_classes
+               FROM objects o
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE COALESCE(v.security_status, 'clean') != 'suspicious'
+                 AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'`,
+            )
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(facetsPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_browse_cover");
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

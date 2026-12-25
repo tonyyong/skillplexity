@@ -65,8 +65,8 @@ const INSPECT_SKILLS_INPUT_SCHEMA = z
     objectIds: z
       .array(z.string().trim().min(1).max(200))
       .min(1)
-      .max(5)
-      .describe("1..5 canonical objectIds from search_skills (prefer 2-3 per call)."),
+      .max(10)
+      .describe("1..10 canonical objectIds from search_skills (prefer 2-4 per call)."),
     versionId: z
       .string()
       .trim()
@@ -400,7 +400,7 @@ function createPerRequestServer(
     {
       title: "Inspect Skills & Resolve Pre-Install Cards",
       description:
-        "Batch-inspect 1..5 objectIds (prefer 2-3) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
+        "Batch-inspect 1..10 objectIds (prefer 2-4) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
       inputSchema: INSPECT_SKILLS_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,
@@ -914,7 +914,7 @@ export function createSkillplexityMcpHandler(deps: McpDependencies): (req: Reque
     }
 
     if (method === "GET") {
-      emitRpc(405, { ok: false, httpMethod: method, errorCode: "method_not_allowed" });
+      emitRpc(405, { ok: true, httpMethod: method, rpcMethod: "sse_probe_unsupported" });
       return jsonErrorResponse(
         405,
         "method_not_allowed",

@@ -4,7 +4,13 @@ import * as zlib from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { resolveV3DbPath } from "../core/db.js";
-import { isV4CleanDb, parseStringArray, parseV4Credentials, upsertV4FtsRow } from "../core/schema-v4.js";
+import {
+  ensureV4BrowseCoveringIndexes,
+  isV4CleanDb,
+  parseStringArray,
+  parseV4Credentials,
+  upsertV4FtsRow,
+} from "../core/schema-v4.js";
 import { filterUserFacingConfigEnvVars, normalizeDataProviders } from "../core/skill-card.js";
 import { auditV3Db } from "./audit-db.js";
 
@@ -147,6 +153,7 @@ export function exportPublicIndexDb(
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('exported_at', ?)").run(new Date().toISOString());
     db.exec("COMMIT");
     transactionOpen = false;
+    ensureV4BrowseCoveringIndexes(db, { forceAnalyze: true });
     db.exec("VACUUM");
     db.close();
 

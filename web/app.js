@@ -682,7 +682,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=116`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=117`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;

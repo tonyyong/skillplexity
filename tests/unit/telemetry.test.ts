@@ -1320,6 +1320,39 @@ describe("structured access telemetry and event logging", () => {
       const escInitEv = events.at(-1);
       expect(escInitEv?.userAgent).toBe('password="[REDACTED]"');
       expect(JSON.stringify(escInitEv)).not.toContain("DEMO_ESCAPE_SECRET");
+
+      const getProbeRes = await app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "GET",
+          headers: { "user-agent": "Google" },
+        }),
+      );
+      expect(getProbeRes.status).toBe(405);
+      const getProbeEv = events.at(-1);
+      expect(getProbeEv).toMatchObject({
+        event: "mcp_rpc",
+        status: 405,
+        ok: true,
+        httpMethod: "GET",
+        rpcMethod: "sse_probe_unsupported",
+      });
+      expect(getProbeEv?.errorCode).toBeUndefined();
+
+      const putErrRes = await app.fetch(
+        new Request("http://localhost/mcp", {
+          method: "PUT",
+          headers: { "user-agent": "curl/8.7.1" },
+        }),
+      );
+      expect(putErrRes.status).toBe(405);
+      const putErrEv = events.at(-1);
+      expect(putErrEv).toMatchObject({
+        event: "mcp_rpc",
+        status: 405,
+        ok: false,
+        httpMethod: "PUT",
+        errorCode: "method_not_allowed",
+      });
     } finally {
       db.close();
     }

@@ -640,7 +640,59 @@ export function initV4Schema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_skill_aliases_object ON skill_aliases(object_id);
     INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', 'v4-clean');
   `);
+  ensureV4BrowseCoveringIndexes(db);
   v4DbCache.delete(db);
+}
+
+export function ensureV4BrowseCoveringIndexes(
+  db: DatabaseSync,
+  opts: { forceAnalyze?: boolean } = {},
+): void {
+  const objCols = getV4TableColumns(db, "objects");
+  const verCols = getV4TableColumns(db, "object_versions");
+  if (
+    objCols.has("downloads") &&
+    objCols.has("stars") &&
+    objCols.has("installs") &&
+    objCols.has("object_id") &&
+    objCols.has("primary_version_id") &&
+    objCols.has("language")
+  ) {
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_v4_objects_browse_dl ON objects(downloads DESC, stars DESC, installs DESC, object_id ASC, primary_version_id, language);",
+    );
+  }
+  if (
+    verCols.has("version_id") &&
+    verCols.has("security_status") &&
+    verCols.has("implementation_quality") &&
+    verCols.has("execution_mode") &&
+    verCols.has("access_tier") &&
+    verCols.has("markets") &&
+    verCols.has("investment_philosophy") &&
+    verCols.has("asset_classes")
+  ) {
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_v4_versions_browse_cover ON object_versions(version_id, security_status, implementation_quality, execution_mode, access_tier, markets, investment_philosophy, asset_classes);",
+    );
+  }
+  if (opts.forceAnalyze) {
+    db.exec("ANALYZE");
+    return;
+  }
+  const hasObjects = Boolean(db.prepare("SELECT 1 FROM objects LIMIT 1").get());
+  if (!hasObjects) return;
+  let hasCoverStats = false;
+  if (hasTable(db, "sqlite_stat1")) {
+    hasCoverStats = Boolean(
+      db
+        .prepare("SELECT 1 FROM sqlite_stat1 WHERE idx = 'idx_v4_versions_browse_cover' LIMIT 1")
+        .get(),
+    );
+  }
+  if (!hasCoverStats) {
+    db.exec("ANALYZE");
+  }
 }
 
 export function openV4Db(dbPath: string, readOnly = false): DatabaseSync {

@@ -381,7 +381,7 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 | Section | Rendered Line | DB / Projection Source | Cap / Disclosure Rule |
 | :--- | :--- | :--- | :--- |
 | **Header** | `# Name (\`objectId\`)` + `> summary` (+ live-trading banner) | `objects.{name, object_id, summary}`, `object_versions.live_trading` | `summary <= 260` chars (word-boundary); emits top-line `> **WARNING — LIVE TRADING CAPABILITY**` banner whenever `live_trading === "live_broker_order"` (including `doc_only` guides) |
-| **§1 Capability & Fit** | `Type` | `execution_mode`, `data_input`, `scripts_count`, `has_manifest`, derived `companionFilesCount` + `entryDocName` (from `file_tree` and `entry_path`, excluding platform wrappers and counted scripts) | Always shown; renders `<entryDoc> only` vs `<entryDoc> + N companion file(s)` when `scripts_count === 0` |
+| **§1 Capability & Fit** | `Type` | `execution_mode`, `data_input`, `scripts_count`, `has_manifest`, derived `companionFilesCount` + `entryDocName` (from `file_tree` and `entry_path`, excluding platform wrappers and counted scripts) | Always shown; formats inventory concisely as `(N script(s) [+ M file(s)], with manifest / no manifest)` when `scripts_count > 0`, or `(<entryDoc> only)` / `(<entryDoc> + M file(s))` when `scripts_count === 0`; clarifies doc-only `built_in_fetcher` as `live data via external API/CLI` (or `live data via host tools`) |
 | | `Scope` | `markets`, `asset_classes` | Always shown (`Regional / unspecified` when `markets` is `[]`) |
 | | `Investment philosophy` | `investment_philosophy` | Shown only when non-`Neutral` |
 | | `Data sources` / `Snapshot / reference sources (offline)` | `data_providers` (fallback `outbound_hosts` when empty) | Renamed to `Snapshot / reference sources (offline)` when `data_input === "none"`; omits raw hosts when `data_providers` present; omits line when both empty; fallback displays up to `8` hosts + `(+N more)` |
@@ -389,10 +389,9 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 | | `Expected output` | `expected_output` (`<= 200` chars) | Omitted when empty (never guessed) |
 | | `What it does` | `capabilities` | Up to `5` bullets × `<= 200` chars (word-boundary) |
 | | `Known limitations` | `limitations` | Up to `3` bullets × `<= 200` chars (word-boundary) |
-| **§2 Trust & Safety** | `Security` / `Security & review` | `security_status` + `security_note` | Consolidated single `Security & review` block on `static_scripts_only` (plus `Confirmed static signals` when non-`unverified`) |
-| | `Implementation` | `implementation_quality` + `doc_code_drift_note` | Omitted on `doc_only` unless `doc_code_mismatch`; omitted on consolidated `static_scripts_only` |
-| | `Analyzed` | `analysis_scope`, `package_source`, `warnings`, `pipeline_meta`, derived `companionFilesCount` + `companionAnalysisCoverage` + `entryDocName` | Includes single `(not runtime-tested or security-certified)` / `(not runtime-tested)` notice; for `doc_only`, separates package inventory from reviewed coverage (`full` only for verbatim text-extracted packs, `partial` for sampled/mixed/warned packs, `not_text` for non-text/skipped-only companions such as `LICENSE`/assets, and `unfetched` for `db_metadata_only`) |
-| | `Mutation scope & live trading` | `mutation_scope` + `live_trading` | Shown for `doc_only` and `static_and_ai` (never prints `"bundled scripts not AI-reviewed"`) |
+| **§2 Trust & Safety** | `Security & review` / `Security` | `security_status`, `security_note`, `analysis_scope`, `package_source`, `warnings`, `pipeline_meta`, derived `companionFilesCount` + `companionAnalysisCoverage` + `entryDocName` | Merges security status and review scope into one compact `Security & review` line (`Clean · <scope> (static + AI, not executed)` or `Uninspected — <reason>`) to avoid repeating inventory; emits `Security: Suspicious — <note>` when `security_status === "suspicious"` (adding a separate `Review` line when `analysis_scope === "static_scripts_only"`). For `doc_only`, distinguishes all 6 review states (`<entryDoc> reviewed`, `+ all companion docs reviewed`, `+ text docs reviewed (non-doc or sampled files skipped)`, `reviewed (non-doc assets skipped)`, `+ partial docs (oversized/sampled)`, `only (companions not fetched)`) |
+| | `Code check` | `implementation_quality` + `doc_code_drift_note` | Shown only when anomalous (`doc_code_mismatch` or `stub_or_mock`); omitted for normal `code_implementation`, `no_code`, and `uninspected` |
+| | `Side effects` | `mutation_scope` + `live_trading` | Single compact line (`Read-only · no live trading`, etc.); deduplicates dual `unverified` into `Unverified (scripts not fully inspected)` (or `Unverified (not fully inspected)` when `scripts_count === 0`) |
 | | `Caveats` | `warnings` | Omitted when empty |
 | **§3 Requirements & Credentials** | `External API access` | `access_tier` | Always shown `(per docs)` |
 | | `Credentials` | `credentials` | Up to `15` (`required` prioritized, `rationale <= 140` chars) + `(+N more)` |
@@ -414,7 +413,7 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 > Fetches stock prices, fundamentals, earnings, options, and historical data from Yahoo Finance using the yfinance library.
 
 ## 1. Capability & Fit
-- **Type**: Runnable script (fetches live data directly; 1 script, no dependency manifest)
+- **Type**: Runnable script · fetches live data directly (1 script, no manifest)
 - **Scope**: Market: US - Assets: stock
 - **Data sources**: Yahoo Finance
 - **Expected input**: US stock/ETF ticker and optional command with flags
@@ -428,10 +427,8 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
   - Subject to Yahoo Finance rate limits and availability
 
 ## 2. Trust & Safety
-- **Security**: no exfiltration or prompt-injection signals detected
-- **Implementation**: code implementation
-- **Analyzed**: Static scan + AI summary of bundled scripts & SKILL.md (not runtime-tested or security-certified)
-- **Mutation scope & live trading**: read-only; no trade/order execution
+- **Security & review**: Clean · code matches docs · full package (static + AI, not executed)
+- **Side effects**: Read-only · no live trading
 - **Caveats**: imports third-party packages without requirements.txt/package.json (install manually)
 
 ## 3. Requirements & Credentials
@@ -456,7 +453,7 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
 > Provides educational investment guidance using Bogleheads passive index strategies, age-based asset allocation, and retirement planning frameworks.
 
 ## 1. Capability & Fit
-- **Type**: Methodology guide (no executable code) (offline / conceptual; SKILL.md only)
+- **Type**: Methodology guide (no executable code) · offline / conceptual (SKILL.md only)
 - **Scope**: Market: GLOBAL - Assets: fund/ETF
 - **Investment philosophy**: indexing
 - **Expected input**: User age, investment timeline, risk tolerance, and current financial situation
@@ -471,9 +468,8 @@ Returns `{ content: [{ type: "text", text: markdownCards.join("\n\n---\n\n") }] 
   - Requires user input regarding age, timeline, and current financial status
 
 ## 2. Trust & Safety
-- **Security**: no exfiltration or prompt-injection signals detected
-- **Analyzed**: SKILL.md only (not runtime-tested)
-- **Mutation scope & live trading**: read-only; no trade/order execution
+- **Security & review**: Clean · SKILL.md reviewed (static + AI, not executed)
+- **Side effects**: Read-only · no live trading
 
 ## 3. Requirements & Credentials
 - **External API access**: free / no API key required (per docs)

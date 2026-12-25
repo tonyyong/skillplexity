@@ -25,6 +25,8 @@ export interface CorpusVerificationReport {
 
 const PLATFORMS = ["github", "skillhub", "clawhub", "agentskill", "modelscope", "skillssh", "skillsmp"];
 const SHELL_META_RE = /[;&|`$<>]/;
+export const DOC_ONLY_CLEAN_REVIEW_LINE_RE =
+  /(?:^|\n)- \*\*Security & review\*\*: Clean · [^\n]*(?:reviewed(?: \(non-doc assets skipped\)| \(non-doc or sampled files skipped\))?|\+ partial docs \(oversized\/sampled\)|only \(companions not fetched\)) \(static \+ AI, not executed\)(?:\n|$)/;
 
 function pickStratifiedObjectIds(
   db: DatabaseSync,
@@ -312,8 +314,8 @@ export async function verifyCorpusMatrix(
             });
           }
           if (
-            /(?:^|\n)- \*\*Analyzed\*\*: [^\n]*\(not runtime-tested\)(?:\n|$)/.test(firstText) &&
-            firstText.includes("**Mutation scope & live trading**: unverified")
+            DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(firstText) &&
+            firstText.includes("**Side effects**: Unverified")
           ) {
             failures.push({
               objectId,

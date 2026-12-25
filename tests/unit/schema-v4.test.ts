@@ -333,8 +333,9 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     expect(md).toContain("Market: JP - Assets: stock, reit");
     expect(md).toContain("- **Data sources**: EDINET");
     expect(md).not.toContain("outbound hosts: api.edinet-fsa.go.jp");
-    expect(md).toContain("Mutation scope & live trading");
-    expect(md).toContain("Implementation**: code implementation");
+    expect(md).toContain("- **Security & review**: Clean \u00b7 code matches docs \u00b7 full package (static + AI, not executed)");
+    expect(md).toContain("- **Side effects**: Writes local files \u00b7 no live trading");
+    expect(md).not.toContain("**Implementation**:");
     expect(md).toContain("Script runtimes");
     expect(md).toContain("(per docs)");
 
@@ -463,9 +464,9 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       expect(inspectText).toContain("**Expected input**: Japanese ticker or EDINET code");
       expect(inspectText).not.toContain("Sample input");
       expect(inspectText).toContain("**Expected output**: Markdown financial filing");
-      expect(inspectText).toContain("**Security**: no exfiltration or prompt-injection signals detected");
-      expect(inspectText).toContain("**Implementation**: code implementation");
-      expect(inspectText).toContain("no trade/order execution");
+      expect(inspectText).toContain("**Security & review**: Clean \u00b7 code matches docs \u00b7 full package (static + AI, not executed)");
+      expect(inspectText).toContain("**Side effects**: Writes local files \u00b7 no live trading");
+      expect(inspectText).not.toContain("**Implementation**:");
       expect(inspectText).toContain("500 downloads; 42 stars");
       expect(inspectText).not.toContain("120 installs");
 
@@ -951,7 +952,7 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
         };
       };
       expect(suspJson.result?.structuredContent).toBeUndefined();
-      expect(suspJson.result?.content?.[0]?.text).toContain("SUSPICIOUS SECURITY RISK DETECTED — Exfiltrates env vars");
+      expect(suspJson.result?.content?.[0]?.text).toContain("- **Security**: Suspicious \u2014 Exfiltrates env vars");
     } finally {
       appDb.close();
     }

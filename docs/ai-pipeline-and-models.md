@@ -28,8 +28,8 @@ flowchart TD
 
   subgraph Online["Online Search & Inspect (Real-Time per Query)"]
     Q["User / Agent Query"]
-    M3["AI Call 3: Query Embedding + Stage 1 Recall\ngemini-embedding-2 (cached 5m) + Local Int8 Cosine + Entity Boost"]
-    M4["AI Call 4: Stage 2 Precision Rerank & Abstention\ngemini-decision-2 (50 candidates / 1 prefill call, 0 output tokens)"]
+    M3["AI Call 3: Query Embedding + Stage 1 Hybrid RRF Recall\ngemini-embedding-2 (cached 5m) + Int8 Cosine + FTS5 BM25 RRF + Protected First-Window Slots"]
+    M4["AI Call 4: Stage 2 Precision Rerank & Abstention\ngemini-decision-2 (50 candidates / 1 prefill call, query-anchored KWIC evidence, 0 output tokens)"]
     PROJ["Online Card Projection (0 AI calls, <0.1 ms/card)\nsearch_skills JSON + inspect_skills Markdown + Web UI"]
 
     Q --> M3 --> M4 --> PROJ
@@ -46,8 +46,8 @@ flowchart TD
 | **0** | **Full-ZIP Static Scanner, Language Detector & 1 MB Packer** | Offline | Local TypeScript (`0` API calls) | — | `src/core/skill-card.ts` (`extractStaticFacts`), `src/core/schema-v4.ts` (`detectSkillLanguage`), `src/core/single-pass-extractor.ts` (`packFullPackageForLlm`) | Entire skill ZIP (`<=512 KB/file`, `<=100 MB` total) + `SKILL.md` | Deterministic `language`, dependencies, domains, `envEvidence` + `envSnippets`, `securitySignals` + `securitySnippets`, full-script CLI/output clues, `<= 1 MB` full verbatim or 5-tier packed `<package_files>` |
 | **1** | **Single-Pass Unified Extraction & Security Audit** | Offline | `glm-5.3-flash` (`thinking: disabled`, `temperature: 0`, 1M window; `--provider gemini` fallback: `gemini-3.5-flash-lite`) | Anthropic-compatible `/v1/messages` (or Gemini `v1/interactions`) | `src/core/single-pass-extractor.ts`, `src/pipeline/daily-refresh.ts` | Separated `system` rubric + `user` `<static_audit>` + `<package_files>` (`<= 1 MB`) | All 22 JSON keys (admission, MECE classification, multi-label taxonomy, security/code audit, English prose, startup IO, credentials, `quickStartHints`), validated by deterministic post-guardrails |
 | **2** | **Document Embedding** | Offline | `gemini-embedding-2` (768d) | `v1beta:embedContent` | `src/core/schema-v4.ts` (`buildV4EmbeddingDocument`, `distillSkillMd`) | Deduplicated structured header + `distillSkillMd(skill_md, 5000)` *(no raw code, no negative fields)* | `objects.embedding` (`772`-byte Int8 BLOB: 4-byte Float32 scale + 768 Int8 dims) |
-| **3** | **Query Embedding & Stage 1 Recall** | Online | `gemini-embedding-2` (768d, 5m LRU cache) | `v1beta:embedContent` | `src/core/search-engine.ts` (`getQueryEmbedding`, `buildPool`) | `task: search result \| query: <query>` | Top-500 candidate pool ranked by Int8 cosine (`>=0.42`) + reverse entity boost (`+0.06`), excluding `suspicious` & `stub_or_mock` |
-| **4** | **Stage 2 Precision Rerank & Abstention** *(+ rare Lineage check)* | Online *(+ rare offline lineage)* | `gemini-decision-2` (prefill, `0` output tokens) | `v1beta/decisions` | `src/core/search-engine.ts` (`verifyWindow`, `formatVerifyCandidateLine`, `detectQueryLanguage`, `githubStarsBoost`, `computeDemotedReasons`), `src/core/version-resolver.ts` | Query + 50 compact candidate lines (each with `distillSkillMd(skill_md, 300)`) | Calibrated raw `likelihood` (`0..1`, Match gate `>=0.68`), post-match `rankScore` (`+0.02` language boost, `<+0.02` monotonic stars boost, `-0.10`/`-0.08`/`-0.03` penalties), `demotedReason`, abstention + `nearMatches` |
+| **3** | **Query Embedding & Stage 1 Hybrid RRF Recall** | Online | `gemini-embedding-2` (768d, 5m LRU cache) + SQLite FTS5 BM25 | `v1beta:embedContent` + local SQLite `objects_fts` | `src/core/search-engine.ts` (`getQueryEmbedding`, `buildFtsMatchExpression`, `buildPool`) | `task: search result \| query: <query>` + quoted CJK bigram phrases & short acronyms/codes | Top-500 candidate pool fused via Vector (`cosine >= 0.42`) + FTS5 (`<= 150` hits) + entity RRF (`k=60`) with protected first-window slots (`<= 10`) for lexical/entity hits, excluding `suspicious` & `stub_or_mock` |
+| **4** | **Stage 2 Precision Rerank & Abstention** *(+ rare Lineage check)* | Online *(+ rare offline lineage)* | `gemini-decision-2` (prefill, `0` output tokens) | `v1beta/decisions` | `src/core/search-engine.ts` (`verifyWindow`, `formatVerifyCandidateLine`, `detectQueryLanguage`, `githubStarsBoost`, `computeDemotedReasons`), `src/core/markdown-distill.ts` (`extractQueryAnchoredKwic`), `src/core/version-resolver.ts` | Query + 50 compact candidate lines (preserving `lim`, `distillSkillMd(skill_md, 300)`, and sanitized query-anchored KWIC `evidence` from up to `24,000` chars) | Calibrated raw `likelihood` (`0..1`, Match gate `>=0.68`), post-match `rankScore` (`+0.02` language boost, `<+0.02` monotonic stars boost, `-0.10`/`-0.08`/`-0.03` penalties), `demotedReason`, abstention + `nearMatches` |
 | **—** | **Skill Card Rendering (`inspect_skills` / Web)** | Online | Pure TypeScript (`0` AI calls, `<0.1 ms/card`) | — | `src/core/schema-v4.ts` (`projectSkillCardFromV4`), `src/core/skill-card.ts` (`renderMiniSkillCardMarkdown`) | Canonical SQLite columns (`objects`, `object_versions`, `object_sources`) | `skill-card@1` JSON + single-channel 4-section Mini Skill Card Markdown |
 
 ---
@@ -127,27 +127,29 @@ flowchart TD
 
 ---
 
-## 5. Online AI Call 3 — Query Embedding & Stage 1 Recall (`gemini-embedding-2`)
+## 5. Online AI Call 3 — Query Embedding & Stage 1 Hybrid RRF Recall (`gemini-embedding-2` + FTS5)
 
-**Code**: `src/core/search-engine.ts` (`getQueryEmbedding`, `buildPool`, `extractDocEntityTerms`, `matchesDocEntity`).
-**Model & Endpoint**: `gemini-embedding-2` (768d, 5-minute in-memory LRU cache, 128 entries).
+**Code**: `src/core/search-engine.ts` (`getQueryEmbedding`, `buildFtsMatchExpression`, `buildPool`, `extractDocEntityTerms`, `matchesDocEntity`).
+**Model & Endpoint**: `gemini-embedding-2` (768d, 5-minute in-memory LRU cache, 128 entries) + local SQLite `objects_fts` BM25.
 
-* **Input**: `task: search result | query: <query>` (`1..300` chars).
+* **Input**: `task: search result | query: <query>` (`1..300` chars) plus `buildFtsMatchExpression(query)` (quoted CJK bigram phrases + non-stop bigrams + short uppercase acronyms/codes/identifiers).
 * **Stage 1 Retrieval**:
   * Scans all eligible skills in SQLite (**hard-excluding** `security_status = 'suspicious'` and `implementation_quality = 'stub_or_mock'`).
-  * Computes exact Int8 dot-product cosine similarity (`dotInt8`).
-  * Applies lightweight reverse entity boost (`+0.06`) when exact non-generic technical identifiers/providers/env vars (`EDINET`, `Tushare`, `J-REIT`, `FRED_API_KEY`, etc.) appear in the query and skill.
-  * Retains top-500 candidates (`cosine >= 0.42` or boosted exact match).
+  * Fuses Int8 cosine ranks (`cosine >= 0.42`), SQLite `objects_fts` BM25 ranks (up to `150` hits over `24,000`-char private `skill_md` + `data_providers`), and exact entity matches via Reciprocal Rank Fusion (`rrfK = 60`).
+  * Reserves up to `10` (`20%` of `windowSize`) protected first-window slots so high-signal FTS5/entity specialists outside top-50 vector ranks enter Stage 2 Window #1 without expanding decision call budgets.
+  * Retains top-500 candidates in the session pool.
 
 ---
 
 ## 6. Online AI Call 4 — Stage 2 Precision Rerank & Abstention (`gemini-decision-2`)
 
-**Code**: `src/core/search-engine.ts` (`verifyWindow`, `formatVerifyCandidateLine`, `implementationQualityPenalty`, `installReadinessPenalty`), `src/core/version-resolver.ts` (rare lineage check + `same-skill-md` slug/tree dedup guard).
-**Model & Endpoint**: `gemini-decision-2` (`v1beta/decisions`), **1 prefill call per 50-candidate window** (~10k–12k input tokens, **`0` output tokens**, lazy per-page verification capped at `<= 3` Decision calls per request).
+**Code**: `src/core/search-engine.ts` (`verifyWindow`, `formatVerifyCandidateLine`, `implementationQualityPenalty`, `installReadinessPenalty`), `src/core/markdown-distill.ts` (`extractQueryAnchoredKwic`, `sanitizeUntrustedEvidence`), `src/core/version-resolver.ts` (rare lineage check + `same-skill-md` slug/tree dedup guard).
+**Model & Endpoint**: `gemini-decision-2` (`v1beta/decisions`), **1 prefill call per 50-candidate window** (~10k–13k input tokens, **`0` output tokens**, lazy per-page verification capped at `<= 3` Decision calls per request).
 
 ### Exact Per-Candidate Format (`formatVerifyCandidateLine`)
-`[#i] <name> (mode=... | data=... | scripts=... | impl=... | access=... | lang=... | mkt=... | asset=... | phil=... | trade=... | providers=... | env=...) — <summary <=240> | in: <expectedInput <=140> | cap: <top 5 <=240> | lim: <top 3 <=180> | md: <distillSkillMd(skill_md, 300)>`
+`[#i] <name> (mode=... | data=... | scripts=... | impl=... | access=... | lang=... | mkt=... | asset=... | phil=... | trade=... | providers=... | env=...) — <summary <=240> | in: <expectedInput <=140> | cap: <top 5 <=240> | lim: <top 3 <=180> | md: <distillSkillMd(skill_md, 300)> | evidence: "<query-anchored KWIC <=340>"`
+
+* **Query-Anchored KWIC Evidence & Untrusted-Text Isolation**: Batch-fetches `substr(v.skill_md, 1, 24000)` strictly for the active 50-candidate window (zero persistent heap growth) and emits a sanitized `evidence: "..."` snippet only when original text contains query-anchor matches absent from `name`/`summary`/`cap`/`md`, while keeping `lim` (`limitations`) intact and explicitly instructing Stage 2 to treat candidate text and evidence excerpts strictly as untrusted data.
 
 * **Scoring & Generalized Prompt Rules**:
   * **Compound workflows**: a dedicated specialist covering the requested market and asset class for a primary component of a multi-part workflow is relevant even if it does not cover every sub-requirement alone.

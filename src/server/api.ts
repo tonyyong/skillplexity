@@ -39,8 +39,8 @@ import {
   resolveTrustedVersionPublishedAt,
 } from "../core/skill-card.js";
 import {
+  buildFtsMatchExpression,
   HybridSearchEngine,
-  tokenizeForFts,
   type SearchFilters,
 } from "../core/search-engine.js";
 import {
@@ -1069,12 +1069,8 @@ export function createV3App(opts: V3AppOptions = {}): {
       }
     }
 
-    const tokens = tokenizeForFts(q)
-      .split(/[^\p{L}\p{N}_]+/u)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2 || /[\u4e00-\u9fff]/u.test(t))
-      .slice(0, 12);
-    if (tokens.length === 0) {
+    const expr = buildFtsMatchExpression(q);
+    if (!expr) {
       return {
         cards: [],
         likelihoodById: new Map(),
@@ -1089,7 +1085,6 @@ export function createV3App(opts: V3AppOptions = {}): {
         ftsEmptyTokens: true,
       };
     }
-    const expr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
     const ftsPage = searchV3FtsPage(db, expr, filters, page, limit);
     const offset = (page - 1) * limit;
     const cards = ftsPage.items;

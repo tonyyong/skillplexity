@@ -763,7 +763,7 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     );
     record("desktop_home_clear_reset", clearedHome, "cleared search and restored catalog cards");
 
-    await cdp.eval(`document.querySelector("#lang-btn-zh")?.click()`);
+    await cdp.eval(`document.querySelector("#lang-toggle")?.click()`);
     const zhReady = await cdp.waitFor(
       'document.documentElement.lang === "zh-CN" && /[\\u4e00-\\u9fff]/.test(document.querySelector("#nav-connect")?.textContent || "") && /[\\u4e00-\\u9fff]/.test(document.querySelector("#lib-access-tier option")?.textContent || "")',
     );
@@ -775,9 +775,14 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
       `lang=zh-CN navConnect="${zhNavConnect}" overflow=${zhOverflow.scrollWidth}/${zhOverflow.innerWidth}`,
     );
 
-    await cdp.eval(`document.querySelector('.lang-btn[data-ui-lang="en"]')?.click()`);
+    await cdp.eval(`document.querySelector("#lang-toggle")?.click()`);
     const enRestored = await cdp.waitFor('document.documentElement.lang === "en"');
-    record("desktop_bilingual_en_restore", enRestored, "restored lang=en");
+    const enToggleText = await cdp.eval<string>(`(document.querySelector("#lang-toggle")?.textContent || "").trim()`);
+    record(
+      "desktop_bilingual_en_restore",
+      enRestored && enToggleText === "EN",
+      `restored lang=en toggle="${enToggleText}"`,
+    );
 
     let detailsWithCliCmd = 0;
     let versionSwitchesChecked = 0;
@@ -1087,9 +1092,27 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     }
 
     await cdp.navigate(`${targetUrl}/#/`);
-    await cdp.eval(`document.querySelector("#lang-btn-zh")?.click()`);
+    const mobCollapsedOk = await cdp.waitFor(
+      '(() => { const f = document.querySelector("#lib-filters-panel"); const q = document.querySelector("#lib-quick-strip"); return Boolean(f && q && getComputedStyle(f).display === "none" && getComputedStyle(q).display === "none"); })()',
+    );
+    await cdp.eval(`document.querySelector("#lib-filters-toggle")?.click()`);
+    const mobExpandedOk = await cdp.waitFor(
+      '(() => { const f = document.querySelector("#lib-filters-panel"); return Boolean(f && getComputedStyle(f).display !== "none"); })()',
+    );
+    await cdp.eval(`document.querySelector("#lib-quick-toggle")?.click()`);
+    const mobQuickExpandedOk = await cdp.waitFor(
+      '(() => { const q = document.querySelector("#lib-quick-strip"); return Boolean(q && getComputedStyle(q).display !== "none"); })()',
+    );
+    const mobExpandedOv = await checkViewportAndOverflow(390);
+    record(
+      "mobile_home_collapsible_filters",
+      mobCollapsedOk && mobExpandedOk && mobQuickExpandedOk && mobExpandedOv.ok,
+      `collapsed=${mobCollapsedOk} filters=${mobExpandedOk} quick=${mobQuickExpandedOk} overflow=${mobExpandedOv.scrollWidth}/${mobExpandedOv.innerWidth}`,
+    );
+
+    await cdp.eval(`document.querySelector("#lang-toggle")?.click()`);
     const mobZhReady = await cdp.waitFor(
-      'document.documentElement.lang === "zh-CN" && /[\\u4e00-\\u9fff]/.test(document.querySelector("#nav-connect")?.textContent || "")',
+      'document.documentElement.lang === "zh-CN" && /[\\u4e00-\\u9fff]/.test(document.querySelector("#nav-connect")?.textContent || "") && /[\\u4e00-\\u9fff]/.test(document.querySelector("#lang-toggle")?.textContent || "")',
     );
     const mobZhOv = await checkViewportAndOverflow(390);
     record("mobile_home_zh", mobZhReady && mobZhOv.ok, `overflow=${mobZhOv.scrollWidth}/${mobZhOv.innerWidth}`);

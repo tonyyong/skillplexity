@@ -306,11 +306,19 @@ describe("repo-wide call-site invariants and docs parity", () => {
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'objects_fts_%'")
         .all() as { name: string }[]
     ).map((r) => r.name);
+    const schemaIndexes = (
+      memDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[]
+    ).map((r) => r.name);
     memDb.close();
     const dataSchemaMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/data-schema.md"), "utf8");
     for (const tbl of schemaTables) {
       expect(dataSchemaMd, `table ${tbl} missing from docs/data-schema.md`).toContain(tbl);
       expect(archMd, `table ${tbl} missing from docs/architecture.md`).toContain(tbl);
+    }
+    for (const idx of schemaIndexes) {
+      expect(dataSchemaMd, `index ${idx} missing from docs/data-schema.md`).toContain(idx);
     }
 
     expect(apiMd).toContain("packageStorageConfigured");

@@ -14,6 +14,7 @@ import {
 import { dotInt8, quantizeInt8, type GeminiV3Client } from "../../src/core/gemini-client.js";
 import {
   buildV4EmbeddingDocument,
+  buildV4SearchSelectSql,
   computeObjectStars,
   distillSkillMd,
   EMBEDDING_BYTE_LENGTH,
@@ -4702,9 +4703,19 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
         "obj:lean-fenced",
       ]);
       expect(chunkedLeanDocs.map((d) => d.objectId)).toEqual(leanDocs.map((d) => d.objectId));
-      expect(leanDocs.every((d) => d.isLean === true && d.cardDistilledMd === undefined && d.installReadiness === undefined)).toBe(true);
+      expect(
+        leanDocs.every(
+          (d) =>
+            d.isLean === true &&
+            d.cardDistilledMd === undefined &&
+            d.installReadiness === undefined &&
+            d.cardExpectedInput === undefined &&
+            d.cardCapabilities === undefined &&
+            d.cardLimitations === undefined,
+        ),
+      ).toBe(true);
       expect(leanDocs.find((d) => d.objectId === "obj:lean-unavail")?.name).toBe("Gamma Exposure Monitor");
-      expect(leanDocs.find((d) => d.objectId === "obj:lean-fenced")?.name).toBe("Gamma Monitor");
+      expect(leanDocs.find((d) => d.objectId === "obj:lean-fenced")?.name).toBe("Alpha Signal");
       expect(eagerDocs.find((d) => d.objectId === "obj:lean-fenced")?.name).toBe("Gamma Monitor");
 
       const capturedPrompts: string[] = [];
@@ -4728,14 +4739,38 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
         maxStage2CacheEntries: 2,
       });
 
+      const normalizePromptCandidates = (prompt: string): string[] =>
+        prompt
+          .split("\n")
+          .filter((l) => /^\[#\d+\] /.test(l))
+          .map((l) => l.replace(/^\[#\d+\] /, ""))
+          .sort();
+
       const eagerRes = await eagerEngine.search("US options gamma monitor");
       const leanRes = await leanEngine.search("US options gamma monitor");
       expect(capturedPrompts).toHaveLength(2);
-      expect(capturedPrompts[1]).toBe(capturedPrompts[0]);
-      expect(leanRes.items).toEqual(eagerRes.items);
+      expect(normalizePromptCandidates(capturedPrompts[1])).toEqual(normalizePromptCandidates(capturedPrompts[0]));
+      expect(leanRes.items.map((i) => ({ objectId: i.objectId, name: i.name, demotedReason: i.demotedReason }))).toEqual(
+        eagerRes.items.map((i) => ({ objectId: i.objectId, name: i.name, demotedReason: i.demotedReason })),
+      );
       expect(leanRes.items.find((i) => i.objectId === "obj:lean-unavail")?.demotedReason).toEqual(["unavailable"]);
       expect(leanRes.items.find((i) => i.objectId === "obj:lean-fenced")?.name).toBe("Gamma Monitor");
-      expect(chunkedLeanDocs.every((d) => d.cardDistilledMd === undefined && d.installReadiness === undefined)).toBe(true);
+      expect(
+        chunkedLeanDocs.every(
+          (d) =>
+            d.cardDistilledMd === undefined &&
+            d.installReadiness === undefined &&
+            d.cardExpectedInput === undefined &&
+            d.cardCapabilities === undefined &&
+            d.cardLimitations === undefined,
+        ),
+      ).toBe(true);
+
+      const eagerExactRes = await eagerEngine.search("US options implied volatility skew");
+      const leanExactRes = await leanEngine.search("US options implied volatility skew");
+      expect(capturedPrompts).toHaveLength(4);
+      expect(capturedPrompts[3]).toBe(capturedPrompts[2]);
+      expect(leanExactRes.items).toEqual(eagerExactRes.items);
 
       const facets = getV3Facets(db);
       expect(facets.total).toBe(4);
@@ -6477,8 +6512,66 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
             .all() as { detail: string }[]
         ).map((r) => r.detail);
         expect(facetsPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_browse_cover");
+
+        const leanFirstPlan = (
+          reopened
+            .prepare(`EXPLAIN QUERY PLAN ${buildV4SearchSelectSql(reopened, true, "first")}`)
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(leanFirstPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_search_lean");
+
+        const leanNextPlan = (
+          reopened
+            .prepare(`EXPLAIN QUERY PLAN ${buildV4SearchSelectSql(reopened, true, "next")}`)
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(leanNextPlan.join(" | ")).toContain("SEARCH o USING INTEGER PRIMARY KEY (rowid>?)");
+        expect(leanNextPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_search_lean");
+
+        reopened.exec("DROP INDEX idx_v4_versions_search_lean;");
+        reopened.exec("ANALYZE;");
       } finally {
         reopened.close();
+      }
+
+      const upgraded = openV4Db(coverDbPath, false);
+      try {
+        const upgCountPlan = (
+          upgraded
+            .prepare(
+              `EXPLAIN QUERY PLAN
+               SELECT count(*) AS c
+               FROM objects o
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE COALESCE(v.security_status, 'clean') != 'suspicious'
+                 AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'`,
+            )
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(upgCountPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_browse_cover");
+
+        const upgFacetsPlan = (
+          upgraded
+            .prepare(
+              `EXPLAIN QUERY PLAN
+               SELECT v.markets, v.execution_mode, v.investment_philosophy, v.access_tier, v.asset_classes
+               FROM objects o
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE COALESCE(v.security_status, 'clean') != 'suspicious'
+                 AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'`,
+            )
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(upgFacetsPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_browse_cover");
+
+        const upgLeanPlan = (
+          upgraded
+            .prepare(`EXPLAIN QUERY PLAN ${buildV4SearchSelectSql(upgraded, true, "next")}`)
+            .all() as { detail: string }[]
+        ).map((r) => r.detail);
+        expect(upgLeanPlan.join(" | ")).toContain("USING COVERING INDEX idx_v4_versions_search_lean");
+      } finally {
+        upgraded.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

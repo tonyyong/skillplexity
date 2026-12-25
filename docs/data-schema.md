@@ -130,8 +130,8 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 - **`update_reports`**: Daily incremental refresh JSON reports (`run_date`, `generated_at`, `report_json`).
 - **`meta`**: Catalog-level metadata (`schema_version = "v4-clean"`, `distribution_mode`, etc.).
 
-#### Indexes (12 SQLite Indexes)
-`idx_v4_objects_dl`, `idx_v4_objects_browse_dl`, `idx_v4_objects_lang`, `idx_v4_objects_updated`, `idx_v4_versions_obj`, `idx_v4_versions_skill`, `idx_v4_versions_exec_mode`, `idx_v4_versions_clean_sha`, `idx_v4_versions_browse_cover`, `idx_v4_sources_obj`, `idx_v4_excluded_url`, `idx_skill_aliases_object`. `initV4Schema`, `repairV3Sources`, and `exportPublicIndexDb` also populate `sqlite_stat1` via `ANALYZE` so cold-start browse, visibility counts, and facet aggregation stay index-only (`USING COVERING INDEX idx_v4_versions_browse_cover`) without scanning inline `skill_md` table pages.
+#### Indexes (13 SQLite Indexes)
+`idx_v4_objects_dl`, `idx_v4_objects_browse_dl`, `idx_v4_objects_lang`, `idx_v4_objects_updated`, `idx_v4_versions_obj`, `idx_v4_versions_skill`, `idx_v4_versions_exec_mode`, `idx_v4_versions_clean_sha`, `idx_v4_versions_browse_cover`, `idx_v4_versions_search_lean`, `idx_v4_sources_obj`, `idx_v4_excluded_url`, `idx_skill_aliases_object`. `initV4Schema`, `repairV3Sources`, and `exportPublicIndexDb` also populate `sqlite_stat1` via `ANALYZE` so cold-start browse, visibility counts, and facet aggregation stay index-only (`USING COVERING INDEX idx_v4_versions_browse_cover`) and Stage-1 lean search warmup stays index-only (`USING COVERING INDEX idx_v4_versions_search_lean`) without scanning inline `skill_md` or `file_tree` overflow pages.
 
 ### 2.5 Admission & Exclusion Reason Reference (`excluded_fingerprints.reason`)
 

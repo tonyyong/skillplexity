@@ -16,6 +16,10 @@ import {
   type V4SecurityStatus,
 } from "./schema-v4.js";
 import {
+  CARD_LOCK_OR_NOISE_RE,
+  escapePromptTagClosers,
+  escapeXmlAttr,
+  formatFullVerbatimPackEntry,
   groundQuickStartHints,
   hasHardStaticSecuritySignal,
   isConfigOnlyEnvVar,
@@ -31,6 +35,7 @@ import {
   MAX_QUICK_START_HINTS_COUNT,
   MAX_SECURITY_NOTE_CHARS,
   MAX_SUMMARY_CHARS,
+  ONE_MB_PACK_BYTES,
   reconcileCredentials,
   sanitizeCardText,
   SCRIPT_EXT_RE,
@@ -41,7 +46,7 @@ import {
   type SkillCardStaticFacts,
 } from "./skill-card.js";
 
-export const ONE_MB_BYTES = 1_000_000;
+export const ONE_MB_BYTES = ONE_MB_PACK_BYTES;
 export const SINGLE_PASS_SEMANTICS_VERSION = "v4-singlepass@2.6";
 export const DEFAULT_GLM_BASE_URL = "https://open.bigmodel.cn/api/anthropic";
 export const DEFAULT_GLM_MODEL = "glm-5.3-flash";
@@ -49,8 +54,6 @@ export const DEFAULT_GEMINI_SINGLE_PASS_MODEL = "gemini-3.5-flash-lite";
 
 export type SinglePassProvider = "glm" | "gemini";
 
-const LOCK_OR_NOISE_RE =
-  /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|Pipfile\.lock|composer\.lock)$|\.min\.(?:js|css)$|\.map$/i;
 const MANIFEST_OR_CFG_RE =
   /(?:^|\/)(?:requirements[^/]*\.txt|pyproject\.toml|package\.json|Pipfile|environment\.ya?ml|clawhub\.json|skill\.json|\.env\.example|install\.sh|setup\.sh)$/i;
 const DOC_EXT_RE = /\.(?:md|txt|rst|prompt)$/i;
@@ -263,20 +266,10 @@ function byteLen(s: string): number {
   return Buffer.byteLength(s, "utf8");
 }
 
-function escapeXmlAttr(raw: string): string {
-  return raw.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\r\n]+/g, " ");
-}
-
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 function sanitizeLoneSurrogates(raw: string): string {
   return raw.replace(LONE_SURROGATE_RE, "\uFFFD");
-}
-
-function escapePromptTagClosers(raw: string): string {
-  return raw
-    .replace(/<\/(file|package_files|static_audit)\b/gi, "<\\/$1")
-    .replace(/<(file|package_files|static_audit)\b/gi, "<\\$1");
 }
 
 function adjustHighSurrogateEnd(text: string, endIdx: number): number {
@@ -359,7 +352,7 @@ export function packFullPackageForLlm(params: {
   const seenRel = new Set<string>();
   const addEntry = (rel: string, text: string): void => {
     const norm = rel.replace(/\\/g, "/").replace(/^\.\//, "");
-    if (!norm || seenRel.has(norm) || LOCK_OR_NOISE_RE.test(norm)) return;
+    if (!norm || seenRel.has(norm) || CARD_LOCK_OR_NOISE_RE.test(norm)) return;
     seenRel.add(norm);
     rawEntries.push({ rel: norm, text, bytes: byteLen(text) });
   };
@@ -418,10 +411,7 @@ export function packFullPackageForLlm(params: {
       ...companionDocs,
       ...otherConfigs,
     ];
-    const parts = ordered.map(
-      (e) =>
-        `<file path="${escapeXmlAttr(e.rel)}" bytes="${e.bytes}" full="true">\n${escapePromptTagClosers(e.text)}\n</file>`,
-    );
+    const parts = ordered.map((e) => formatFullVerbatimPackEntry(e.rel, e.text, e.bytes));
     const xmlBody = parts.join("\n\n");
     const packedBytes = byteLen(xmlBody);
     if (packedBytes <= ONE_MB_BYTES) {

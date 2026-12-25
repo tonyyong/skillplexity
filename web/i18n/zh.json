@@ -120,6 +120,9 @@
     "required": "必需",
     "optional": "可选",
     "scripts": "脚本",
+    "entryDocOnly": "仅 {entry}",
+    "entryDocWithOneCompanion": "{entry} + 1 个附属文件",
+    "entryDocWithCompanions": "{entry} + {n} 个附属文件",
     "manifestYes": "含依赖清单",
     "manifestNo": "无依赖清单",
     "noneRequired": "无需密钥",
@@ -137,19 +140,25 @@
       "suspicious": "检测到可疑安全风险",
       "uninspected": "未完全审查（内置脚本未经 AI 审查，运行前请先审计代码）",
       "uninspectedPreStrip": "未完全审查（压缩包预扫描或上游抓包未完整完成，运行前请先审计）",
-      "uninspectedOversizedDocs": "未完全审查（超大附属文档超出提取上限；已存在的内置脚本已完成审查，但未覆盖整个压缩包）"
+      "uninspectedOversizedDocs": "未完全审查（超大附属文档超出提取上限；已存在的内置脚本已完成审查，但未覆盖整个压缩包）",
+      "uninspectedUnfetchedDocs": "未完全审查（附属文件未抓取，仅审查了 {entry} — 安装前请审查完整源码包）"
     },
     "implQualities": {
       "code_implementation": "完整代码实现",
       "doc_code_mismatch": "文档与代码不一致",
       "stub_or_mock": "占位或模拟实现",
-      "no_code": "纯文档（无脚本）",
+      "no_code": "无打包脚本（{files}）",
+      "no_code_with_companions": "无打包脚本（{files}）",
       "uninspected": "代码未审查"
     },
     "analysisScopes": {
       "static_and_ai": "静态扫描 + AI 审查（未运行时测试）",
       "static_scripts_only": "仅静态文件扫描（脚本未 AI 审查）",
-      "doc_only": "仅分析 SKILL.md（未运行时测试）"
+      "doc_only": "仅分析 {entry}（未运行时测试）",
+      "doc_only_with_companions": "分析 {files}（未运行时测试）",
+      "doc_only_partial_companions": "分析 {entry} + 部分附属文件（含非文本、超限或抽样跳过的附属文件；未运行时测试）",
+      "doc_only_not_text_companions": "仅分析 {entry}（附属文件为非文本或已跳过，未纳入文本分析；未运行时测试）",
+      "doc_only_companions_unfetched": "仅分析 {entry}（未抓取附属文件；未运行时测试）"
     },
     "mutationScopes": {
       "read_only": "只读",

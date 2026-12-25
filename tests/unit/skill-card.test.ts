@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as vm from "node:vm";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
@@ -8,11 +9,13 @@ import { DEMO_DB_PATH } from "../../src/core/db.js";
 import { resolveStoredZipPath } from "../../src/crawlers/package-store.js";
 import { hashEntries, isKept } from "../../src/crawlers/package.js";
 import { computeObjectStars, projectSkillCardFromV4 } from "../../src/core/schema-v4.js";
+import { packFullPackageForLlm } from "../../src/core/single-pass-extractor.js";
 import {
   buildSkillCardPrompt,
   capCardRuntimeArrays,
   classifyVersionProvenance,
   compileSkillCardV1,
+  countCompanionFiles,
   deriveInstallSummaryFromSources,
   detectDocSafetySignals,
   detectInvalidFrontmatterYaml,
@@ -3154,6 +3157,373 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       zipEntries: bunTextEntries,
     }).staticFacts;
     expect(bunTextFacts.engines).toContain("bun");
+  });
+
+  it("distinguishes SKILL.md-only packages from doc_only packages with companion files across projection, extraction, and rendering", () => {
+    expect(countCompanionFiles(["SKILL.md"], "SKILL.md", 0)).toBe(0);
+    expect(
+      countCompanionFiles(
+        ["SKILL.md", "_meta.json", "_skillhub_meta.json", "skill-card.md", ".clawhub/origin.json", "__MACOSX/._SKILL.md"],
+        "SKILL.md",
+        0,
+      ),
+    ).toBe(0);
+    expect(countCompanionFiles(["references/industry-map.json", "SKILL.md"], "SKILL.md", 0)).toBe(1);
+    expect(countCompanionFiles(["SKILL.md", "references/Guide.md", "references/guide.md"], "SKILL.md", 0)).toBe(2);
+    expect(
+      countCompanionFiles(["SKILL.md", "references/a.md", "references/b.md", "evals/cases.yaml"], "SKILL.md", 0),
+    ).toBe(3);
+    expect(countCompanionFiles(["nested/SKILL.md"], "SKILL.md", 0)).toBe(0);
+    expect(countCompanionFiles(["nested/SKILL.md", "nested/references/guide.md"], "SKILL.md", 0)).toBe(1);
+    expect(countCompanionFiles(["CLAUDE.md"], "CLAUDE.md", 0)).toBe(0);
+    expect(countCompanionFiles(["README.md", "references/guide.md"], "README.md", 0)).toBe(1);
+    expect(countCompanionFiles(["sub/SKILL.md", "other.md"], "README.md", 0)).toBe(2);
+    expect(countCompanionFiles(["SKILL.md", "scripts/run.py", "references/guide.md"], "SKILL.md", 1)).toBe(1);
+    expect(countCompanionFiles(["SKILL.md", "scripts/run.py"], "SKILL.md", 1)).toBe(0);
+    expect(countCompanionFiles(["SKILL.md", "foo__MACOSX/data.csv"], "SKILL.md", 0)).toBe(1);
+    expect(countCompanionFiles(["SKILL.md", "dir/__MACOSX/._SKILL.md"], "SKILL.md", 0)).toBe(0);
+
+    const makeDocOnlyVersion = (
+      fileTree: { path: string; size: number }[],
+      packageSource: "zip" | "db_metadata_only",
+      warnings: string[] = [],
+      pipelineMeta: Record<string, unknown> = { packMode: "full_verbatim", omittedDocsCount: 0 },
+      entryPath = "SKILL.md",
+    ) =>
+      projectSkillCardFromV4(
+        {
+          object_id: "obj:doc-companion-test",
+          name: "Industry Map",
+          summary: "Maps industries using a bundled reference dataset.",
+          language: "en",
+          first_seen: "2026-12-21T00:00:00Z",
+          last_updated: "2026-12-21T00:00:00Z",
+        },
+        {
+          version_id: "ver:doc-companion-test",
+          object_id: "obj:doc-companion-test",
+          skill_id: "skill:doc-companion-test",
+          version_label: "v1.0.0",
+          published_at: "2026-12-21T00:00:00Z",
+          is_primary: 1,
+          downloads: 0,
+          entry_path: entryPath,
+          root_dir: "",
+          zip_key: null,
+          package_sha256: null,
+          clean_package_sha256: null,
+          skill_md: "# Industry Map\nUses references/industry-map.json.",
+          file_tree: JSON.stringify(fileTree),
+          markets: JSON.stringify(["US"]),
+          asset_classes: JSON.stringify(["stock"]),
+          investment_philosophy: JSON.stringify(["Neutral"]),
+          expected_input: "Industry name",
+          expected_output: "Industry taxonomy map",
+          capabilities: JSON.stringify(["Maps industry verticals"]),
+          limitations: JSON.stringify([]),
+          execution_mode: "methodology_guide",
+          data_input: "none",
+          analysis_scope: "doc_only",
+          package_source: packageSource,
+          scripts_count: 0,
+          has_manifest: 0,
+          security_status: warnings.length > 0 ? "uninspected" : "clean",
+          security_note: "",
+          implementation_quality: "no_code",
+          doc_code_drift_note: "",
+          mutation_scope: "read_only",
+          live_trading: "none",
+          warnings: JSON.stringify(warnings),
+          access_tier: "free",
+          credentials: JSON.stringify([]),
+          config_env_vars: JSON.stringify([]),
+          script_runtimes: JSON.stringify([]),
+          package_dependencies: JSON.stringify({ pip: [], npm: [], systemRequirements: [] }),
+          external_dependencies: JSON.stringify({ mcps: [], skills: [], cliTools: [] }),
+          data_providers: JSON.stringify([]),
+          outbound_hosts: JSON.stringify([]),
+          quick_start_hints: JSON.stringify([]),
+          pipeline_meta: JSON.stringify(pipelineMeta),
+        },
+        [],
+      );
+
+    const wrapperOnlyCard = makeDocOnlyVersion(
+      [
+        { path: "_meta.json", size: 120 },
+        { path: "SKILL.md", size: 1000 },
+      ],
+      "zip",
+    );
+    expect(wrapperOnlyCard.completeness.companionFilesCount).toBe(0);
+    expect(wrapperOnlyCard.completeness.companionAnalysisCoverage).toBe("none");
+    expect(isValidSkillCardV1(wrapperOnlyCard)).toBe(true);
+    const wrapperOnlyMd = renderMiniSkillCardMarkdown(wrapperOnlyCard);
+    expect(wrapperOnlyMd).toContain("SKILL.md only)");
+    expect(wrapperOnlyMd).toContain("- **Analyzed**: SKILL.md only (not runtime-tested)");
+
+    const singleRefCard = makeDocOnlyVersion(
+      [
+        { path: "references/industry-map.json", size: 463546 },
+        { path: "SKILL.md", size: 10191 },
+      ],
+      "zip",
+    );
+    expect(singleRefCard.completeness.companionFilesCount).toBe(1);
+    expect(singleRefCard.completeness.companionAnalysisCoverage).toBe("full");
+    expect(isValidSkillCardV1(singleRefCard)).toBe(true);
+    const singleRefMd = renderMiniSkillCardMarkdown(singleRefCard);
+    expect(singleRefMd).toContain("SKILL.md + 1 companion file)");
+    expect(singleRefMd).toContain("- **Analyzed**: SKILL.md + 1 companion file (not runtime-tested)");
+    expect(singleRefMd).not.toContain("SKILL.md only");
+
+    const licenseOnlyCard = makeDocOnlyVersion(
+      [
+        { path: "SKILL.md", size: 2000 },
+        { path: "LICENSE", size: 1068 },
+      ],
+      "zip",
+    );
+    expect(licenseOnlyCard.completeness.companionFilesCount).toBe(1);
+    expect(licenseOnlyCard.completeness.companionAnalysisCoverage).toBe("not_text");
+    const licenseOnlyMd = renderMiniSkillCardMarkdown(licenseOnlyCard);
+    expect(licenseOnlyMd).toContain("SKILL.md + 1 companion file)");
+    expect(licenseOnlyMd).toContain("- **Analyzed**: SKILL.md only (companion files are non-text or skipped; not runtime-tested)");
+
+    const mixedTextAndLicenseCard = makeDocOnlyVersion(
+      [
+        { path: "SKILL.md", size: 2000 },
+        { path: "references/a.md", size: 500 },
+        { path: "LICENSE", size: 1068 },
+      ],
+      "zip",
+    );
+    expect(mixedTextAndLicenseCard.completeness.companionFilesCount).toBe(2);
+    expect(mixedTextAndLicenseCard.completeness.companionAnalysisCoverage).toBe("partial");
+    const mixedMd = renderMiniSkillCardMarkdown(mixedTextAndLicenseCard);
+    expect(mixedMd).toContain("SKILL.md + 2 companion files)");
+    expect(mixedMd).toContain(
+      "- **Analyzed**: SKILL.md + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
+    );
+
+    const sampledNoWarnCard = makeDocOnlyVersion(
+      [
+        { path: "SKILL.md", size: 2000 },
+        { path: "references/a.md", size: 500 },
+      ],
+      "zip",
+      [],
+      { packMode: "over_1mb_sampled", omittedDocsCount: 0 },
+    );
+    expect(sampledNoWarnCard.completeness.companionAnalysisCoverage).toBe("partial");
+
+    const missingPackMetaCard = makeDocOnlyVersion(
+      [
+        { path: "SKILL.md", size: 2000 },
+        { path: "references/a.md", size: 500 },
+      ],
+      "zip",
+      [],
+      {},
+    );
+    expect(missingPackMetaCard.completeness.companionAnalysisCoverage).toBe("partial");
+
+    const partialDocsCard = makeDocOnlyVersion(
+      [
+        { path: "SKILL.md", size: 2000 },
+        { path: "references/a.md", size: 500 },
+        { path: "references/b.md", size: 500 },
+        { path: "references/huge.json", size: 5000000 },
+      ],
+      "zip",
+      ["oversized_or_unextracted_docs"],
+    );
+    expect(partialDocsCard.completeness.companionFilesCount).toBe(3);
+    expect(partialDocsCard.completeness.companionAnalysisCoverage).toBe("partial");
+    const partialDocsMd = renderMiniSkillCardMarkdown(partialDocsCard);
+    expect(partialDocsMd).toContain("SKILL.md + 3 companion files)");
+    expect(partialDocsMd).toContain(
+      "- **Analyzed**: SKILL.md + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
+    );
+
+    const unfetchedDocsCard = makeDocOnlyVersion(
+      [
+        { path: "SKILL.md", size: 2000 },
+        { path: "references/reads.md", size: 400 },
+        { path: "agents/openai.yaml", size: 200 },
+      ],
+      "db_metadata_only",
+      ["oversized_or_unextracted_docs"],
+    );
+    expect(unfetchedDocsCard.completeness.companionFilesCount).toBe(2);
+    expect(unfetchedDocsCard.completeness.companionAnalysisCoverage).toBe("unfetched");
+    const unfetchedDocsMd = renderMiniSkillCardMarkdown(unfetchedDocsCard);
+    expect(unfetchedDocsMd).toContain("SKILL.md + 2 companion files)");
+    expect(unfetchedDocsMd).toContain("- **Analyzed**: SKILL.md only (companion files not fetched; not runtime-tested)");
+    expect(unfetchedDocsMd).toContain("companion files were not fetched; only SKILL.md was reviewed");
+
+    const readmeEntryCard = makeDocOnlyVersion(
+      [
+        { path: "README.md", size: 1500 },
+        { path: "references/guide.md", size: 600 },
+      ],
+      "zip",
+      [],
+      { packMode: "full_verbatim", omittedDocsCount: 0 },
+      "README.md",
+    );
+    expect(readmeEntryCard.completeness.entryDocName).toBe("README.md");
+    expect(readmeEntryCard.completeness.companionFilesCount).toBe(1);
+    expect(readmeEntryCard.completeness.companionAnalysisCoverage).toBe("full");
+    const readmeEntryMd = renderMiniSkillCardMarkdown(readmeEntryCard);
+    expect(readmeEntryMd).toContain("README.md + 1 companion file)");
+    expect(readmeEntryMd).toContain("- **Analyzed**: README.md + 1 companion file (not runtime-tested)");
+
+    const extractedLicenseFacts = extractStaticFacts({
+      name: "License Only Skill",
+      language: "en",
+      skillMd: "# License Only Skill\nConceptual methodology.",
+      zipEntries: [
+        { rel: "SKILL.md", size: 45, text: "# License Only Skill\nConceptual methodology." },
+        { rel: "LICENSE", size: 1068, text: null },
+      ],
+    }).staticFacts;
+    expect(extractedLicenseFacts.companionFilesCount).toBe(1);
+    expect(extractedLicenseFacts.companionAnalysisCoverage).toBe("not_text");
+    const compiledLicenseCard = compileSkillCardV1(extractedLicenseFacts, null, {
+      objectId: "obj:compiled-license",
+      versionId: "ver:compiled-license",
+      name: "License Only Skill",
+      language: "en",
+      summaryFallback: "Conceptual methodology.",
+      indexedAt: "2026-12-21T00:00:00Z",
+      accessTier: "free",
+      markets: ["US"],
+      assetClasses: ["stock"],
+      investmentPhilosophy: ["Neutral"],
+      installReadiness: "unavailable",
+      installMethods: [],
+    });
+    expect(compiledLicenseCard.completeness.companionFilesCount).toBe(1);
+    expect(compiledLicenseCard.completeness.companionAnalysisCoverage).toBe("not_text");
+
+    const extractedFullRefFacts = extractStaticFacts({
+      name: "Industry Map",
+      language: "en",
+      skillMd: "# Industry Map\n",
+      zipEntries: [
+        { rel: "SKILL.md", size: 15, text: "# Industry Map\n" },
+        { rel: "references/industry-map.json", size: 120, text: '{"sectors":[]}' },
+      ],
+    }).staticFacts;
+    expect(extractedFullRefFacts.companionFilesCount).toBe(1);
+    expect(extractedFullRefFacts.companionAnalysisCoverage).toBe("full");
+
+    const bigJsonZip = zipSyncToPath(path.join(tmpDir, "big-json-600k.zip"), {
+      "SKILL.md": strToU8("# Large Reference Skill\n"),
+      "references/big.json": strToU8(`{"data":"${"x".repeat(600 * 1024)}"}`),
+    });
+    const bigJsonEntries = readPackageTextEntriesFromZip(bigJsonZip);
+    const bigJsonEntry = bigJsonEntries.find((e) => e.rel === "references/big.json");
+    expect(bigJsonEntry).toBeDefined();
+    expect(bigJsonEntry?.text).toBeNull();
+    const bigJsonStaticFacts = extractStaticFacts({
+      name: "Large Reference Skill",
+      language: "en",
+      skillMd: "# Large Reference Skill\n",
+      zipEntries: bigJsonEntries,
+    }).staticFacts;
+    expect(bigJsonStaticFacts.companionFilesCount).toBe(1);
+    expect(bigJsonStaticFacts.companionAnalysisCoverage).toBe("not_text");
+    const bigJsonProjected = makeDocOnlyVersion(
+      [
+        { path: "SKILL.md", size: 24 },
+        { path: "references/big.json", size: 614412 },
+      ],
+      "zip",
+    );
+    expect(bigJsonProjected.completeness.companionFilesCount).toBe(1);
+    expect(bigJsonProjected.completeness.companionAnalysisCoverage).toBe("not_text");
+
+    const escapedChunk = "</file>".repeat(120_000);
+    const escapedEntries = [
+      { rel: "SKILL.md", size: 200_000, text: "# Escaped\n" + "a".repeat(199_990) },
+      { rel: "references/escaped.md", size: escapedChunk.length, text: escapedChunk },
+    ];
+    const escapedPack = packFullPackageForLlm({
+      skillMd: escapedEntries[0].text,
+      entryPath: "SKILL.md",
+      zipEntries: escapedEntries,
+      securitySnippets: [],
+    });
+    expect(escapedPack.mode).toBe("over_1mb_sampled");
+    const escapedStaticFacts = extractStaticFacts({
+      name: "Escaped Pack",
+      language: "en",
+      skillMd: escapedEntries[0].text,
+      zipEntries: escapedEntries,
+    }).staticFacts;
+    expect(escapedStaticFacts.companionFilesCount).toBe(1);
+    expect(escapedStaticFacts.companionAnalysisCoverage).toBe("partial");
+
+    const invalidCard = {
+      ...singleRefCard,
+      completeness: { ...singleRefCard.completeness, companionFilesCount: -1 },
+    };
+    expect(isValidSkillCardV1(invalidCard)).toBe(false);
+    const invalidCovCard = {
+      ...singleRefCard,
+      completeness: { ...singleRefCard.completeness, companionAnalysisCoverage: "bogus" as unknown as "full" },
+    };
+    expect(isValidSkillCardV1(invalidCovCard)).toBe(false);
+
+    const webAppSrc = fs.readFileSync(path.resolve("web/app.js"), "utf8");
+    const zhDict = JSON.parse(fs.readFileSync(path.resolve("web/i18n/zh.json"), "utf8")) as Record<string, unknown>;
+    const enDictStart = webAppSrc.indexOf("const EN_DICT = {");
+    const enDictEnd = webAppSrc.indexOf("\nfunction detectBrowserDefaults(", enDictStart);
+    const fnStart = webAppSrc.indexOf("function buildSkillCardMarkdown(");
+    const fnEnd = webAppSrc.indexOf("\nfunction renderEnrichedDetail(", fnStart);
+    expect(enDictStart).toBeGreaterThan(0);
+    expect(enDictEnd).toBeGreaterThan(enDictStart);
+    expect(fnStart).toBeGreaterThan(0);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const sandbox: Record<string, unknown> = {};
+    vm.runInNewContext(
+      `${webAppSrc.slice(enDictStart, enDictEnd)}\nfunction labelOf(group, key) { return (EN_DICT[group] && EN_DICT[group][key]) || key; }\n${webAppSrc.slice(fnStart, fnEnd)}\nthis.EN_DICT = EN_DICT;\nthis.buildSkillCardMarkdown = buildSkillCardMarkdown;`,
+      sandbox,
+    );
+    const renderWebCard = sandbox.buildSkillCardMarkdown as (card: SkillCardV1, d: Record<string, unknown>) => string;
+    const enDict = sandbox.EN_DICT as Record<string, unknown>;
+
+    const webFullEn = renderWebCard(singleRefCard, enDict);
+    expect(webFullEn).toContain("(SKILL.md + 1 companion file)");
+    expect(webFullEn).toContain("- **Implementation**: no bundled code (SKILL.md + 1 companion file)");
+    expect(webFullEn).toContain("- **Analyzed**: SKILL.md + 1 companion file (not runtime-tested)");
+
+    const webFullZh = renderWebCard(singleRefCard, zhDict);
+    expect(webFullZh).toContain("(SKILL.md + 1 \u4e2a\u9644\u5c5e\u6587\u4ef6)");
+    expect(webFullZh).toContain("\u65e0\u6253\u5305\u811a\u672c\uff08SKILL.md + 1 \u4e2a\u9644\u5c5e\u6587\u4ef6\uff09");
+    expect(webFullZh).toContain("\u5206\u6790 SKILL.md + 1 \u4e2a\u9644\u5c5e\u6587\u4ef6\uff08\u672a\u8fd0\u884c\u65f6\u6d4b\u8bd5\uff09");
+
+    const webLicenseEn = renderWebCard(licenseOnlyCard, enDict);
+    expect(webLicenseEn).toContain("- **Implementation**: no bundled code (SKILL.md + 1 companion file)");
+    expect(webLicenseEn).toContain(
+      "- **Analyzed**: SKILL.md only (companion files are non-text or skipped; not runtime-tested)",
+    );
+
+    const webPartialEn = renderWebCard(mixedTextAndLicenseCard, enDict);
+    expect(webPartialEn).toContain(
+      "- **Analyzed**: SKILL.md + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
+    );
+
+    const webUnfetchedEn = renderWebCard(unfetchedDocsCard, enDict);
+    expect(webUnfetchedEn).toContain("companion files were not fetched; only SKILL.md was reviewed");
+    expect(webUnfetchedEn).toContain("- **Analyzed**: SKILL.md only (companion files not fetched; not runtime-tested)");
+
+    const webReadmeEn = renderWebCard(readmeEntryCard, enDict);
+    expect(webReadmeEn).toContain("(README.md + 1 companion file)");
+    expect(webReadmeEn).toContain("- **Implementation**: no bundled code (README.md + 1 companion file)");
+    expect(webReadmeEn).toContain("- **Analyzed**: README.md + 1 companion file (not runtime-tested)");
   });
 });
 

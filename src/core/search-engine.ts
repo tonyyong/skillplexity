@@ -1366,10 +1366,25 @@ interface Stage2HydratedOverlay {
   hidden: boolean;
   name: string;
   installReadiness: string;
+  cardExpectedInput?: string;
+  cardCapabilities?: string[];
+  cardLimitations?: string[];
   cardDistilledMd?: string;
   skillMdHead: string;
   securityStatus: string;
   implementationQuality: string;
+}
+
+function parseOverlayStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 export class HybridSearchEngine {
@@ -1384,6 +1399,7 @@ export class HybridSearchEngine {
   private readonly queryEmbedCache = new Map<string, { vec: Float32Array; at: number }>();
   private readonly stage2HydratedByKey = new Map<string, Stage2HydratedOverlay>();
   private hasSecurityStatusCol: boolean | null = null;
+  private versionColsCache: Set<string> | null = null;
   private hasFtsTable: boolean | null = null;
   private hasFtsExpectedInputCol: boolean | null = null;
   private hasObjectVersionsTable: boolean | null = null;
@@ -1446,12 +1462,18 @@ export class HybridSearchEngine {
     this.stage2HydratedByKey.set(key, overlay);
   }
 
-  private getHasSecurityStatusCol(): boolean {
-    if (this.hasSecurityStatusCol === null) {
-      const cols = new Set(
+  private getVersionCols(): Set<string> {
+    if (this.versionColsCache === null) {
+      this.versionColsCache = new Set(
         (this.db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
       );
-      this.hasSecurityStatusCol = cols.has("security_status");
+    }
+    return this.versionColsCache;
+  }
+
+  private getHasSecurityStatusCol(): boolean {
+    if (this.hasSecurityStatusCol === null) {
+      this.hasSecurityStatusCol = this.getVersionCols().has("security_status");
     }
     return this.hasSecurityStatusCol;
   }
@@ -1705,10 +1727,16 @@ export class HybridSearchEngine {
     const objectIds = [...new Set(missingDocs.map((d) => d.objectId))];
     const placeholders = objectIds.map(() => "?").join(",");
 
+    const verCols = this.getVersionCols();
+    const expectedInputCol = verCols.has("expected_input") ? "v.expected_input" : "'' AS expected_input";
+    const capabilitiesCol = verCols.has("capabilities") ? "v.capabilities" : "'[]' AS capabilities";
+    const limitationsCol = verCols.has("limitations") ? "v.limitations" : "'[]' AS limitations";
+
     const verRows = this.db
       .prepare(
         `SELECT o.object_id, o.primary_version_id, o.name, v.skill_md, v.entry_path,
-                ${secCol}, v.implementation_quality
+                ${secCol}, v.implementation_quality,
+                ${expectedInputCol}, ${capabilitiesCol}, ${limitationsCol}
          FROM objects o
          JOIN object_versions v ON v.version_id = o.primary_version_id
          WHERE o.object_id IN (${placeholders})`,
@@ -1721,6 +1749,9 @@ export class HybridSearchEngine {
         entry_path: string;
         security_status: string;
         implementation_quality: string;
+        expected_input: string | null;
+        capabilities: string | null;
+        limitations: string | null;
       }[];
     const rowById = new Map(verRows.map((r) => [r.object_id, r]));
 
@@ -1800,6 +1831,9 @@ export class HybridSearchEngine {
         hidden,
         name: resolvedName,
         installReadiness: installSummary.readiness,
+        cardExpectedInput: row.expected_input || undefined,
+        cardCapabilities: parseOverlayStringArray(row.capabilities).slice(0, 5),
+        cardLimitations: parseOverlayStringArray(row.limitations).slice(0, 3),
         cardDistilledMd: distillSkillMd(row.skill_md, MAX_STAGE2_SKILL_MD_CHARS) || undefined,
         skillMdHead: (row.skill_md || "").slice(0, 500),
         securityStatus,
@@ -1823,6 +1857,9 @@ export class HybridSearchEngine {
       ...doc,
       name: overlay.name,
       installReadiness: overlay.installReadiness,
+      cardExpectedInput: overlay.cardExpectedInput,
+      cardCapabilities: overlay.cardCapabilities,
+      cardLimitations: overlay.cardLimitations,
       cardDistilledMd: overlay.cardDistilledMd,
       skillMdHead: overlay.skillMdHead,
       securityStatus: overlay.securityStatus,

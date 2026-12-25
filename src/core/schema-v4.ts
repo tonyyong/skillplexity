@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { repairCorruptedSkillName } from "../parser/formats/generic.js";
+import { needsSkillMdNameRepair, repairCorruptedSkillName } from "../parser/formats/generic.js";
 import { formatEmbeddingDocument } from "./gemini-client.js";
 import {
   distillSkillMd,
@@ -662,7 +662,33 @@ export function ensureV4BrowseCoveringIndexes(
       "CREATE INDEX IF NOT EXISTS idx_v4_objects_browse_dl ON objects(downloads DESC, stars DESC, installs DESC, object_id ASC, primary_version_id, language);",
     );
   }
-  if (
+  const searchLeanCols = [
+    "version_id",
+    "security_status",
+    "implementation_quality",
+    "published_at",
+    "root_dir",
+    "execution_mode",
+    "data_input",
+    "scripts_count",
+    "live_trading",
+    "access_tier",
+    "markets",
+    "asset_classes",
+    "investment_philosophy",
+    "data_providers",
+    "outbound_hosts",
+    "credentials",
+    "config_env_vars",
+    "entry_path",
+  ];
+  const hasSearchLeanCols = searchLeanCols.every((col) => verCols.has(col));
+  if (hasSearchLeanCols) {
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_v4_versions_search_lean ON object_versions(${searchLeanCols.join(", ")});`,
+    );
+  }
+  const hasBrowseCoverCols =
     verCols.has("version_id") &&
     verCols.has("security_status") &&
     verCols.has("implementation_quality") &&
@@ -670,11 +696,28 @@ export function ensureV4BrowseCoveringIndexes(
     verCols.has("access_tier") &&
     verCols.has("markets") &&
     verCols.has("investment_philosophy") &&
-    verCols.has("asset_classes")
-  ) {
+    verCols.has("asset_classes");
+  if (hasBrowseCoverCols) {
     db.exec(
       "CREATE INDEX IF NOT EXISTS idx_v4_versions_browse_cover ON object_versions(version_id, security_status, implementation_quality, execution_mode, access_tier, markets, investment_philosophy, asset_classes);",
     );
+  }
+  let recreatedBrowseCover = false;
+  if (hasSearchLeanCols && hasBrowseCoverCols) {
+    const idxRows = db
+      .prepare(
+        "SELECT name, rowid FROM sqlite_master WHERE type = 'index' AND name IN ('idx_v4_versions_search_lean', 'idx_v4_versions_browse_cover')",
+      )
+      .all() as { name: string; rowid: number }[];
+    const leanRowId = idxRows.find((r) => r.name === "idx_v4_versions_search_lean")?.rowid ?? -1;
+    const browseRowId = idxRows.find((r) => r.name === "idx_v4_versions_browse_cover")?.rowid ?? -1;
+    if (leanRowId > 0 && browseRowId > 0 && browseRowId < leanRowId) {
+      db.exec("DROP INDEX idx_v4_versions_browse_cover;");
+      db.exec(
+        "CREATE INDEX idx_v4_versions_browse_cover ON object_versions(version_id, security_status, implementation_quality, execution_mode, access_tier, markets, investment_philosophy, asset_classes);",
+      );
+      recreatedBrowseCover = true;
+    }
   }
   if (opts.forceAnalyze) {
     db.exec("ANALYZE");
@@ -682,15 +725,25 @@ export function ensureV4BrowseCoveringIndexes(
   }
   const hasObjects = Boolean(db.prepare("SELECT 1 FROM objects LIMIT 1").get());
   if (!hasObjects) return;
-  let hasCoverStats = false;
+  let hasBrowseStats = !hasBrowseCoverCols;
+  let hasSearchLeanStats = !hasSearchLeanCols;
   if (hasTable(db, "sqlite_stat1")) {
-    hasCoverStats = Boolean(
-      db
-        .prepare("SELECT 1 FROM sqlite_stat1 WHERE idx = 'idx_v4_versions_browse_cover' LIMIT 1")
-        .get(),
-    );
+    if (hasBrowseCoverCols) {
+      hasBrowseStats = Boolean(
+        db
+          .prepare("SELECT 1 FROM sqlite_stat1 WHERE idx = 'idx_v4_versions_browse_cover' LIMIT 1")
+          .get(),
+      );
+    }
+    if (hasSearchLeanCols) {
+      hasSearchLeanStats = Boolean(
+        db
+          .prepare("SELECT 1 FROM sqlite_stat1 WHERE idx = 'idx_v4_versions_search_lean' LIMIT 1")
+          .get(),
+      );
+    }
   }
-  if (!hasCoverStats) {
+  if (recreatedBrowseCover || !hasBrowseStats || !hasSearchLeanStats) {
     db.exec("ANALYZE");
   }
 }
@@ -1361,9 +1414,9 @@ interface V4SearchDocRow {
   investment_philosophy: string;
   data_providers: string;
   outbound_hosts: string;
-  expected_input: string;
-  capabilities: string;
-  limitations: string;
+  expected_input?: string;
+  capabilities?: string;
+  limitations?: string;
   credentials: string;
   config_env_vars: string;
   skill_md?: string;
@@ -1444,7 +1497,7 @@ function loadV4SearchSources(
   return sourcesByObj;
 }
 
-function buildV4SearchSelectSql(
+export function buildV4SearchSelectSql(
   db: DatabaseSync,
   lean: boolean,
   keyset: "none" | "first" | "next",
@@ -1464,30 +1517,73 @@ function buildV4SearchSelectSql(
   const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
   const tail = keyset !== "none" ? "ORDER BY o.rowid ASC LIMIT ?" : "";
 
-  const skillMdExpr = lean ? "substr(v.skill_md, 1, 2500) AS skill_md" : "v.skill_md";
+  if (lean) {
+    return `SELECT ${rowidCol}o.object_id, o.primary_version_id, o.name, o.summary, o.language, o.downloads, ${starsExpr}, o.last_updated, o.embedding,
+                v.published_at, v.root_dir, v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
+                ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
+                ${philExpr} AS investment_philosophy,
+                v.data_providers, ${outboundHostsExpr} AS outbound_hosts, v.credentials, v.config_env_vars, v.entry_path
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         ${whereClause}
+         ${tail}`;
+  }
 
   return `SELECT ${rowidCol}o.object_id, o.primary_version_id, o.name, o.summary, o.language, o.downloads, ${starsExpr}, o.last_updated, o.embedding,
               v.published_at, v.root_dir, v.execution_mode, v.data_input, v.scripts_count, ${secStatusExpr} AS security_status, v.implementation_quality,
               ${liveTradingExpr} AS live_trading, v.access_tier, v.markets, v.asset_classes,
               ${philExpr} AS investment_philosophy,
               v.data_providers, ${outboundHostsExpr} AS outbound_hosts, ${expectedInputExpr} AS expected_input, v.capabilities, v.limitations, v.credentials, v.config_env_vars,
-              ${skillMdExpr}, v.entry_path
+              v.skill_md, v.entry_path
        FROM objects o
        JOIN object_versions v ON v.version_id = o.primary_version_id
        ${whereClause}
        ${tail}`;
 }
 
+function loadSuspectSkillMdHeads(
+  db: DatabaseSync,
+  rows: readonly V4SearchDocRow[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  const suspectIds: string[] = [];
+  for (const r of rows) {
+    if (needsSkillMdNameRepair(r.name)) {
+      suspectIds.push(r.object_id);
+    }
+  }
+  if (suspectIds.length === 0) return out;
+  const unique = [...new Set(suspectIds)];
+  const CHUNK = 200;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const slice = unique.slice(i, i + CHUNK);
+    const placeholders = slice.map(() => "?").join(",");
+    const mdRows = db
+      .prepare(
+        `SELECT o.object_id, substr(v.skill_md, 1, 2500) AS skill_md
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE o.object_id IN (${placeholders})`,
+      )
+      .all(...slice) as { object_id: string; skill_md: string | null }[];
+    for (const mr of mdRows) {
+      if (mr.skill_md) out.set(mr.object_id, mr.skill_md);
+    }
+  }
+  return out;
+}
+
 function mapV4SearchDocumentRow(
   r: V4SearchDocRow,
   sourcesByObj: ReadonlyMap<string, V4SearchSourceLite[]>,
   lean: boolean,
+  suspectSkillMdById?: ReadonlyMap<string, string>,
 ): SearchDocumentSummary {
   const creds = parseV4Credentials(r.credentials);
   const objSources = sourcesByObj.get(r.object_id) ?? [];
   const primarySourceUrl =
     objSources.find((s) => s.versionId === r.primary_version_id)?.url ?? objSources.at(0)?.url ?? null;
-  const skillMd = r.skill_md ?? "";
+  const skillMd = lean ? (suspectSkillMdById?.get(r.object_id) ?? "") : (r.skill_md ?? "");
   const resolvedName = repairCorruptedSkillName(r.name, skillMd, null, r.entry_path, primarySourceUrl);
   const resolvedStars =
     typeof r.stars === "number" && Number.isFinite(r.stars) && r.stars > 0
@@ -1526,9 +1622,6 @@ function mapV4SearchDocumentRow(
       securityStatus: r.security_status || "clean",
       implementationQuality: normalizeImplQuality(r.implementation_quality),
       liveTrading: r.live_trading || "none",
-      cardExpectedInput: r.expected_input || undefined,
-      cardCapabilities: parseStringArray(r.capabilities).slice(0, 5),
-      cardLimitations: parseStringArray(r.limitations).slice(0, 3),
       markets: normalizeV4Markets(parseStringArray(r.markets)),
       assetClasses: parseStringArray(r.asset_classes),
       investmentPhilosophy: parseStringArray(r.investment_philosophy),
@@ -1613,8 +1706,9 @@ export function loadV4SearchDocuments(
       hasCursor ? nextStmt.all(lastRowId, BATCH_SIZE) : firstStmt.all(BATCH_SIZE)
     ) as unknown as V4SearchDocRow[];
     if (chunk.length === 0) break;
+    const suspectMd = loadSuspectSkillMdHeads(db, chunk);
     for (const r of chunk) {
-      out.push(mapV4SearchDocumentRow(r, sourcesByObj, true));
+      out.push(mapV4SearchDocumentRow(r, sourcesByObj, true, suspectMd));
     }
     hasCursor = true;
     lastRowId = chunk[chunk.length - 1].row_id ?? lastRowId;
@@ -1640,8 +1734,9 @@ export async function loadV4SearchDocumentsChunked(
       hasCursor ? nextStmt.all(lastRowId, step) : firstStmt.all(step)
     ) as unknown as V4SearchDocRow[];
     if (chunk.length === 0) break;
+    const suspectMd = lean ? loadSuspectSkillMdHeads(db, chunk) : undefined;
     for (const r of chunk) {
-      out.push(mapV4SearchDocumentRow(r, sourcesByObj, lean));
+      out.push(mapV4SearchDocumentRow(r, sourcesByObj, lean, suspectMd));
     }
     hasCursor = true;
     lastRowId = chunk[chunk.length - 1].row_id ?? lastRowId;

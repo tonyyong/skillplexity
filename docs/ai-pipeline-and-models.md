@@ -134,7 +134,7 @@ flowchart TD
 
 * **Input**: `task: search result | query: <query>` (`1..300` chars) plus `buildFtsMatchExpression(query)` (quoted CJK bigram phrases + non-stop bigrams + short uppercase acronyms/codes/identifiers).
 * **Stage 1 Retrieval**:
-  * Scans all eligible skills in SQLite via B-tree keyset seeks (`o.rowid > ?`) with bounded `substr(v.skill_md, 1, 2500)` heads (**hard-excluding** `security_status = 'suspicious'` and `implementation_quality = 'stub_or_mock'`).
+  * Scans all eligible skills in SQLite via B-tree keyset seeks (`o.rowid > ?`) backed by the index-only covering index `idx_v4_versions_search_lean` (deferring `expected_input`, `capabilities`, `limitations`, and `skill_md` strictly to Stage-2 50-candidate hydration; **hard-excluding** `security_status = 'suspicious'` and `implementation_quality = 'stub_or_mock'`).
   * Fuses Int8 cosine ranks (`cosine >= 0.42`), SQLite `objects_fts` BM25 ranks (up to `150` hits over `24,000`-char private `skill_md` + `data_providers`), and exact entity matches via Reciprocal Rank Fusion (`rrfK = 60`).
   * Reserves up to `10` (`20%` of `windowSize`) protected first-window slots so high-signal FTS5/entity specialists outside top-50 vector ranks enter Stage 2 Window #1 without expanding decision call budgets.
   * Retains top-500 candidates in the session pool.

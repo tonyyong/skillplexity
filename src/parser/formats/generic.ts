@@ -287,6 +287,17 @@ export function extractCleanSkillTitle(
   return null;
 }
 
+export function needsSkillMdNameRepair(currentName: string): boolean {
+  const decodedCurrent = decodeEscapedUnicode(currentName).trim();
+  const rawBase = decodedCurrent || currentName.trim();
+  const baseName = DECORATIVE_HEADING_RE.test(rawBase)
+    ? rawBase
+    : isBannerWrapped(rawBase)
+      ? stripDecorativeBanners(rawBase) || rawBase
+      : rawBase;
+  return isPlaceholderSkillName(baseName) || DECORATIVE_HEADING_RE.test(baseName);
+}
+
 export function repairCorruptedSkillName(
   currentName: string,
   skillMd: string,

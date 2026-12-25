@@ -5051,38 +5051,32 @@ const ACCESS_TIER_LABELS: Record<SkillCardAccessTier, string> = {
   paid: "paid third-party service/key required (per docs)",
 };
 
-const ANALYSIS_SCOPE_LABELS: Record<SkillCardAnalysisScope, string> = {
-  static_and_ai: "Static scan + AI summary of bundled scripts & SKILL.md (not runtime-tested or security-certified)",
-  static_scripts_only: "Static file scan only (bundled scripts not AI-reviewed or runtime-tested)",
-  doc_only: "SKILL.md only (not runtime-tested)",
-};
-
 const SIDE_EFFECT_LABELS: Record<SkillCardSideEffect, string> = {
-  read_only: "read-only",
-  local_write: "writes local files",
-  external_mutation: "external API / webhook mutation",
-  unverified: "unverified",
+  read_only: "Read-only",
+  local_write: "Writes local files",
+  external_mutation: "External API/webhook writes",
+  unverified: "Unverified",
 };
 
 const LIVE_TRADING_LABELS: Record<SkillCardLiveTradingState, string> = {
-  none: "no trade/order execution",
-  paper_or_backtest: "paper/backtest simulation only",
-  live_broker_order: "live brokerage/exchange order execution",
-  unverified: "unverified live trading capability",
+  none: "no live trading",
+  paper_or_backtest: "paper/backtest only",
+  live_broker_order: "live broker/exchange orders",
+  unverified: "live trading unverified",
 };
 
 const IMPL_QUALITY_LABELS: Record<SkillCardImplQuality, string> = {
-  code_implementation: "code implementation",
-  doc_code_mismatch: "doc/code mismatch",
-  stub_or_mock: "stub or mock code",
-  no_code: "no bundled code (SKILL.md only)",
+  code_implementation: "code matches docs",
+  doc_code_mismatch: "Doc/code mismatch",
+  stub_or_mock: "Stub/mock code",
+  no_code: "no bundled scripts",
   uninspected: "uninspected code",
 };
 
 const SECURITY_STATUS_LABELS: Record<SkillCardSecurityStatus, string> = {
-  clean: "no exfiltration or prompt-injection signals detected",
-  suspicious: "SUSPICIOUS SECURITY RISK DETECTED",
-  uninspected: "uninspected (bundled code not reviewed)",
+  clean: "Clean",
+  suspicious: "Suspicious",
+  uninspected: "Uninspected",
 };
 
 export const WARNING_LABELS: Record<string, string> = {
@@ -5277,7 +5271,7 @@ export function countCompanionFiles(
 }
 
 export function formatCompanionFilesPhrase(count: number): string {
-  return `${count} ${count === 1 ? "companion file" : "companion files"}`;
+  return `${count} ${count === 1 ? "file" : "files"}`;
 }
 
 export function formatDocOnlyAnalysisScope(
@@ -5289,50 +5283,63 @@ export function formatDocOnlyAnalysisScope(
   const entryLabel = resolveEntryDocLabel(completeness.entryDocName);
   const companions = completeness.companionFilesCount ?? 0;
   if (companions <= 0) {
-    return `${entryLabel} only (not runtime-tested)`;
+    return `${entryLabel} reviewed`;
   }
   const coverage: SkillCardCompanionCoverage =
     completeness.companionAnalysisCoverage ??
     (completeness.packageSource !== "zip" ? "unfetched" : "partial");
   if (coverage === "none") {
-    return `${entryLabel} only (not runtime-tested)`;
+    return `${entryLabel} reviewed`;
   }
-  if (coverage === "unfetched") {
-    return `${entryLabel} only (companion files not fetched; not runtime-tested)`;
+  if (coverage === "unfetched" || completeness.packageSource !== "zip") {
+    return `${entryLabel} only (companions not fetched)`;
   }
   if (coverage === "not_text") {
-    return `${entryLabel} only (companion files are non-text or skipped; not runtime-tested)`;
+    return `${entryLabel} reviewed (non-doc assets skipped)`;
+  }
+  const partialWarning =
+    completeness.warnings.includes("oversized_or_unextracted_docs") ||
+    completeness.warnings.includes("incomplete_pre_strip_inspection");
+  if (partialWarning) {
+    return `${entryLabel} + partial docs (oversized/sampled)`;
   }
   if (coverage === "full") {
-    const partialWarning =
-      completeness.warnings.includes("oversized_or_unextracted_docs") ||
-      completeness.warnings.includes("incomplete_pre_strip_inspection");
-    if (!partialWarning && completeness.packageSource === "zip") {
-      return `${entryLabel} + ${formatCompanionFilesPhrase(companions)} (not runtime-tested)`;
-    }
+    return `${entryLabel} + all companion docs reviewed`;
   }
-  return `${entryLabel} + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)`;
+  return `${entryLabel} + text docs reviewed (non-doc or sampled files skipped)`;
 }
 
 export function formatUninspectedSecurityReason(
   warnings: readonly string[],
   packageSource?: "zip" | "db_metadata_only",
   entryDocName?: string | null,
+  scriptsCount?: number,
+  analysisScope?: SkillCardAnalysisScope,
 ): string {
   const entryLabel = resolveEntryDocLabel(entryDocName);
+  const hasScripts = typeof scriptsCount === "number" ? scriptsCount > 0 : analysisScope !== "doc_only";
   if (warnings.includes("incomplete_pre_strip_inspection")) {
-    return "uninspected (bounded pre-strip archive scan or upstream package fetch was incomplete — audit package before running)";
+    return "archive pre-scan or upstream fetch incomplete — audit before running";
   }
   if (
     warnings.includes("oversized_or_unextracted_docs") &&
     !warnings.includes("oversized_or_unextracted_scripts")
   ) {
     if (packageSource === "db_metadata_only") {
-      return `uninspected (companion files were not fetched; only ${entryLabel} was reviewed — audit full package before installing)`;
+      return hasScripts
+        ? "package archive not fetched locally — scripts not AI-reviewed"
+        : `companion files not fetched — only ${entryLabel} reviewed`;
     }
-    return "uninspected (oversized companion doc exceeded archive extraction cap; bundled scripts were inspected where present, but full archive was not reviewed)";
+    return hasScripts && analysisScope === "static_and_ai"
+      ? "oversized companion doc skipped (bundled scripts reviewed)"
+      : "oversized companion doc exceeded extraction cap";
   }
-  return "uninspected (bundled scripts not AI-reviewed or runtime-tested — audit code before running)";
+  if (packageSource === "db_metadata_only") {
+    return hasScripts
+      ? "package archive not fetched locally — scripts not AI-reviewed"
+      : `companion files not fetched — only ${entryLabel} reviewed`;
+  }
+  return "bundled scripts exceeded review cap or not AI-reviewed — audit code before running";
 }
 
 function formatAssetClassLabel(raw: string): string {
@@ -5369,7 +5376,7 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
       ? companionCount > 0
         ? `${entryLabel} + ${formatCompanionFilesPhrase(companionCount)}`
         : `${entryLabel} only`
-      : `${card.completeness.scriptsCount} ${card.completeness.scriptsCount === 1 ? "script" : "scripts"}, ${card.completeness.hasManifest ? "with dependency manifest" : "no dependency manifest"}`;
+      : `${card.completeness.scriptsCount} ${card.completeness.scriptsCount === 1 ? "script" : "scripts"}${companionCount > 0 ? ` + ${formatCompanionFilesPhrase(companionCount)}` : ""}, ${card.completeness.hasManifest ? "with manifest" : "no manifest"}`;
   const assetsFormatted = card.domain.finance.assetClasses.map(formatAssetClassLabel).join(", ") || "general";
   const marketsFormatted = card.domain.finance.markets.join(", ") || "Regional / unspecified";
 
@@ -5390,8 +5397,8 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
   const dataInputLabel =
     card.purpose.dataInput === "built_in_fetcher" && card.completeness.scriptsCount === 0
       ? card.purpose.executionMode === "api_or_cli_guide"
-        ? "fetches live data via external API/CLI"
-        : "fetches live data via host/external tools"
+        ? "live data via external API/CLI"
+        : "live data via host tools"
       : DATA_INPUT_LABELS[card.purpose.dataInput];
 
   const nonNeutralPhilosophies = card.domain.finance.investmentPhilosophy.filter((p) => p !== "Neutral");
@@ -5400,7 +5407,7 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
     card.purpose.dataInput === "none" ? "Snapshot / reference sources (offline)" : "Data sources";
   lines.push(
     "## 1. Capability & Fit",
-    `- **Type**: ${MODE_LABELS[card.purpose.executionMode]} (${dataInputLabel}; ${scriptLabel})`,
+    `- **Type**: ${MODE_LABELS[card.purpose.executionMode]} · ${dataInputLabel} (${scriptLabel})`,
     `- **Scope**: Market: ${marketsFormatted} - Assets: ${assetsFormatted}`,
     ...(nonNeutralPhilosophies.length > 0
       ? [`- **Investment philosophy**: ${nonNeutralPhilosophies.join(", ")}`]
@@ -5421,30 +5428,27 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
     lines.push("- **Known limitations**:", ...card.purpose.limitations.map((l) => `  - ${l}`));
   }
 
-  const sideText = `${SIDE_EFFECT_LABELS[card.runtime.mutationScope]}; ${LIVE_TRADING_LABELS[card.domain.finance.liveTrading]}`;
-  const secStatus: SkillCardSecurityStatus = card.completeness.securityStatus ?? (card.completeness.analysisScope === "static_scripts_only" ? "uninspected" : "clean");
-  const secLine =
-    secStatus === "suspicious" && card.completeness.securityNote
-      ? `${SECURITY_STATUS_LABELS.suspicious} — ${card.completeness.securityNote}`
-      : secStatus === "uninspected"
-        ? formatUninspectedSecurityReason(
-            card.completeness.warnings,
-            card.completeness.packageSource,
-            card.completeness.entryDocName,
-          )
-        : SECURITY_STATUS_LABELS[secStatus];
-  const implLabel =
-    card.completeness.implementationQuality === "no_code"
-      ? companionCount > 0
-        ? `no bundled code (${entryLabel} + ${formatCompanionFilesPhrase(companionCount)})`
-        : `no bundled code (${entryLabel} only)`
-      : IMPL_QUALITY_LABELS[card.completeness.implementationQuality];
-  const implLine =
-    (card.completeness.implementationQuality === "doc_code_mismatch" ||
-      card.completeness.implementationQuality === "stub_or_mock") &&
-    card.completeness.docCodeDriftNote
-      ? `${implLabel} — ${card.completeness.docCodeDriftNote}`
-      : implLabel;
+  const sideText =
+    card.runtime.mutationScope === "unverified" && card.domain.finance.liveTrading === "unverified"
+      ? card.completeness.scriptsCount > 0
+        ? "Unverified (scripts not fully inspected)"
+        : "Unverified (not fully inspected)"
+      : `${SIDE_EFFECT_LABELS[card.runtime.mutationScope]} · ${LIVE_TRADING_LABELS[card.domain.finance.liveTrading]}`;
+  const secStatus: SkillCardSecurityStatus =
+    card.completeness.securityStatus ?? (card.completeness.analysisScope === "static_scripts_only" ? "uninspected" : "clean");
+  const implQ = card.completeness.implementationQuality;
+  const hasCodeIssue = implQ === "doc_code_mismatch" || implQ === "stub_or_mock";
+  const codeIssueLine =
+    hasCodeIssue && card.completeness.docCodeDriftNote
+      ? `${IMPL_QUALITY_LABELS[implQ]} — ${card.completeness.docCodeDriftNote}`
+      : IMPL_QUALITY_LABELS[implQ];
+  const uninspectedReason = formatUninspectedSecurityReason(
+    card.completeness.warnings,
+    card.completeness.packageSource,
+    card.completeness.entryDocName,
+    card.completeness.scriptsCount,
+    card.completeness.analysisScope,
+  );
   const caveatList = card.completeness.warnings
     .filter(
       (w) =>
@@ -5454,45 +5458,41 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
         w !== "doc_code_mismatch",
     )
     .map((w) => WARNING_LABELS[w] ?? w.replace(/_/g, " "));
-  if (card.completeness.status === "no_manifest_deps_unverified" && caveatList.length === 0) {
-    caveatList.push("no dependency manifest bundled");
-  }
 
   lines.push("", "## 2. Trust & Safety");
-  if (card.completeness.analysisScope === "static_scripts_only") {
-    const reviewLine =
-      secStatus === "suspicious"
-        ? secLine
-        : formatUninspectedSecurityReason(
-            card.completeness.warnings,
-            card.completeness.packageSource,
-            card.completeness.entryDocName,
-          );
-    lines.push(`- **Security & review**: ${reviewLine}`);
-    const confirmedSignals: string[] = [];
-    if (card.runtime.mutationScope !== "unverified") {
-      confirmedSignals.push(SIDE_EFFECT_LABELS[card.runtime.mutationScope]);
+  if (secStatus === "suspicious") {
+    const secDetail = card.completeness.securityNote
+      ? `${SECURITY_STATUS_LABELS.suspicious} — ${card.completeness.securityNote}`
+      : `${SECURITY_STATUS_LABELS.suspicious} — security risk signals detected`;
+    lines.push(`- **Security**: ${secDetail}`);
+    if (hasCodeIssue) {
+      lines.push(`- **Code check**: ${codeIssueLine}`);
     }
-    if (card.domain.finance.liveTrading !== "unverified") {
-      confirmedSignals.push(LIVE_TRADING_LABELS[card.domain.finance.liveTrading]);
+    if (card.completeness.analysisScope === "static_scripts_only") {
+      lines.push(`- **Review**: ${uninspectedReason}`);
     }
-    if (confirmedSignals.length > 0) {
-      lines.push(`- **Confirmed static signals**: ${confirmedSignals.join("; ")}`);
+  } else if (secStatus === "uninspected" || card.completeness.analysisScope === "static_scripts_only") {
+    lines.push(`- **Security & review**: ${SECURITY_STATUS_LABELS.uninspected} — ${uninspectedReason}`);
+    if (hasCodeIssue) {
+      lines.push(`- **Code check**: ${codeIssueLine}`);
     }
+  } else if (card.completeness.analysisScope === "doc_only") {
+    const docCoverage = formatDocOnlyAnalysisScope(card.completeness);
+    lines.push(`- **Security & review**: ${SECURITY_STATUS_LABELS.clean} · ${docCoverage} (static + AI, not executed)`);
+    if (hasCodeIssue) {
+      lines.push(`- **Code check**: ${codeIssueLine}`);
+    }
+  } else if (implQ === "code_implementation") {
+    lines.push(
+      `- **Security & review**: ${SECURITY_STATUS_LABELS.clean} · ${IMPL_QUALITY_LABELS.code_implementation} · full package (static + AI, not executed)`,
+    );
   } else {
-    lines.push(`- **Security**: ${secLine}`);
-    const showImplLine =
-      card.completeness.scriptsCount > 0 || card.completeness.implementationQuality === "doc_code_mismatch";
-    if (showImplLine) {
-      lines.push(`- **Implementation**: ${implLine}`);
+    lines.push(`- **Security & review**: ${SECURITY_STATUS_LABELS.clean} · full package (static + AI, not executed)`);
+    if (hasCodeIssue) {
+      lines.push(`- **Code check**: ${codeIssueLine}`);
     }
-    const analyzedLabel =
-      card.completeness.analysisScope === "doc_only"
-        ? formatDocOnlyAnalysisScope(card.completeness)
-        : ANALYSIS_SCOPE_LABELS[card.completeness.analysisScope];
-    lines.push(`- **Analyzed**: ${analyzedLabel}`);
-    lines.push(`- **Mutation scope & live trading**: ${sideText}`);
   }
+  lines.push(`- **Side effects**: ${sideText}`);
   if (caveatList.length > 0) {
     lines.push(`- **Caveats**: ${caveatList.join("; ")}`);
   }

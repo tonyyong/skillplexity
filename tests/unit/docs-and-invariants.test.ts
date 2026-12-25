@@ -342,39 +342,88 @@ describe("repo-wide call-site invariants and docs parity", () => {
     }
     const zhJson = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "web/i18n/zh.json"), "utf8")) as {
       card: {
+        securityAndReview: string;
+        codeCheck: string;
+        review: string;
+        sideEffects: string;
+        sideEffectsUnverified: string;
+        sideEffectsUnverifiedDoc: string;
+        scriptSingular: string;
+        oneFile: string;
+        manyFiles: string;
         entryDocOnly: string;
         entryDocWithOneCompanion: string;
         entryDocWithCompanions: string;
+        dataInputs: Record<string, string>;
         securityStatuses: Record<string, string>;
         implQualities: Record<string, string>;
-        analysisScopes: Record<string, string>;
+        reviewTemplates: Record<string, string>;
         warningLabels: Record<string, string>;
       };
       types: Record<string, string>;
       investmentPhilosophies: Record<string, string>;
       accessTiers: Record<string, string>;
     };
-    for (const secKey of ["uninspectedPreStrip", "uninspectedOversizedDocs", "uninspectedUnfetchedDocs"]) {
+    for (const secKey of [
+      "clean",
+      "suspicious",
+      "suspiciousDefault",
+      "uninspected",
+      "uninspectedScriptsCap",
+      "uninspectedPreStrip",
+      "uninspectedUnfetchedScripts",
+      "uninspectedUnfetchedDocs",
+      "uninspectedOversizedDocsWithScripts",
+      "uninspectedOversizedDocs",
+    ]) {
       expect(webApp, `security status label "${secKey}" missing from web/app.js`).toContain(`${secKey}:`);
       expect(zhJson.card.securityStatuses[secKey], `ZH security status "${secKey}" missing from web/i18n/zh.json`).toBeTruthy();
     }
-    for (const cardKey of ["entryDocOnly", "entryDocWithOneCompanion", "entryDocWithCompanions"] as const) {
+    for (const cardKey of [
+      "securityAndReview",
+      "codeCheck",
+      "review",
+      "sideEffects",
+      "sideEffectsUnverified",
+      "sideEffectsUnverifiedDoc",
+      "scriptSingular",
+      "oneFile",
+      "manyFiles",
+      "entryDocOnly",
+      "entryDocWithOneCompanion",
+      "entryDocWithCompanions",
+    ] as const) {
       expect(webApp, `card label "${cardKey}" missing from web/app.js`).toContain(`${cardKey}:`);
       expect(zhJson.card[cardKey], `ZH card label "${cardKey}" missing from web/i18n/zh.json`).toBeTruthy();
     }
-    for (const implKey of ["no_code", "no_code_with_companions"]) {
+    for (const diKey of [
+      "built_in_fetcher",
+      "built_in_fetcher_api",
+      "built_in_fetcher_host",
+      "requires_user_data",
+      "hybrid",
+      "not_applicable",
+      "none",
+    ]) {
+      expect(webApp, `dataInput label "${diKey}" missing from web/app.js`).toContain(`${diKey}:`);
+      expect(zhJson.card.dataInputs[diKey], `ZH dataInput "${diKey}" missing from web/i18n/zh.json`).toBeTruthy();
+    }
+    for (const implKey of ["code_implementation", "doc_code_mismatch", "stub_or_mock", "no_code", "uninspected"]) {
       expect(webApp, `impl quality label "${implKey}" missing from web/app.js`).toContain(`${implKey}:`);
       expect(zhJson.card.implQualities[implKey], `ZH impl quality "${implKey}" missing from web/i18n/zh.json`).toBeTruthy();
     }
-    for (const scopeKey of [
-      "doc_only",
-      "doc_only_with_companions",
-      "doc_only_partial_companions",
-      "doc_only_not_text_companions",
-      "doc_only_companions_unfetched",
+    for (const revKey of [
+      "staticAndAiTag",
+      "fullPackage",
+      "docOnlyEntry",
+      "docOnlyFull",
+      "docOnlyTextOnly",
+      "docOnlyNotText",
+      "docOnlyPartial",
+      "docOnlyUnfetched",
     ]) {
-      expect(webApp, `analysis scope label "${scopeKey}" missing from web/app.js`).toContain(`${scopeKey}:`);
-      expect(zhJson.card.analysisScopes[scopeKey], `ZH analysis scope "${scopeKey}" missing from web/i18n/zh.json`).toBeTruthy();
+      expect(webApp, `review template "${revKey}" missing from web/app.js`).toContain(`${revKey}:`);
+      expect(zhJson.card.reviewTemplates[revKey], `ZH review template "${revKey}" missing from web/i18n/zh.json`).toBeTruthy();
     }
     for (const warnKey of Object.keys(WARNING_LABELS)) {
       expect(webApp, `warning label "${warnKey}" missing from web/app.js`).toContain(`${warnKey}:`);

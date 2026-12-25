@@ -805,7 +805,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
         result?: { content?: { text: string }[] };
       };
       const orderText = orderInspectJson.result?.content?.[0]?.text ?? "";
-      expect(orderText).toContain("SKILL.md only (not runtime-tested)");
+      expect(orderText).toContain("SKILL.md reviewed (static + AI, not executed)");
       expect(orderText).not.toContain("unverified (bundled scripts not AI-reviewed)");
 
       db.prepare("UPDATE object_versions SET quick_start_hints = ? WHERE version_id = ?").run(

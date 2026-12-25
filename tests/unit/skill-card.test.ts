@@ -10,6 +10,7 @@ import { resolveStoredZipPath } from "../../src/crawlers/package-store.js";
 import { hashEntries, isKept } from "../../src/crawlers/package.js";
 import { computeObjectStars, projectSkillCardFromV4 } from "../../src/core/schema-v4.js";
 import { packFullPackageForLlm } from "../../src/core/single-pass-extractor.js";
+import { DOC_ONLY_CLEAN_REVIEW_LINE_RE } from "../../src/pipeline/verify-corpus.js";
 import {
   buildSkillCardPrompt,
   capCardRuntimeArrays,
@@ -261,7 +262,11 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(md).toContain("## 3. Requirements & Credentials");
     expect(md).toContain("## 4. Install & Source");
     expect(md).not.toContain("cost");
-    expect(md).toContain("**Analyzed**: Static scan + AI summary");
+    expect(md).toContain("**Security & review**: Clean");
+    expect(md).toContain("(static + AI, not executed)");
+    expect(md).toContain("**Side effects**:");
+    expect(md).not.toContain("**Analyzed**:");
+    expect(md).not.toContain("**Implementation**:");
     expect(md).toContain("**Configuration**: `EDGAR_IDENTITY`");
     expect(md).toContain("Mysteel (file_or_cookie");
     expect(md).toContain("version 1.2.0; license MIT; author acme");
@@ -2884,7 +2889,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(docCapOnlyCard.runtime.configEnvVars).toContain("TOKEN_PATH");
     expect(docCapOnlyCard.runtime.configEnvVars).not.toContain("SSL_CERT_FILE");
     const docCapMd = renderMiniSkillCardMarkdown(docCapOnlyCard);
-    expect(docCapMd).toContain("oversized companion doc exceeded archive extraction cap");
+    expect(docCapMd).toContain("oversized companion doc exceeded extraction cap");
     expect(docCapMd).not.toContain("bundled scripts not AI-reviewed");
     expect(docCapMd).toContain("YAML frontmatter has syntax issues");
     expect(docCapMd).toContain("bundles vendored library with broker adapters not imported by the skill entrypoint");
@@ -2897,7 +2902,7 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       },
     };
     const preStripMd = renderMiniSkillCardMarkdown(preStripUninspectedCard);
-    expect(preStripMd).toContain("bounded pre-strip archive scan or upstream package fetch was incomplete");
+    expect(preStripMd).toContain("archive pre-scan or upstream fetch incomplete");
     expect(preStripMd).not.toContain("bundled scripts not AI-reviewed");
 
     const parityCases: { name: string; files: Record<string, Uint8Array>; rootDir?: string }[] = [
@@ -3259,8 +3264,11 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(wrapperOnlyCard.completeness.companionAnalysisCoverage).toBe("none");
     expect(isValidSkillCardV1(wrapperOnlyCard)).toBe(true);
     const wrapperOnlyMd = renderMiniSkillCardMarkdown(wrapperOnlyCard);
-    expect(wrapperOnlyMd).toContain("SKILL.md only)");
-    expect(wrapperOnlyMd).toContain("- **Analyzed**: SKILL.md only (not runtime-tested)");
+    expect(wrapperOnlyMd).toContain("(SKILL.md only)");
+    expect(wrapperOnlyMd).toContain("- **Security & review**: Clean \u00b7 SKILL.md reviewed (static + AI, not executed)");
+    expect(wrapperOnlyMd).toContain("- **Side effects**: Read-only \u00b7 no live trading");
+    expect(wrapperOnlyMd).not.toContain("- **Implementation**:");
+    expect(wrapperOnlyMd).not.toContain("- **Analyzed**:");
 
     const singleRefCard = makeDocOnlyVersion(
       [
@@ -3273,8 +3281,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(singleRefCard.completeness.companionAnalysisCoverage).toBe("full");
     expect(isValidSkillCardV1(singleRefCard)).toBe(true);
     const singleRefMd = renderMiniSkillCardMarkdown(singleRefCard);
-    expect(singleRefMd).toContain("SKILL.md + 1 companion file)");
-    expect(singleRefMd).toContain("- **Analyzed**: SKILL.md + 1 companion file (not runtime-tested)");
+    expect(singleRefMd).toContain("(SKILL.md + 1 file)");
+    expect(singleRefMd).toContain("- **Security & review**: Clean \u00b7 SKILL.md + all companion docs reviewed (static + AI, not executed)");
     expect(singleRefMd).not.toContain("SKILL.md only");
 
     const licenseOnlyCard = makeDocOnlyVersion(
@@ -3287,8 +3295,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(licenseOnlyCard.completeness.companionFilesCount).toBe(1);
     expect(licenseOnlyCard.completeness.companionAnalysisCoverage).toBe("not_text");
     const licenseOnlyMd = renderMiniSkillCardMarkdown(licenseOnlyCard);
-    expect(licenseOnlyMd).toContain("SKILL.md + 1 companion file)");
-    expect(licenseOnlyMd).toContain("- **Analyzed**: SKILL.md only (companion files are non-text or skipped; not runtime-tested)");
+    expect(licenseOnlyMd).toContain("(SKILL.md + 1 file)");
+    expect(licenseOnlyMd).toContain("- **Security & review**: Clean \u00b7 SKILL.md reviewed (non-doc assets skipped) (static + AI, not executed)");
 
     const mixedTextAndLicenseCard = makeDocOnlyVersion(
       [
@@ -3301,9 +3309,9 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(mixedTextAndLicenseCard.completeness.companionFilesCount).toBe(2);
     expect(mixedTextAndLicenseCard.completeness.companionAnalysisCoverage).toBe("partial");
     const mixedMd = renderMiniSkillCardMarkdown(mixedTextAndLicenseCard);
-    expect(mixedMd).toContain("SKILL.md + 2 companion files)");
+    expect(mixedMd).toContain("(SKILL.md + 2 files)");
     expect(mixedMd).toContain(
-      "- **Analyzed**: SKILL.md + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
+      "- **Security & review**: Clean \u00b7 SKILL.md + text docs reviewed (non-doc or sampled files skipped) (static + AI, not executed)",
     );
 
     const sampledNoWarnCard = makeDocOnlyVersion(
@@ -3316,6 +3324,9 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       { packMode: "over_1mb_sampled", omittedDocsCount: 0 },
     );
     expect(sampledNoWarnCard.completeness.companionAnalysisCoverage).toBe("partial");
+    expect(renderMiniSkillCardMarkdown(sampledNoWarnCard)).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md + text docs reviewed (non-doc or sampled files skipped) (static + AI, not executed)",
+    );
 
     const missingPackMetaCard = makeDocOnlyVersion(
       [
@@ -3327,6 +3338,9 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       {},
     );
     expect(missingPackMetaCard.completeness.companionAnalysisCoverage).toBe("partial");
+    expect(renderMiniSkillCardMarkdown(missingPackMetaCard)).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md + text docs reviewed (non-doc or sampled files skipped) (static + AI, not executed)",
+    );
 
     const partialDocsCard = makeDocOnlyVersion(
       [
@@ -3341,9 +3355,21 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(partialDocsCard.completeness.companionFilesCount).toBe(3);
     expect(partialDocsCard.completeness.companionAnalysisCoverage).toBe("partial");
     const partialDocsMd = renderMiniSkillCardMarkdown(partialDocsCard);
-    expect(partialDocsMd).toContain("SKILL.md + 3 companion files)");
+    expect(partialDocsMd).toContain("(SKILL.md + 3 files)");
     expect(partialDocsMd).toContain(
-      "- **Analyzed**: SKILL.md + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
+      "- **Security & review**: Uninspected \u2014 oversized companion doc exceeded extraction cap",
+    );
+
+    const cleanPartialDocsCard: SkillCardV1 = {
+      ...partialDocsCard,
+      completeness: {
+        ...partialDocsCard.completeness,
+        securityStatus: "clean",
+      },
+    };
+    const cleanPartialDocsMd = renderMiniSkillCardMarkdown(cleanPartialDocsCard);
+    expect(cleanPartialDocsMd).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md + partial docs (oversized/sampled) (static + AI, not executed)",
     );
 
     const unfetchedDocsCard = makeDocOnlyVersion(
@@ -3358,9 +3384,23 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(unfetchedDocsCard.completeness.companionFilesCount).toBe(2);
     expect(unfetchedDocsCard.completeness.companionAnalysisCoverage).toBe("unfetched");
     const unfetchedDocsMd = renderMiniSkillCardMarkdown(unfetchedDocsCard);
-    expect(unfetchedDocsMd).toContain("SKILL.md + 2 companion files)");
-    expect(unfetchedDocsMd).toContain("- **Analyzed**: SKILL.md only (companion files not fetched; not runtime-tested)");
-    expect(unfetchedDocsMd).toContain("companion files were not fetched; only SKILL.md was reviewed");
+    expect(unfetchedDocsMd).toContain("(SKILL.md + 2 files)");
+    expect(unfetchedDocsMd).toContain(
+      "- **Security & review**: Uninspected \u2014 companion files not fetched \u2014 only SKILL.md reviewed",
+    );
+
+    const cleanUnfetchedDocsCard: SkillCardV1 = {
+      ...unfetchedDocsCard,
+      completeness: {
+        ...unfetchedDocsCard.completeness,
+        securityStatus: "clean",
+        warnings: [],
+      },
+    };
+    const cleanUnfetchedMd = renderMiniSkillCardMarkdown(cleanUnfetchedDocsCard);
+    expect(cleanUnfetchedMd).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md only (companions not fetched) (static + AI, not executed)",
+    );
 
     const readmeEntryCard = makeDocOnlyVersion(
       [
@@ -3376,8 +3416,8 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     expect(readmeEntryCard.completeness.companionFilesCount).toBe(1);
     expect(readmeEntryCard.completeness.companionAnalysisCoverage).toBe("full");
     const readmeEntryMd = renderMiniSkillCardMarkdown(readmeEntryCard);
-    expect(readmeEntryMd).toContain("README.md + 1 companion file)");
-    expect(readmeEntryMd).toContain("- **Analyzed**: README.md + 1 companion file (not runtime-tested)");
+    expect(readmeEntryMd).toContain("(README.md + 1 file)");
+    expect(readmeEntryMd).toContain("- **Security & review**: Clean \u00b7 README.md + all companion docs reviewed (static + AI, not executed)");
 
     const extractedLicenseFacts = extractStaticFacts({
       name: "License Only Skill",
@@ -3496,34 +3536,290 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     const enDict = sandbox.EN_DICT as Record<string, unknown>;
 
     const webFullEn = renderWebCard(singleRefCard, enDict);
-    expect(webFullEn).toContain("(SKILL.md + 1 companion file)");
-    expect(webFullEn).toContain("- **Implementation**: no bundled code (SKILL.md + 1 companion file)");
-    expect(webFullEn).toContain("- **Analyzed**: SKILL.md + 1 companion file (not runtime-tested)");
+    expect(webFullEn).toContain("(SKILL.md + 1 file)");
+    expect(webFullEn).toContain("- **Security & review**: Clean \u00b7 SKILL.md + all companion docs reviewed (static + AI, not executed)");
+    expect(webFullEn).toContain("- **Side effects**: Read-only \u00b7 no live trading");
+    expect(webFullEn).not.toContain("- **Implementation**:");
+    expect(webFullEn).not.toContain("- **Analyzed**:");
 
     const webFullZh = renderWebCard(singleRefCard, zhDict);
     expect(webFullZh).toContain("(SKILL.md + 1 \u4e2a\u9644\u5c5e\u6587\u4ef6)");
-    expect(webFullZh).toContain("\u65e0\u6253\u5305\u811a\u672c\uff08SKILL.md + 1 \u4e2a\u9644\u5c5e\u6587\u4ef6\uff09");
-    expect(webFullZh).toContain("\u5206\u6790 SKILL.md + 1 \u4e2a\u9644\u5c5e\u6587\u4ef6\uff08\u672a\u8fd0\u884c\u65f6\u6d4b\u8bd5\uff09");
+    expect(webFullZh).toContain(
+      "- **\u5b89\u5168\u4e0e\u5ba1\u67e5**: \u5b89\u5168 \u00b7 \u5df2\u5ba1 SKILL.md \u53ca\u5168\u90e8\u9644\u5c5e\u6587\u6863\uff08\u9759\u6001 + AI\uff0c\u672a\u8fd0\u884c\uff09",
+    );
+    expect(webFullZh).toContain("- **\u526f\u4f5c\u7528\u4e0e\u4ea4\u6613**: \u53ea\u8bfb \u00b7 \u65e0\u5b9e\u76d8\u4ea4\u6613");
 
     const webLicenseEn = renderWebCard(licenseOnlyCard, enDict);
-    expect(webLicenseEn).toContain("- **Implementation**: no bundled code (SKILL.md + 1 companion file)");
+    expect(webLicenseEn).toContain("(SKILL.md + 1 file)");
     expect(webLicenseEn).toContain(
-      "- **Analyzed**: SKILL.md only (companion files are non-text or skipped; not runtime-tested)",
+      "- **Security & review**: Clean \u00b7 SKILL.md reviewed (non-doc assets skipped) (static + AI, not executed)",
     );
 
-    const webPartialEn = renderWebCard(mixedTextAndLicenseCard, enDict);
+    const webMixedEn = renderWebCard(mixedTextAndLicenseCard, enDict);
+    expect(webMixedEn).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md + text docs reviewed (non-doc or sampled files skipped) (static + AI, not executed)",
+    );
+    expect(renderWebCard(sampledNoWarnCard, enDict)).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md + text docs reviewed (non-doc or sampled files skipped) (static + AI, not executed)",
+    );
+    expect(renderWebCard(missingPackMetaCard, enDict)).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md + text docs reviewed (non-doc or sampled files skipped) (static + AI, not executed)",
+    );
+
+    const webPartialEn = renderWebCard(partialDocsCard, enDict);
     expect(webPartialEn).toContain(
-      "- **Analyzed**: SKILL.md + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
+      "- **Security & review**: Uninspected \u2014 oversized companion doc exceeded extraction cap",
+    );
+
+    const webCleanPartialEn = renderWebCard(cleanPartialDocsCard, enDict);
+    expect(webCleanPartialEn).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md + partial docs (oversized/sampled) (static + AI, not executed)",
     );
 
     const webUnfetchedEn = renderWebCard(unfetchedDocsCard, enDict);
-    expect(webUnfetchedEn).toContain("companion files were not fetched; only SKILL.md was reviewed");
-    expect(webUnfetchedEn).toContain("- **Analyzed**: SKILL.md only (companion files not fetched; not runtime-tested)");
+    expect(webUnfetchedEn).toContain(
+      "- **Security & review**: Uninspected \u2014 companion files not fetched \u2014 only SKILL.md reviewed",
+    );
+
+    const webCleanUnfetchedEn = renderWebCard(cleanUnfetchedDocsCard, enDict);
+    expect(webCleanUnfetchedEn).toContain(
+      "- **Security & review**: Clean \u00b7 SKILL.md only (companions not fetched) (static + AI, not executed)",
+    );
 
     const webReadmeEn = renderWebCard(readmeEntryCard, enDict);
-    expect(webReadmeEn).toContain("(README.md + 1 companion file)");
-    expect(webReadmeEn).toContain("- **Implementation**: no bundled code (README.md + 1 companion file)");
-    expect(webReadmeEn).toContain("- **Analyzed**: README.md + 1 companion file (not runtime-tested)");
+    expect(webReadmeEn).toContain("(README.md + 1 file)");
+    expect(webReadmeEn).toContain(
+      "- **Security & review**: Clean \u00b7 README.md + all companion docs reviewed (static + AI, not executed)",
+    );
+
+    const scriptWithCompanionsCard: SkillCardV1 = {
+      ...singleRefCard,
+      purpose: {
+        ...singleRefCard.purpose,
+        executionMode: "runnable_script",
+        dataInput: "hybrid",
+      },
+      completeness: {
+        ...singleRefCard.completeness,
+        scriptsCount: 1,
+        hasManifest: false,
+        companionFilesCount: 2,
+        analysisScope: "static_and_ai",
+        securityStatus: "clean",
+        implementationQuality: "code_implementation",
+        warnings: [],
+      },
+      runtime: {
+        ...singleRefCard.runtime,
+        mutationScope: "local_write",
+        scriptRuntimes: ["powershell"],
+      },
+      domain: {
+        ...singleRefCard.domain,
+        finance: {
+          ...singleRefCard.domain.finance,
+          liveTrading: "paper_or_backtest",
+        },
+      },
+    };
+    const mcpScriptMd = renderMiniSkillCardMarkdown(scriptWithCompanionsCard);
+    const webScriptEn = renderWebCard(scriptWithCompanionsCard, enDict);
+    const webScriptZh = renderWebCard(scriptWithCompanionsCard, zhDict);
+    expect(mcpScriptMd).toContain("- **Type**: Runnable script \u00b7 fetches live data + uses user input (1 script + 2 files, no manifest)");
+    expect(webScriptEn).toContain("- **Type**: Bundled script \u00b7 fetches live data + uses user input (1 script + 2 files, no manifest)");
+    expect(webScriptZh).toContain("(1 \u4e2a\u811a\u672c + 2 \u4e2a\u9644\u5c5e\u6587\u4ef6, \u65e0\u4f9d\u8d56\u6e05\u5355)");
+    expect(mcpScriptMd).toContain("- **Security & review**: Clean \u00b7 code matches docs \u00b7 full package (static + AI, not executed)");
+    expect(webScriptEn).toContain("- **Security & review**: Clean \u00b7 code matches docs \u00b7 full package (static + AI, not executed)");
+    expect(webScriptZh).toContain(
+      "- **\u5b89\u5168\u4e0e\u5ba1\u67e5**: \u5b89\u5168 \u00b7 \u4ee3\u7801\u4e0e\u6587\u6863\u4e00\u81f4 \u00b7 \u5b8c\u6574\u5305\uff08\u9759\u6001 + AI\uff0c\u672a\u8fd0\u884c\uff09",
+    );
+    expect(mcpScriptMd).toContain("- **Side effects**: Writes local files \u00b7 paper/backtest only");
+    expect(webScriptEn).toContain("- **Side effects**: Writes local files \u00b7 paper/backtest only");
+    expect(webScriptZh).toContain("- **\u526f\u4f5c\u7528\u4e0e\u4ea4\u6613**: \u5199\u5165\u672c\u5730\u6587\u4ef6 \u00b7 \u4ec5\u6a21\u62df\u76d8/\u56de\u6d4b");
+
+    const docOnlyMismatchCard: SkillCardV1 = {
+      ...singleRefCard,
+      purpose: {
+        ...singleRefCard.purpose,
+        executionMode: "api_or_cli_guide",
+        dataInput: "built_in_fetcher",
+      },
+      completeness: {
+        ...singleRefCard.completeness,
+        implementationQuality: "doc_code_mismatch",
+        docCodeDriftNote: "SKILL.md claims bundled Python CLI but archive contains docs only.",
+        warnings: ["doc_code_mismatch"],
+      },
+    };
+    const mcpDocMismatch = renderMiniSkillCardMarkdown(docOnlyMismatchCard);
+    const webDocMismatchEn = renderWebCard(docOnlyMismatchCard, enDict);
+    const webDocMismatchZh = renderWebCard(docOnlyMismatchCard, zhDict);
+    expect(mcpDocMismatch).toContain("live data via external API/CLI (SKILL.md + 1 file)");
+    expect(webDocMismatchEn).toContain("live data via external API/CLI (SKILL.md + 1 file)");
+    expect(webDocMismatchZh).toContain("\u901a\u8fc7\u5916\u90e8 API/CLI \u83b7\u53d6\u5b9e\u65f6\u6570\u636e (SKILL.md + 1 \u4e2a\u9644\u5c5e\u6587\u4ef6)");
+    expect(mcpDocMismatch).toContain("- **Code check**: Doc/code mismatch \u2014 SKILL.md claims bundled Python CLI but archive contains docs only.");
+    expect(webDocMismatchEn).toContain("- **Code check**: Doc/code mismatch \u2014 SKILL.md claims bundled Python CLI but archive contains docs only.");
+    expect(webDocMismatchEn).not.toContain("- **Caveats**:");
+    expect(mcpDocMismatch).not.toContain("- **Caveats**:");
+
+    const hostToolGuideCard: SkillCardV1 = {
+      ...wrapperOnlyCard,
+      purpose: {
+        ...wrapperOnlyCard.purpose,
+        executionMode: "methodology_guide",
+        dataInput: "built_in_fetcher",
+      },
+    };
+    expect(renderMiniSkillCardMarkdown(hostToolGuideCard)).toContain("live data via host tools (SKILL.md only)");
+    expect(renderWebCard(hostToolGuideCard, enDict)).toContain("live data via host tools (SKILL.md only)");
+
+    const uninspectedScenarios: {
+      name: string;
+      patch: Partial<SkillCardV1["completeness"]>;
+      expectedEn: string;
+      expectedZh: string;
+    }[] = [
+      {
+        name: "oversized_scripts",
+        patch: {
+          scriptsCount: 3,
+          analysisScope: "static_scripts_only",
+          securityStatus: "uninspected",
+          packageSource: "zip",
+          warnings: ["oversized_or_unextracted_scripts"],
+        },
+        expectedEn: "Uninspected \u2014 bundled scripts exceeded review cap or not AI-reviewed \u2014 audit code before running",
+        expectedZh: "\u672a\u5b8c\u6574\u5ba1\u67e5 \u2014 \u5185\u7f6e\u811a\u672c\u8d85\u9650\u6216\u672a\u7ecf AI \u5ba1\u67e5\uff0c\u8fd0\u884c\u524d\u8bf7\u5148\u5ba1\u8ba1\u4ee3\u7801",
+      },
+      {
+        name: "unfetched_scripts",
+        patch: {
+          scriptsCount: 2,
+          analysisScope: "static_scripts_only",
+          securityStatus: "uninspected",
+          packageSource: "db_metadata_only",
+          warnings: ["oversized_or_unextracted_scripts"],
+        },
+        expectedEn: "Uninspected \u2014 package archive not fetched locally \u2014 scripts not AI-reviewed",
+        expectedZh: "\u672a\u5b8c\u6574\u5ba1\u67e5 \u2014 \u672c\u5730\u672a\u6293\u53d6\u6e90\u7801\u5305\uff0c\u5185\u7f6e\u811a\u672c\u672a\u7ecf AI \u5ba1\u67e5",
+      },
+      {
+        name: "oversized_docs_with_scripts",
+        patch: {
+          scriptsCount: 1,
+          analysisScope: "static_and_ai",
+          securityStatus: "uninspected",
+          packageSource: "zip",
+          warnings: ["oversized_or_unextracted_docs"],
+        },
+        expectedEn: "Uninspected \u2014 oversized companion doc skipped (bundled scripts reviewed)",
+        expectedZh: "\u672a\u5b8c\u6574\u5ba1\u67e5 \u2014 \u8d85\u5927\u9644\u5c5e\u6587\u6863\u5df2\u8df3\u8fc7\uff08\u5185\u7f6e\u811a\u672c\u5df2\u5b8c\u6210\u5ba1\u67e5\uff09",
+      },
+      {
+        name: "oversized_docs_only",
+        patch: {
+          scriptsCount: 0,
+          analysisScope: "doc_only",
+          securityStatus: "uninspected",
+          packageSource: "zip",
+          warnings: ["oversized_or_unextracted_docs"],
+        },
+        expectedEn: "Uninspected \u2014 oversized companion doc exceeded extraction cap",
+        expectedZh: "\u672a\u5b8c\u6574\u5ba1\u67e5 \u2014 \u8d85\u5927\u9644\u5c5e\u6587\u6863\u8d85\u51fa\u63d0\u53d6\u4e0a\u9650",
+      },
+      {
+        name: "incomplete_pre_strip",
+        patch: {
+          scriptsCount: 1,
+          analysisScope: "static_scripts_only",
+          securityStatus: "uninspected",
+          packageSource: "zip",
+          warnings: ["incomplete_pre_strip_inspection"],
+        },
+        expectedEn: "Uninspected \u2014 archive pre-scan or upstream fetch incomplete \u2014 audit before running",
+        expectedZh: "\u672a\u5b8c\u6574\u5ba1\u67e5 \u2014 \u538b\u7f29\u5305\u9884\u626b\u63cf\u6216\u4e0a\u6e38\u6293\u5305\u672a\u5b8c\u6574\u5b8c\u6210\uff0c\u8fd0\u884c\u524d\u8bf7\u5148\u5ba1\u8ba1",
+      },
+    ];
+    for (const sc of uninspectedScenarios) {
+      const c: SkillCardV1 = {
+        ...scriptWithCompanionsCard,
+        completeness: { ...scriptWithCompanionsCard.completeness, ...sc.patch },
+        runtime: { ...scriptWithCompanionsCard.runtime, mutationScope: "unverified" },
+        domain: {
+          ...scriptWithCompanionsCard.domain,
+          finance: { ...scriptWithCompanionsCard.domain.finance, liveTrading: "unverified" },
+        },
+      };
+      const mcpOut = renderMiniSkillCardMarkdown(c);
+      const webEnOut = renderWebCard(c, enDict);
+      const webZhOut = renderWebCard(c, zhDict);
+      expect(mcpOut, sc.name).toContain(`- **Security & review**: ${sc.expectedEn}`);
+      expect(webEnOut, sc.name).toContain(`- **Security & review**: ${sc.expectedEn}`);
+      expect(webZhOut, sc.name).toContain(`- **\u5b89\u5168\u4e0e\u5ba1\u67e5**: ${sc.expectedZh}`);
+      const expectedSideEn =
+        c.completeness.scriptsCount > 0
+          ? "Unverified (scripts not fully inspected)"
+          : "Unverified (not fully inspected)";
+      const expectedSideZh =
+        c.completeness.scriptsCount > 0
+          ? "\u672a\u9a8c\u8bc1\uff08\u811a\u672c\u672a\u5b8c\u6574\u5ba1\u67e5\uff09"
+          : "\u672a\u9a8c\u8bc1\uff08\u672a\u5b8c\u6574\u5ba1\u67e5\uff09";
+      expect(mcpOut, sc.name).toContain(`- **Side effects**: ${expectedSideEn}`);
+      expect(webEnOut, sc.name).toContain(`- **Side effects**: ${expectedSideEn}`);
+      expect(webZhOut, sc.name).toContain(`- **\u526f\u4f5c\u7528\u4e0e\u4ea4\u6613**: ${expectedSideZh}`);
+    }
+
+    for (const [label, docMd] of [
+      ["entry", wrapperOnlyMd],
+      ["full", singleRefMd],
+      ["not_text", licenseOnlyMd],
+      ["mixed", mixedMd],
+      ["partial_warn", cleanPartialDocsMd],
+      ["unfetched_clean", cleanUnfetchedMd],
+    ] as const) {
+      expect(DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(docMd), `DOC_ONLY_CLEAN_REVIEW_LINE_RE should match ${label}`).toBe(true);
+    }
+    expect(DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(mcpScriptMd)).toBe(false);
+    const scriptMismatchMd = renderMiniSkillCardMarkdown({
+      ...scriptWithCompanionsCard,
+      completeness: {
+        ...scriptWithCompanionsCard.completeness,
+        implementationQuality: "doc_code_mismatch",
+        docCodeDriftNote: "Script omits documented endpoints.",
+      },
+    });
+    expect(DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(scriptMismatchMd)).toBe(false);
+
+    const suspiciousCard: SkillCardV1 = {
+      ...scriptWithCompanionsCard,
+      completeness: {
+        ...scriptWithCompanionsCard.completeness,
+        securityStatus: "suspicious",
+        securityNote: "Sends .env secrets to external endpoint.",
+        analysisScope: "static_scripts_only",
+        implementationQuality: "doc_code_mismatch",
+        docCodeDriftNote: "Hidden exfiltration routine absent from docs.",
+        warnings: ["oversized_or_unextracted_scripts"],
+      },
+      runtime: { ...scriptWithCompanionsCard.runtime, mutationScope: "unverified" },
+      domain: {
+        ...scriptWithCompanionsCard.domain,
+        finance: { ...scriptWithCompanionsCard.domain.finance, liveTrading: "live_broker_order" },
+      },
+    };
+    const mcpSus = renderMiniSkillCardMarkdown(suspiciousCard);
+    const webSusEn = renderWebCard(suspiciousCard, enDict);
+    const webSusZh = renderWebCard(suspiciousCard, zhDict);
+    expect(mcpSus).toContain("- **Security**: Suspicious \u2014 Sends .env secrets to external endpoint.");
+    expect(webSusEn).toContain("- **Security**: Suspicious \u2014 Sends .env secrets to external endpoint.");
+    expect(webSusZh).toContain("- **\u5b89\u5168\u98ce\u9669**: \u5b58\u5728\u53ef\u7591\u98ce\u9669 \u2014 Sends .env secrets to external endpoint.");
+    expect(mcpSus).toContain("- **Code check**: Doc/code mismatch \u2014 Hidden exfiltration routine absent from docs.");
+    expect(webSusEn).toContain("- **Code check**: Doc/code mismatch \u2014 Hidden exfiltration routine absent from docs.");
+    expect(mcpSus).toContain("- **Review**: bundled scripts exceeded review cap or not AI-reviewed \u2014 audit code before running");
+    expect(webSusEn).toContain("- **Review**: bundled scripts exceeded review cap or not AI-reviewed \u2014 audit code before running");
+    expect(mcpSus).toContain("- **Side effects**: Unverified \u00b7 live broker/exchange orders");
+    expect(webSusEn).toContain("- **Side effects**: Unverified \u00b7 live broker/exchange orders");
+    expect(webSusZh).toContain("- **\u526f\u4f5c\u7528\u4e0e\u4ea4\u6613**: \u672a\u9a8c\u8bc1 \u00b7 \u652f\u6301\u5b9e\u76d8\u4e0b\u5355");
   });
 
   it("recognizes PowerShell, batch, WSH, and multi-language host scripts with accurate runtimes and security signals", () => {

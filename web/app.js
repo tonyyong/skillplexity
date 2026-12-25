@@ -385,10 +385,10 @@ const EN_DICT = {
     capabilities: "Capabilities",
     limitations: "Limitations",
     security: "Security",
-    implementation: "Implementation",
-    analyzed: "Analyzed",
-    mutation: "Mutation scope",
-    liveTrading: "Live trading",
+    securityAndReview: "Security & review",
+    codeCheck: "Code check",
+    review: "Review",
+    sideEffects: "Side effects",
     caveats: "Caveats",
     access: "External API access",
     credentials: "Credentials",
@@ -400,10 +400,13 @@ const EN_DICT = {
     quickStart: "Quick start",
     required: "required",
     optional: "optional",
+    scriptSingular: "script",
     scripts: "scripts",
+    oneFile: "1 file",
+    manyFiles: "{n} files",
     entryDocOnly: "{entry} only",
-    entryDocWithOneCompanion: "{entry} + 1 companion file",
-    entryDocWithCompanions: "{entry} + {n} companion files",
+    entryDocWithOneCompanion: "{entry} + 1 file",
+    entryDocWithCompanions: "{entry} + {n} files",
     manifestYes: "with manifest",
     manifestNo: "no manifest",
     noneRequired: "None required",
@@ -412,47 +415,56 @@ const EN_DICT = {
     mismatchBanner: "Doc/code mismatch: Bundled files or scripts differ materially from SKILL.md claims. Review upstream source before installing.",
     dataInputs: {
       built_in_fetcher: "fetches live data directly",
+      built_in_fetcher_api: "live data via external API/CLI",
+      built_in_fetcher_host: "live data via host tools",
       requires_user_data: "uses user-supplied files/data",
       hybrid: "fetches live data + uses user input",
+      not_applicable: "methodology / no fixed data flow",
       none: "offline / conceptual",
     },
     securityStatuses: {
-      clean: "no exfiltration or injection signals detected",
-      suspicious: "suspicious security risk detected",
-      uninspected: "uninspected (bundled scripts not AI-reviewed — audit code before running)",
-      uninspectedPreStrip: "uninspected (bounded pre-strip archive scan or upstream package fetch was incomplete — audit package before running)",
-      uninspectedOversizedDocs: "uninspected (oversized companion doc exceeded archive extraction cap; bundled scripts were inspected where present, but full archive was not reviewed)",
-      uninspectedUnfetchedDocs: "uninspected (companion files were not fetched; only {entry} was reviewed — audit full package before installing)",
+      clean: "Clean",
+      suspicious: "Suspicious",
+      suspiciousDefault: "security risk signals detected",
+      uninspected: "Uninspected",
+      uninspectedScriptsCap: "bundled scripts exceeded review cap or not AI-reviewed — audit code before running",
+      uninspectedPreStrip: "archive pre-scan or upstream fetch incomplete — audit before running",
+      uninspectedUnfetchedScripts: "package archive not fetched locally — scripts not AI-reviewed",
+      uninspectedUnfetchedDocs: "companion files not fetched — only {entry} reviewed",
+      uninspectedOversizedDocsWithScripts: "oversized companion doc skipped (bundled scripts reviewed)",
+      uninspectedOversizedDocs: "oversized companion doc exceeded extraction cap",
     },
     implQualities: {
-      code_implementation: "code implementation",
-      doc_code_mismatch: "doc/code mismatch",
-      stub_or_mock: "stub or mock code",
-      no_code: "no bundled code ({files})",
-      no_code_with_companions: "no bundled code ({files})",
+      code_implementation: "code matches docs",
+      doc_code_mismatch: "Doc/code mismatch",
+      stub_or_mock: "Stub/mock code",
+      no_code: "no bundled scripts",
       uninspected: "uninspected code",
     },
-    analysisScopes: {
-      static_and_ai: "Static scan + AI review (not runtime-tested)",
-      static_scripts_only: "Static file scan only (scripts not AI-reviewed)",
-      doc_only: "{entry} only (not runtime-tested)",
-      doc_only_with_companions: "{files} (not runtime-tested)",
-      doc_only_partial_companions: "{entry} + partial companion files (some files non-text, oversized, or sampled; not runtime-tested)",
-      doc_only_not_text_companions: "{entry} only (companion files are non-text or skipped; not runtime-tested)",
-      doc_only_companions_unfetched: "{entry} only (companion files not fetched; not runtime-tested)",
+    reviewTemplates: {
+      staticAndAiTag: "(static + AI, not executed)",
+      fullPackage: "full package",
+      docOnlyEntry: "{entry} reviewed",
+      docOnlyFull: "{entry} + all companion docs reviewed",
+      docOnlyTextOnly: "{entry} + text docs reviewed (non-doc or sampled files skipped)",
+      docOnlyNotText: "{entry} reviewed (non-doc assets skipped)",
+      docOnlyPartial: "{entry} + partial docs (oversized/sampled)",
+      docOnlyUnfetched: "{entry} only (companions not fetched)",
     },
     mutationScopes: {
-      read_only: "read-only",
-      local_write: "writes local files",
-      external_mutation: "external API / webhook mutation",
-      unverified: "unverified",
+      read_only: "Read-only",
+      local_write: "Writes local files",
+      external_mutation: "External API/webhook writes",
+      unverified: "Unverified",
     },
     liveTradings: {
-      none: "no trade/order execution",
-      paper_or_backtest: "paper/backtest simulation only",
-      live_broker_order: "live brokerage/exchange order execution",
-      unverified: "unverified live trading capability",
+      none: "no live trading",
+      paper_or_backtest: "paper/backtest only",
+      live_broker_order: "live broker/exchange orders",
+      unverified: "live trading unverified",
     },
+    sideEffectsUnverified: "Unverified (scripts not fully inspected)",
+    sideEffectsUnverifiedDoc: "Unverified (not fully inspected)",
     warningLabels: {
       no_manifest_with_third_party_imports: "imports third-party packages without requirements.txt/package.json (install manually)",
       mirror_missing_scripts: "upstream mirror differs from indexed primary version",
@@ -688,7 +700,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=118`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=119`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -1581,27 +1593,39 @@ function serverMethodsToInstallOptions(methods) {
 function buildSkillCardMarkdown(card, d) {
   if (!card) return "";
   const cl = d.card || EN_DICT.card;
+  const enCl = EN_DICT.card;
   const purpose = card.purpose || {};
   const comp = card.completeness || {};
   const rt = card.runtime || {};
   const dom = (card.domain && card.domain.finance) || {};
   const install = card.install || {};
   const modeLabel = purpose.executionMode ? labelOf("types", purpose.executionMode) : "";
-  const dataInputLabel = cl.dataInputs?.[purpose.dataInput] || purpose.dataInput || "";
+  const scriptsCount = Number.isInteger(comp.scriptsCount) && comp.scriptsCount > 0 ? comp.scriptsCount : 0;
+  const dataInputLabel =
+    purpose.dataInput === "built_in_fetcher" && scriptsCount === 0
+      ? purpose.executionMode === "api_or_cli_guide"
+        ? cl.dataInputs?.built_in_fetcher_api || enCl.dataInputs.built_in_fetcher_api
+        : cl.dataInputs?.built_in_fetcher_host || enCl.dataInputs.built_in_fetcher_host
+      : cl.dataInputs?.[purpose.dataInput] || enCl.dataInputs?.[purpose.dataInput] || purpose.dataInput || "";
   const entryLabel = typeof comp.entryDocName === "string" && comp.entryDocName.trim() ? comp.entryDocName.trim() : "SKILL.md";
   const companionCount = Number.isInteger(comp.companionFilesCount) && comp.companionFilesCount > 0 ? comp.companionFilesCount : 0;
+  const companionPhrase =
+    companionCount === 1
+      ? cl.oneFile || enCl.oneFile
+      : (cl.manyFiles || enCl.manyFiles).replace("{n}", String(companionCount));
   const docFilesText =
     companionCount === 0
-      ? (cl.entryDocOnly || EN_DICT.card.entryDocOnly).replace("{entry}", entryLabel)
+      ? (cl.entryDocOnly || enCl.entryDocOnly).replace("{entry}", entryLabel)
       : companionCount === 1
-        ? (cl.entryDocWithOneCompanion || EN_DICT.card.entryDocWithOneCompanion).replace("{entry}", entryLabel)
-        : (cl.entryDocWithCompanions || EN_DICT.card.entryDocWithCompanions)
+        ? (cl.entryDocWithOneCompanion || enCl.entryDocWithOneCompanion).replace("{entry}", entryLabel)
+        : (cl.entryDocWithCompanions || enCl.entryDocWithCompanions)
             .replace("{entry}", entryLabel)
             .replace("{n}", String(companionCount));
+  const scriptWord = scriptsCount === 1 ? cl.scriptSingular || enCl.scriptSingular : cl.scripts || enCl.scripts;
   const scriptInfo =
-    comp.scriptsCount === 0
+    scriptsCount === 0
       ? docFilesText
-      : `${comp.scriptsCount} ${cl.scripts}, ${comp.hasManifest ? cl.manifestYes : cl.manifestNo}`;
+      : `${scriptsCount} ${scriptWord}${companionCount > 0 ? ` + ${companionPhrase}` : ""}, ${comp.hasManifest ? cl.manifestYes || enCl.manifestYes : cl.manifestNo || enCl.manifestNo}`;
   const marketText = (dom.markets || []).map((m) => labelOf("markets", m)).join(", ");
   const assetText = (dom.assetClasses || []).map((a) => labelOf("assets", a)).join(", ");
   const philList = (dom.investmentPhilosophy || []).filter((p) => p && p !== "Neutral");
@@ -1614,44 +1638,52 @@ function buildSkillCardMarkdown(card, d) {
   const caps = Array.isArray(purpose.capabilities) ? purpose.capabilities : [];
   const lims = Array.isArray(purpose.limitations) ? purpose.limitations : [];
   const warnings = Array.isArray(comp.warnings) ? comp.warnings : [];
-  const secStatus = comp.securityStatus || "clean";
-  const secText =
-    secStatus === "uninspected"
-      ? warnings.includes("incomplete_pre_strip_inspection")
-        ? cl.securityStatuses?.uninspectedPreStrip || EN_DICT.card.securityStatuses.uninspectedPreStrip
-        : warnings.includes("oversized_or_unextracted_docs") && !warnings.includes("oversized_or_unextracted_scripts")
-          ? comp.packageSource === "db_metadata_only"
-            ? (cl.securityStatuses?.uninspectedUnfetchedDocs || EN_DICT.card.securityStatuses.uninspectedUnfetchedDocs).replace("{entry}", entryLabel)
-            : cl.securityStatuses?.uninspectedOversizedDocs || EN_DICT.card.securityStatuses.uninspectedOversizedDocs
-          : cl.securityStatuses?.uninspected || secStatus
-      : cl.securityStatuses?.[secStatus] || secStatus;
+  const secStatus = comp.securityStatus || (comp.analysisScope === "static_scripts_only" ? "uninspected" : "clean");
   const implQ = comp.implementationQuality || "no_code";
-  const implText =
-    implQ === "no_code"
-      ? (companionCount > 0
-          ? cl.implQualities?.no_code_with_companions || EN_DICT.card.implQualities.no_code_with_companions
-          : cl.implQualities?.no_code || EN_DICT.card.implQualities.no_code
-        ).replace("{files}", docFilesText)
-      : cl.implQualities?.[implQ] || implQ;
-  const hasPartialCompanionDocs =
+  const hasCodeIssue = implQ === "doc_code_mismatch" || implQ === "stub_or_mock";
+  const implLabel = cl.implQualities?.[implQ] || enCl.implQualities?.[implQ] || implQ;
+  const secLabels = cl.securityStatuses || enCl.securityStatuses;
+  const revLabels = cl.reviewTemplates || enCl.reviewTemplates;
+  const hasPartialWarning =
     warnings.includes("oversized_or_unextracted_docs") || warnings.includes("incomplete_pre_strip_inspection");
   const companionCoverage =
     comp.companionAnalysisCoverage ||
     (companionCount <= 0 ? "none" : comp.packageSource !== "zip" ? "unfetched" : "partial");
-  const scopeText =
-    comp.analysisScope === "doc_only"
-      ? companionCount <= 0 || companionCoverage === "none"
-        ? (cl.analysisScopes?.doc_only || EN_DICT.card.analysisScopes.doc_only).replace("{entry}", entryLabel)
-        : companionCoverage === "unfetched" || comp.packageSource !== "zip"
-          ? (cl.analysisScopes?.doc_only_companions_unfetched || EN_DICT.card.analysisScopes.doc_only_companions_unfetched).replace("{entry}", entryLabel)
-          : companionCoverage === "not_text"
-            ? (cl.analysisScopes?.doc_only_not_text_companions || EN_DICT.card.analysisScopes.doc_only_not_text_companions).replace("{entry}", entryLabel)
-            : companionCoverage === "full" && !hasPartialCompanionDocs
-              ? (cl.analysisScopes?.doc_only_with_companions || EN_DICT.card.analysisScopes.doc_only_with_companions).replace("{files}", docFilesText)
-              : (cl.analysisScopes?.doc_only_partial_companions || EN_DICT.card.analysisScopes.doc_only_partial_companions).replace("{entry}", entryLabel)
-      : cl.analysisScopes?.[comp.analysisScope] || comp.analysisScope || "";
-  const mutText = cl.mutationScopes?.[rt.mutationScope] || rt.mutationScope || "";
-  const liveText = cl.liveTradings?.[dom.liveTrading] || dom.liveTrading || "";
+  const docCoverageText =
+    companionCount <= 0 || companionCoverage === "none"
+      ? (revLabels.docOnlyEntry || enCl.reviewTemplates.docOnlyEntry).replace("{entry}", entryLabel)
+      : companionCoverage === "unfetched" || comp.packageSource !== "zip"
+        ? (revLabels.docOnlyUnfetched || enCl.reviewTemplates.docOnlyUnfetched).replace("{entry}", entryLabel)
+        : companionCoverage === "not_text"
+          ? (revLabels.docOnlyNotText || enCl.reviewTemplates.docOnlyNotText).replace("{entry}", entryLabel)
+          : hasPartialWarning
+            ? (revLabels.docOnlyPartial || enCl.reviewTemplates.docOnlyPartial).replace("{entry}", entryLabel)
+            : companionCoverage === "full"
+              ? (revLabels.docOnlyFull || enCl.reviewTemplates.docOnlyFull).replace("{entry}", entryLabel)
+              : (revLabels.docOnlyTextOnly || enCl.reviewTemplates.docOnlyTextOnly).replace("{entry}", entryLabel);
+  const uninspectedReason = warnings.includes("incomplete_pre_strip_inspection")
+    ? secLabels.uninspectedPreStrip || enCl.securityStatuses.uninspectedPreStrip
+    : warnings.includes("oversized_or_unextracted_docs") && !warnings.includes("oversized_or_unextracted_scripts")
+      ? comp.packageSource === "db_metadata_only"
+        ? scriptsCount > 0
+          ? secLabels.uninspectedUnfetchedScripts || enCl.securityStatuses.uninspectedUnfetchedScripts
+          : (secLabels.uninspectedUnfetchedDocs || enCl.securityStatuses.uninspectedUnfetchedDocs).replace("{entry}", entryLabel)
+        : scriptsCount > 0 && comp.analysisScope === "static_and_ai"
+          ? secLabels.uninspectedOversizedDocsWithScripts || enCl.securityStatuses.uninspectedOversizedDocsWithScripts
+          : secLabels.uninspectedOversizedDocs || enCl.securityStatuses.uninspectedOversizedDocs
+      : comp.packageSource === "db_metadata_only"
+        ? scriptsCount > 0
+          ? secLabels.uninspectedUnfetchedScripts || enCl.securityStatuses.uninspectedUnfetchedScripts
+          : (secLabels.uninspectedUnfetchedDocs || enCl.securityStatuses.uninspectedUnfetchedDocs).replace("{entry}", entryLabel)
+        : secLabels.uninspectedScriptsCap || enCl.securityStatuses.uninspectedScriptsCap;
+  const mutText = cl.mutationScopes?.[rt.mutationScope] || enCl.mutationScopes?.[rt.mutationScope] || rt.mutationScope || "";
+  const liveText = cl.liveTradings?.[dom.liveTrading] || enCl.liveTradings?.[dom.liveTrading] || dom.liveTrading || "";
+  const sideEffectsText =
+    rt.mutationScope === "unverified" && dom.liveTrading === "unverified"
+      ? scriptsCount > 0
+        ? cl.sideEffectsUnverified || enCl.sideEffectsUnverified
+        : cl.sideEffectsUnverifiedDoc || enCl.sideEffectsUnverifiedDoc
+      : [mutText, liveText].filter(Boolean).join(" · ");
   const creds = Array.isArray(rt.credentials) ? rt.credentials : [];
   const cfgVars = Array.isArray(rt.configEnvVars) ? rt.configEnvVars : [];
   const extDeps = rt.externalDependencies || {};
@@ -1663,7 +1695,14 @@ function buildSkillCardMarkdown(card, d) {
   const sysReqs = rt.packageDependencies?.systemRequirements || [];
   const hints = Array.isArray(install.quickStartHints) ? install.quickStartHints : [];
   const accessText = labelOf("accessTiers", rt.accessTier || "free");
-  const warningText = warnings.map((w) => cl.warningLabels?.[w] || EN_DICT.card.warningLabels[w] || w).join("; ");
+  const visibleWarnings = warnings.filter(
+    (w) =>
+      w !== "source_zip_missing_locally" &&
+      w !== "stub_or_mock_script" &&
+      w !== "partial_or_hardcoded_script" &&
+      w !== "doc_code_mismatch",
+  );
+  const warningText = visibleWarnings.map((w) => cl.warningLabels?.[w] || enCl.warningLabels[w] || w).join("; ");
 
   const mdText = (val) => String(val ?? "").replace(/[\r\n]+/g, " ").replace(/`/g, "'").replace(/\*\*/g, "\\*\\*").trim();
   const mdCode = (val) => `\`${String(val ?? "").replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim()}\``;
@@ -1686,13 +1725,42 @@ function buildSkillCardMarkdown(card, d) {
     for (const l of lims) lines.push(`  - ${mdText(l)}`);
   }
 
+  const cleanWord = secLabels.clean || enCl.securityStatuses.clean;
+  const reviewTag = revLabels.staticAndAiTag || enCl.reviewTemplates.staticAndAiTag;
+  const reviewSuffix = reviewTag.startsWith("\uff08") ? mdText(reviewTag) : ` ${mdText(reviewTag)}`;
+  const fullPkgWord = revLabels.fullPackage || enCl.reviewTemplates.fullPackage;
   lines.push("", `## ${mdText(cl.s2)}`);
-  lines.push(`- **${mdText(cl.security)}**: ${mdText(secText)}${comp.securityNote ? ` — ${mdText(comp.securityNote)}` : ""}`);
-  lines.push(`- **${mdText(cl.implementation)}**: ${mdText(implText)}${comp.docCodeDriftNote ? ` — ${mdText(comp.docCodeDriftNote)}` : ""}`);
-  if (scopeText) lines.push(`- **${mdText(cl.analyzed)}**: ${mdText(scopeText)}`);
-  if (mutText) lines.push(`- **${mdText(cl.mutation)}**: ${mdText(mutText)}`);
-  if (dom.liveTrading && dom.liveTrading !== "unverified") lines.push(`- **${mdText(cl.liveTrading)}**: ${mdText(liveText)}`);
-  if (warnings.length) lines.push(`- **${mdText(cl.caveats)}**: ${mdText(warningText)}`);
+  if (secStatus === "suspicious") {
+    const susWord = secLabels.suspicious || enCl.securityStatuses.suspicious;
+    const susDetail = comp.securityNote ? mdText(comp.securityNote) : mdText(secLabels.suspiciousDefault || enCl.securityStatuses.suspiciousDefault);
+    lines.push(`- **${mdText(cl.security || enCl.security)}**: ${mdText(susWord)} — ${susDetail}`);
+    if (hasCodeIssue) {
+      lines.push(`- **${mdText(cl.codeCheck || enCl.codeCheck)}**: ${mdText(implLabel)}${comp.docCodeDriftNote ? ` — ${mdText(comp.docCodeDriftNote)}` : ""}`);
+    }
+    if (comp.analysisScope === "static_scripts_only") {
+      lines.push(`- **${mdText(cl.review || enCl.review)}**: ${mdText(uninspectedReason)}`);
+    }
+  } else if (secStatus === "uninspected" || comp.analysisScope === "static_scripts_only") {
+    const unWord = secLabels.uninspected || enCl.securityStatuses.uninspected;
+    lines.push(`- **${mdText(cl.securityAndReview || enCl.securityAndReview)}**: ${mdText(unWord)} — ${mdText(uninspectedReason)}`);
+    if (hasCodeIssue) {
+      lines.push(`- **${mdText(cl.codeCheck || enCl.codeCheck)}**: ${mdText(implLabel)}${comp.docCodeDriftNote ? ` — ${mdText(comp.docCodeDriftNote)}` : ""}`);
+    }
+  } else if (comp.analysisScope === "doc_only") {
+    lines.push(`- **${mdText(cl.securityAndReview || enCl.securityAndReview)}**: ${mdText(cleanWord)} · ${mdText(docCoverageText)}${reviewSuffix}`);
+    if (hasCodeIssue) {
+      lines.push(`- **${mdText(cl.codeCheck || enCl.codeCheck)}**: ${mdText(implLabel)}${comp.docCodeDriftNote ? ` — ${mdText(comp.docCodeDriftNote)}` : ""}`);
+    }
+  } else if (implQ === "code_implementation") {
+    lines.push(`- **${mdText(cl.securityAndReview || enCl.securityAndReview)}**: ${mdText(cleanWord)} · ${mdText(implLabel)} · ${mdText(fullPkgWord)}${reviewSuffix}`);
+  } else {
+    lines.push(`- **${mdText(cl.securityAndReview || enCl.securityAndReview)}**: ${mdText(cleanWord)} · ${mdText(fullPkgWord)}${reviewSuffix}`);
+    if (hasCodeIssue) {
+      lines.push(`- **${mdText(cl.codeCheck || enCl.codeCheck)}**: ${mdText(implLabel)}${comp.docCodeDriftNote ? ` — ${mdText(comp.docCodeDriftNote)}` : ""}`);
+    }
+  }
+  if (sideEffectsText) lines.push(`- **${mdText(cl.sideEffects || enCl.sideEffects)}**: ${mdText(sideEffectsText)}`);
+  if (visibleWarnings.length) lines.push(`- **${mdText(cl.caveats)}**: ${mdText(warningText)}`);
 
   const credLine = creds.length
     ? creds

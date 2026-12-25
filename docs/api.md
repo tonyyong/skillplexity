@@ -166,7 +166,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
 ### 3.1 Security & Transport
 
 * Validates `Origin` when present (allows `https://skillplexity.com`, `http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`, and origins listed in `MCP_ALLOWED_ORIGINS`; returns `403` otherwise) and sets `Cache-Control: no-store`.
-* Requires `Content-Type: application/json` (`415` otherwise), caps request body at 256 KB (`413`), rejects JSON-RPC batch arrays (`400 batch_not_supported`), shares `120/min` ingress rate limits with search-mode `/api/objects/search` and `/install` (`429` + `Retry-After`), handles `DELETE`/`OPTIONS` (`204`), and returns `405` (`Allow: POST, DELETE, OPTIONS`) for unsupported HTTP methods such as `GET`.
+* Requires `Content-Type: application/json` (`415` otherwise), caps request body at 256 KB (`413`), rejects JSON-RPC batch arrays (`400 batch_not_supported`), shares `120/min` ingress rate limits with search-mode `/api/objects/search` and `/install` (`429` + `Retry-After`), handles `DELETE`/`OPTIONS` (`204`), and returns `405` (`Allow: POST, DELETE, OPTIONS`) for unsupported HTTP methods such as `GET` (logging `GET /mcp` SSE probes quietly as `rpcMethod: "sse_probe_unsupported"`, `ok: true`).
 * Never exposes file manifests, storage keys (`zip_key`), raw scanner evidence, or raw `SKILL.md` contents.
 
 ### 3.2 Server Definition (`initialize` & `tools/list`)
@@ -229,7 +229,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
     {
       "name": "inspect_skills",
       "title": "Inspect Skills & Resolve Pre-Install Cards",
-      "description": "Batch-inspect 1..10 objectIds (prefer 2-4) with your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
+      "description": "Batch-inspect 1..10 skills via objectIds (obj:...; prefer 2-4) and optional host agent id (omit or pass any agent for universal install commands). Returns Markdown skill cards (purpose, I/O, safety, credentials, install). Keep commands/args/env vars verbatim; disclose live_broker_order, uninspected, doc_code_mismatch caveats; never install unconfirmed.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -246,7 +246,7 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
             "minItems": 1,
             "maxItems": 10,
             "items": { "type": "string", "minLength": 1, "maxLength": 200 },
-            "description": "1..10 canonical objectIds from search_skills (prefer 2-4 per call)."
+            "description": "1..10 canonical 'obj:...' IDs from search_skills (exact param name: objectIds; prefer 2-4 per call)."
           },
           "versionId": {
             "type": "string",
@@ -256,11 +256,9 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
           },
           "agent": {
             "type": "string",
-            "enum": [
-              "codex", "claude-code", "gemini-cli", "openclaw", "antigravity",
-              "cursor", "windsurf", "opencode", "github-copilot", "hermes-agent", "pi"
-            ],
-            "description": "Your host agent id (codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi) for tailored install commands and skills directory."
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional host agent id (e.g. codex, claude-code, cursor, openclaw, windsurf) for tailored install flags; omit or pass any other agent for universal install commands."
           }
         }
       }

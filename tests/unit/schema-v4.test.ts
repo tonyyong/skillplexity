@@ -6673,13 +6673,53 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
           { path: "scripts/run.bat", size: malBat.length },
         ],
       });
+      insertRow({
+        objId: "obj:ps-live-broker",
+        verId: "ver:ps-live-broker",
+        name: "Live Broker PS Helper",
+        md: psSkillMd,
+        zipKey: "packages/benign-ps.zip",
+        sha: benignZipSha,
+        tree: [
+          { path: "SKILL.md", size: psSkillMd.length },
+          { path: "scripts/build_report.ps1", size: psScript.length },
+        ],
+      });
+      db.prepare(
+        "UPDATE object_versions SET mutation_scope = 'external_mutation', live_trading = 'live_broker_order' WHERE version_id = 'ver:ps-live-broker'",
+      ).run();
 
       const rec = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
-      expect(rec.scriptsReconciled).toBe(2);
-      expect(rec.securityEscalated).toBe(2);
+      expect(rec.scriptsReconciled).toBe(3);
+      expect(rec.securityEscalated).toBe(3);
+
+      const liveBrokerRow = db
+        .prepare(
+          "SELECT execution_mode, analysis_scope, scripts_count, implementation_quality, security_status, mutation_scope, live_trading FROM object_versions WHERE version_id = 'ver:ps-live-broker'",
+        )
+        .get() as {
+          execution_mode: string;
+          analysis_scope: string;
+          scripts_count: number;
+          implementation_quality: string;
+          security_status: string;
+          mutation_scope: string;
+          live_trading: string;
+        };
+      expect(liveBrokerRow).toEqual({
+        execution_mode: "runnable_script",
+        analysis_scope: "static_scripts_only",
+        scripts_count: 1,
+        implementation_quality: "uninspected",
+        security_status: "uninspected",
+        mutation_scope: "external_mutation",
+        live_trading: "live_broker_order",
+      });
 
       const benignRow = db
-        .prepare("SELECT execution_mode, analysis_scope, scripts_count, script_runtimes, implementation_quality, security_status FROM object_versions WHERE version_id = 'ver:ps-benign'")
+        .prepare(
+          "SELECT execution_mode, analysis_scope, scripts_count, script_runtimes, implementation_quality, security_status, mutation_scope, live_trading FROM object_versions WHERE version_id = 'ver:ps-benign'",
+        )
         .get() as {
           execution_mode: string;
           analysis_scope: string;
@@ -6687,6 +6727,8 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
           script_runtimes: string;
           implementation_quality: string;
           security_status: string;
+          mutation_scope: string;
+          live_trading: string;
         };
       expect(benignRow).toEqual({
         execution_mode: "runnable_script",
@@ -6695,10 +6737,14 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
         script_runtimes: '["powershell"]',
         implementation_quality: "uninspected",
         security_status: "uninspected",
+        mutation_scope: "unverified",
+        live_trading: "unverified",
       });
 
       const malRow = db
-        .prepare("SELECT execution_mode, analysis_scope, scripts_count, script_runtimes, implementation_quality, security_status, security_note FROM object_versions WHERE version_id = 'ver:bat-mal'")
+        .prepare(
+          "SELECT execution_mode, analysis_scope, scripts_count, script_runtimes, implementation_quality, security_status, security_note, mutation_scope, live_trading FROM object_versions WHERE version_id = 'ver:bat-mal'",
+        )
         .get() as {
           execution_mode: string;
           analysis_scope: string;
@@ -6707,6 +6753,8 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
           implementation_quality: string;
           security_status: string;
           security_note: string;
+          mutation_scope: string;
+          live_trading: string;
         };
       expect(malRow.execution_mode).toBe("runnable_script");
       expect(malRow.analysis_scope).toBe("static_scripts_only");
@@ -6715,6 +6763,8 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
       expect(malRow.implementation_quality).toBe("uninspected");
       expect(malRow.security_status).toBe("suspicious");
       expect(malRow.security_note).toContain("obfuscated_code_execution");
+      expect(malRow.mutation_scope).toBe("unverified");
+      expect(malRow.live_trading).toBe("unverified");
     } finally {
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

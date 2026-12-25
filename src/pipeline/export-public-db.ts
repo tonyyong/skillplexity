@@ -96,11 +96,37 @@ export function exportPublicIndexDb(
     const verCols = new Set(
       (db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]).map((c) => c.name),
     );
-    const stripAssignments = ["skill_md = ''", "zip_key = NULL"];
-    if (verCols.has("static_facts_json")) stripAssignments.push("static_facts_json = NULL");
-    if (verCols.has("llm_semantics_json")) stripAssignments.push("llm_semantics_json = NULL");
-    if (verCols.has("pipeline_meta")) stripAssignments.push("pipeline_meta = '{}'");
-    db.exec(`UPDATE object_versions SET ${stripAssignments.join(", ")}`);
+    db.exec("UPDATE object_versions SET skill_md = '', zip_key = NULL");
+    if (verCols.has("pipeline_meta")) {
+      const allowedPackModes = new Set(["full_verbatim", "over_1mb_sampled", "db_metadata_only"]);
+      const metaRows = db
+        .prepare("SELECT version_id, pipeline_meta FROM object_versions")
+        .all() as { version_id: string; pipeline_meta: string | null }[];
+      const updMetaStmt = db.prepare("UPDATE object_versions SET pipeline_meta = ? WHERE version_id = ?");
+      for (const row of metaRows) {
+        const publicMeta: Record<string, unknown> = {};
+        if (row.pipeline_meta) {
+          try {
+            const parsed = JSON.parse(row.pipeline_meta) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const rec = parsed as Record<string, unknown>;
+              if (typeof rec.packMode === "string" && allowedPackModes.has(rec.packMode.trim())) {
+                publicMeta.packMode = rec.packMode.trim();
+              }
+              if (
+                typeof rec.omittedDocsCount === "number" &&
+                Number.isInteger(rec.omittedDocsCount) &&
+                rec.omittedDocsCount >= 0
+              ) {
+                publicMeta.omittedDocsCount = rec.omittedDocsCount;
+              }
+            }
+          } catch {
+          }
+        }
+        updMetaStmt.run(JSON.stringify(publicMeta), row.version_id);
+      }
+    }
     db.exec("DELETE FROM excluded_fingerprints");
     db.exec("DELETE FROM objects_fts");
 

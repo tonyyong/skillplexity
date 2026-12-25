@@ -1460,7 +1460,8 @@ export function reconcileV4StaticFacts(
             v.data_providers, v.outbound_hosts, v.pipeline_meta,
             v.execution_mode, v.analysis_scope,
             v.scripts_count, v.script_runtimes, v.implementation_quality,
-            v.security_status, v.security_note
+            v.security_status, v.security_note,
+            v.mutation_scope, v.live_trading
      FROM objects o
      JOIN object_versions v ON v.version_id = o.primary_version_id
      WHERE o.object_id = ?`,
@@ -1470,7 +1471,8 @@ export function reconcileV4StaticFacts(
      SET data_providers = ?, outbound_hosts = ?, pipeline_meta = ?,
          execution_mode = ?, analysis_scope = ?,
          scripts_count = ?, script_runtimes = ?, implementation_quality = ?,
-         security_status = ?, security_note = ?
+         security_status = ?, security_note = ?,
+         mutation_scope = ?, live_trading = ?
      WHERE version_id = ?
        AND data_providers = ?
        AND outbound_hosts = ?
@@ -1481,7 +1483,9 @@ export function reconcileV4StaticFacts(
        AND script_runtimes = ?
        AND implementation_quality = ?
        AND security_status = ?
-       AND security_note = ?`,
+       AND security_note = ?
+       AND mutation_scope = ?
+       AND live_trading = ?`,
   );
   const updObjNameStmt = db.prepare(
     "UPDATE objects SET name = ? WHERE object_id = ? AND name = ? AND primary_version_id = ?",
@@ -1499,7 +1503,8 @@ export function reconcileV4StaticFacts(
                 v.data_providers, v.outbound_hosts, v.pipeline_meta,
                 v.execution_mode, v.analysis_scope,
                 v.scripts_count, v.script_runtimes, v.implementation_quality,
-                v.security_status, v.security_note
+                v.security_status, v.security_note,
+                v.mutation_scope, v.live_trading
          FROM objects o
          JOIN object_versions v ON v.version_id = o.primary_version_id
          WHERE o.object_id IN (${placeholders})
@@ -1532,6 +1537,8 @@ export function reconcileV4StaticFacts(
         implementation_quality: string;
         security_status: string;
         security_note: string;
+        mutation_scope: string;
+        live_trading: string;
       }[];
 
     const pending: {
@@ -1558,6 +1565,8 @@ export function reconcileV4StaticFacts(
       origImplQuality: string;
       origSecurityStatus: string;
       origSecurityNote: string;
+      origMutationScope: string;
+      origLiveTrading: string;
       nextProviders: string[];
       nextHosts: string[];
       nextPipelineMeta: string;
@@ -1568,6 +1577,8 @@ export function reconcileV4StaticFacts(
       nextImplQuality: string;
       nextSecurityStatus: string;
       nextSecurityNote: string;
+      nextMutationScope: string;
+      nextLiveTrading: string;
       addedProvidersCount: number;
       addedHostsCount: number;
       scriptsChanged: boolean;
@@ -1676,12 +1687,29 @@ export function reconcileV4StaticFacts(
         r.scripts_count === 0 && nextScriptsCount > 0 && r.implementation_quality === "no_code"
           ? "uninspected"
           : r.implementation_quality;
+      const discoveredFirstScripts = r.scripts_count === 0 && nextScriptsCount > 0;
+      const nextLiveTrading =
+        r.live_trading === "live_broker_order" || (discoveredFirstScripts && staticFacts.hasBrokerOrders)
+          ? "live_broker_order"
+          : discoveredFirstScripts
+            ? "unverified"
+            : r.live_trading;
+      const nextMutationScope =
+        r.mutation_scope === "external_mutation" ||
+        nextLiveTrading === "live_broker_order" ||
+        (discoveredFirstScripts && staticFacts.hasExternalMutations)
+          ? "external_mutation"
+          : discoveredFirstScripts
+            ? "unverified"
+            : r.mutation_scope;
       const scriptsChanged =
         nextScriptsCount !== r.scripts_count ||
         nextScriptRuntimesJson !== r.script_runtimes ||
         nextExecutionMode !== r.execution_mode ||
         nextAnalysisScope !== r.analysis_scope ||
-        nextImplQuality !== r.implementation_quality;
+        nextImplQuality !== r.implementation_quality ||
+        nextMutationScope !== r.mutation_scope ||
+        nextLiveTrading !== r.live_trading;
 
       const hardSignals = staticFacts.securitySignals.filter((s) => HARD_STATIC_SECURITY_SIGNALS.has(s));
       const hardSecurityEscalated =
@@ -1776,6 +1804,8 @@ export function reconcileV4StaticFacts(
         origImplQuality: r.implementation_quality,
         origSecurityStatus: r.security_status,
         origSecurityNote: r.security_note,
+        origMutationScope: r.mutation_scope,
+        origLiveTrading: r.live_trading,
         nextProviders,
         nextHosts,
         nextPipelineMeta: JSON.stringify(nextMeta),
@@ -1786,6 +1816,8 @@ export function reconcileV4StaticFacts(
         nextImplQuality,
         nextSecurityStatus,
         nextSecurityNote,
+        nextMutationScope,
+        nextLiveTrading,
         addedProvidersCount,
         addedHostsCount,
         scriptsChanged,
@@ -1821,6 +1853,8 @@ export function reconcileV4StaticFacts(
               implementation_quality: string;
               security_status: string;
               security_note: string;
+              mutation_scope: string;
+              live_trading: string;
             }
           | undefined;
         if (
@@ -1842,7 +1876,9 @@ export function reconcileV4StaticFacts(
           live.script_runtimes !== item.origScriptRuntimesJson ||
           live.implementation_quality !== item.origImplQuality ||
           live.security_status !== item.origSecurityStatus ||
-          live.security_note !== item.origSecurityNote
+          live.security_note !== item.origSecurityNote ||
+          live.mutation_scope !== item.origMutationScope ||
+          live.live_trading !== item.origLiveTrading
         ) {
           summary.skippedConcurrent += 1;
           continue;
@@ -1858,6 +1894,8 @@ export function reconcileV4StaticFacts(
           item.nextImplQuality,
           item.nextSecurityStatus,
           item.nextSecurityNote,
+          item.nextMutationScope,
+          item.nextLiveTrading,
           item.versionId,
           item.origProvidersJson,
           item.origHostsJson,
@@ -1869,6 +1907,8 @@ export function reconcileV4StaticFacts(
           item.origImplQuality,
           item.origSecurityStatus,
           item.origSecurityNote,
+          item.origMutationScope,
+          item.origLiveTrading,
         );
         if (Number(res.changes) === 0) {
           summary.skippedConcurrent += 1;

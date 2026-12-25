@@ -908,7 +908,7 @@ export function createV3App(opts: V3AppOptions = {}): {
     );
     telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "stats" }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({
-      engine: "v3",
+      engine: "skill-library-v4",
       totalSkills: facets.total,
       totalObjects: facets.total,
       facets,

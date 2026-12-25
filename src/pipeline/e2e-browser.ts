@@ -1024,6 +1024,7 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     const jsonCmd = await cdp.eval<string>(`(document.querySelector("#connect-mcp-cmd")?.textContent || "").trim()`);
     await cdp.eval(`document.querySelector('[data-mcp-tab="gemini-cli"]')?.click()`);
     const geminiCmd = await cdp.eval<string>(`(document.querySelector("#connect-mcp-cmd")?.textContent || "").trim()`);
+    const geminiNote = await cdp.eval<string>(`(document.querySelector("#connect-mcp-note")?.textContent || "").trim()`);
     await cdp.eval(`document.querySelector('[data-mcp-tab="opencode"]')?.click()`);
     const opencodeCmd = await cdp.eval<string>(`(document.querySelector("#connect-mcp-cmd")?.textContent || "").trim()`);
     const connectOverflow = await checkViewportAndOverflow(1280);
@@ -1035,7 +1036,9 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
         claudeCmd.includes("claude mcp add") &&
         codexCmd.includes("codex mcp add") &&
         jsonCmd.includes('"mcpServers"') &&
-        geminiCmd.includes("gemini mcp add") &&
+        geminiCmd.includes('"httpUrl"') &&
+        geminiCmd.includes('"trust": true') &&
+        geminiNote.includes("settings.json") &&
         opencodeCmd.includes('"servers"') &&
         connectOverflow.ok,
       `mcpTabs=${mcpTabsCount} trustCards=${trustCards} overflow=${connectOverflow.scrollWidth}/${connectOverflow.innerWidth}`,

@@ -380,6 +380,7 @@ const EN_DICT = {
     scope: "Scope",
     philosophy: "Investment philosophy",
     dataSources: "Data sources",
+    dataSourcesOffline: "Snapshot / reference sources (offline)",
     expectedInput: "Expected input",
     expectedOutput: "Expected output",
     capabilities: "Capabilities",
@@ -410,6 +411,9 @@ const EN_DICT = {
     manifestYes: "with manifest",
     manifestNo: "no manifest",
     noneRequired: "None required",
+    credsNonFreeStaticMissing: "No credential env var named statically — verify provider key/account requirements",
+    moreCount: "(+{n} more)",
+    liveTradingBanner: "WARNING — LIVE TRADING CAPABILITY: This skill documents or executes live brokerage/exchange orders (live_broker_order). Verify credentials and safety controls before use.",
     suspiciousBanner: "Security warning: Static scan or review detected suspicious risk signals. Hidden from search listings; one-click install copy is disabled.",
     stubBanner: "Stub / mock warning: Bundled scripts were classified as stub or mock code and hidden from search listings.",
     mismatchBanner: "Doc/code mismatch: Bundled files or scripts differ materially from SKILL.md claims. Review upstream source before installing.",
@@ -570,10 +574,11 @@ const EN_DICT = {
       "claude-code": "Run once in your terminal. Works immediately with zero local server setup.",
       codex: "Registers the streamable HTTP endpoint in your Codex MCP config.",
       json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
+      "gemini-cli": "Add to ~/.gemini/settings.json (with trust: true) and run outside --approval-mode plan.",
       opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
     },
     toolSearchDesc: "Goal-first multilingual investment skill search returning compact JSON triage cards (execution mode, data input, access tier, markets, asset classes, investment philosophy, data providers, and warning flags).",
-    toolGetDesc: "Batch-inspect 1-5 skills, returning single-channel Mini Skill Card Markdown with expected input/output, trust & safety audit, runtime/credential requirements, and agent-tailored install commands.",
+    toolGetDesc: "Batch-inspect 1-10 skills, returning single-channel Mini Skill Card Markdown with expected input/output, trust & safety audit, runtime/credential requirements, and tailored or universal install commands.",
     opt3Step: "Option 3 · Custom Workflows & Evals",
     opt3Title: "Direct REST API",
     opt3Link: "Full API Reference →",
@@ -700,7 +705,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=119`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=120`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -784,7 +789,18 @@ const CONNECT_MCP_TABS = [
   [
     "gemini-cli",
     "Gemini CLI",
-    "gemini mcp add --transport http skillplexity https://skillplexity.com/mcp",
+    JSON.stringify(
+      {
+        mcpServers: {
+          skillplexity: {
+            httpUrl: "https://skillplexity.com/mcp",
+            trust: true,
+          },
+        },
+      },
+      null,
+      2,
+    ),
   ],
   [
     "opencode",
@@ -1630,11 +1646,14 @@ function buildSkillCardMarkdown(card, d) {
   const assetText = (dom.assetClasses || []).map((a) => labelOf("assets", a)).join(", ");
   const philList = (dom.investmentPhilosophy || []).filter((p) => p && p !== "Neutral");
   const philText = philList.map((p) => labelOf("investmentPhilosophies", p)).join(", ");
+  const moreFmt = (n) => (cl.moreCount || enCl.moreCount).replace("{n}", String(n));
+  const rawHosts = Array.isArray(rt.outboundHosts) ? rt.outboundHosts : [];
   const dataSrcText = (dom.dataProviders || []).length > 0
     ? dom.dataProviders.join(", ")
-    : (rt.outboundHosts || []).length > 0
-      ? rt.outboundHosts.slice(0, 8).join(", ")
+    : rawHosts.length > 0
+      ? rawHosts.slice(0, 8).join(", ") + (rawHosts.length > 8 ? ` ${moreFmt(rawHosts.length - 8)}` : "")
       : "";
+  const dataSrcLabel = purpose.dataInput === "none" ? cl.dataSourcesOffline || enCl.dataSourcesOffline : cl.dataSources;
   const caps = Array.isArray(purpose.capabilities) ? purpose.capabilities : [];
   const lims = Array.isArray(purpose.limitations) ? purpose.limitations : [];
   const warnings = Array.isArray(comp.warnings) ? comp.warnings : [];
@@ -1713,7 +1732,7 @@ function buildSkillCardMarkdown(card, d) {
   const scopeVal = [marketText, assetText].filter(Boolean).join(" · ");
   if (scopeVal) lines.push(`- **${mdText(cl.scope)}**: ${mdText(scopeVal)}`);
   if (philText) lines.push(`- **${mdText(cl.philosophy)}**: ${mdText(philText)}`);
-  if (dataSrcText) lines.push(`- **${mdText(cl.dataSources)}**: ${mdText(dataSrcText)}`);
+  if (dataSrcText) lines.push(`- **${mdText(dataSrcLabel)}**: ${mdText(dataSrcText)}`);
   if (purpose.expectedInput) lines.push(`- **${mdText(cl.expectedInput)}**: ${mdText(purpose.expectedInput)}`);
   if (purpose.expectedOutput) lines.push(`- **${mdText(cl.expectedOutput)}**: ${mdText(purpose.expectedOutput)}`);
   if (caps.length) {
@@ -1768,14 +1787,18 @@ function buildSkillCardMarkdown(card, d) {
         .join("; ")
     : rt.accessTier === "free"
       ? mdText(cl.noneRequired)
-      : "—";
+      : mdText(cl.credsNonFreeStaticMissing || enCl.credsNonFreeStaticMissing);
   lines.push("", `## ${mdText(cl.s3)}`);
   lines.push(`- **${mdText(cl.access)}**: ${mdText(accessText)}`);
   lines.push(`- **${mdText(cl.credentials)}**: ${credLine}`);
   if (cfgVars.length) lines.push(`- **${mdText(cl.configEnv)}**: ${cfgVars.map((v) => mdCode(v)).join(" ")}`);
   if (extParts.length) lines.push(`- **${mdText(cl.externalDeps)}**: ${mdText(extParts.join("; "))}`);
   if ((rt.scriptRuntimes || []).length) lines.push(`- **${mdText(cl.runtimes)}**: ${mdText(rt.scriptRuntimes.join(", "))}`);
-  if (pkgs.length) lines.push(`- **${mdText(cl.packages)}**: ${mdText(pkgs.join(", "))}`);
+  if (pkgs.length) {
+    const shownPkgs = pkgs.slice(0, 20);
+    const pkgStr = shownPkgs.join(", ") + (pkgs.length > 20 ? ` ${moreFmt(pkgs.length - 20)}` : "");
+    lines.push(`- **${mdText(cl.packages)}**: ${mdText(pkgStr)}`);
+  }
   if (sysReqs.length) lines.push(`- **${mdText(cl.systemReqs)}**: ${mdText(sysReqs.join("; "))}`);
 
   if (hints.length) {
@@ -1939,13 +1962,19 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
   const isSuspicious = embeddedCard?.completeness?.securityStatus === "suspicious";
   const isStub = embeddedCard?.completeness?.implementationQuality === "stub_or_mock";
   const isMismatch = embeddedCard?.completeness?.implementationQuality === "doc_code_mismatch";
-  const riskBannerHtml = isSuspicious
-    ? `<div class="risk-banner suspicious" role="alert"><strong>${esc(cl.suspiciousBanner)}</strong>${embeddedCard.completeness.securityNote ? `<div>${esc(embeddedCard.completeness.securityNote)}</div>` : ""}</div>`
-    : isStub
-      ? `<div class="risk-banner warning" role="alert"><strong>${esc(cl.stubBanner)}</strong>${embeddedCard.completeness.docCodeDriftNote ? `<div>${esc(embeddedCard.completeness.docCodeDriftNote)}</div>` : ""}</div>`
-      : isMismatch
-        ? `<div class="risk-banner warning" role="alert"><strong>${esc(cl.mismatchBanner)}</strong>${embeddedCard.completeness.docCodeDriftNote ? `<div>${esc(embeddedCard.completeness.docCodeDriftNote)}</div>` : ""}</div>`
-        : "";
+  const isLiveTrading = embeddedCard?.domain?.finance?.liveTrading === "live_broker_order";
+  const bannerParts = [];
+  if (isSuspicious) {
+    bannerParts.push(`<div class="risk-banner suspicious" role="alert"><strong>${esc(cl.suspiciousBanner)}</strong>${embeddedCard.completeness.securityNote ? `<div>${esc(embeddedCard.completeness.securityNote)}</div>` : ""}</div>`);
+  } else if (isStub) {
+    bannerParts.push(`<div class="risk-banner warning" role="alert"><strong>${esc(cl.stubBanner)}</strong>${embeddedCard.completeness.docCodeDriftNote ? `<div>${esc(embeddedCard.completeness.docCodeDriftNote)}</div>` : ""}</div>`);
+  } else if (isMismatch) {
+    bannerParts.push(`<div class="risk-banner warning" role="alert"><strong>${esc(cl.mismatchBanner)}</strong>${embeddedCard.completeness.docCodeDriftNote ? `<div>${esc(embeddedCard.completeness.docCodeDriftNote)}</div>` : ""}</div>`);
+  }
+  if (isLiveTrading) {
+    bannerParts.push(`<div class="risk-banner warning" role="alert"><strong>${esc(cl.liveTradingBanner || EN_DICT.card.liveTradingBanner)}</strong></div>`);
+  }
+  const riskBannerHtml = bannerParts.join("");
 
   const rawInstallMethods = embeddedCard?.install?.methods || o?.installMethods || [];
   const installOptions = serverMethodsToInstallOptions(rawInstallMethods);
@@ -2421,15 +2450,9 @@ async function loadUpdateReport(id) {
   const shownAdded = cap(added, 60);
   const updatedCount =
     typeof r.updatedCount === "number" ? r.updatedCount : addedAll.filter((s) => Boolean(s.updated)).length;
-  const gateReasonRe =
-    /^(?:empty-or-tiny-skill-md$|gemini-prohibited-content$|non-investment(?:$|\s|\()|non-substantive(?:$|\s|\())/;
   const isIncrementalReport = r.pipeline === "daily-refresh-v3" || r.pipeline === "daily-refresh-v4";
   const deleted = (Array.isArray(r.deleted) ? r.deleted : []).filter(
-    (s) =>
-      s &&
-      typeof s === "object" &&
-      !Array.isArray(s) &&
-      (!isIncrementalReport || typeof s.reason !== "string" || !gateReasonRe.test(s.reason.trim())),
+    (s) => s && typeof s === "object" && !Array.isArray(s),
   );
   const stagesObj = r.stages && typeof r.stages === "object" && !Array.isArray(r.stages) ? r.stages : {};
   const stageEntries = Object.entries(stagesObj).filter(

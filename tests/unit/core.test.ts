@@ -14,6 +14,7 @@ import {
 } from "../../src/core/gemini-client.js";
 import {
   buildFtsMatchExpression,
+  computeCorpusGenericNameTokens,
   cosineInt8,
   deduplicateSearchHits,
   DEFAULT_SEARCH_CONFIG,
@@ -1189,6 +1190,48 @@ describe("cross-platform version resolution", () => {
     expect(deriveNameFamilyKey(makeDoc("obj:fam-7", "SaaS Valuation Analyzer"))).toBeNull();
     expect(deriveNameFamilyKey(makeDoc("obj:fam-8", "Grid Infrastructure Analyst"))).toBeNull();
     expect(deriveNameFamilyKey(makeDoc("obj:fam-9", "Real Estate Yield Tracker"))).toBeNull();
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-10", "Backtest Engine"))).toBeNull();
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-cjk1", "\u76c8\u6307\u91cf\u00b7\u80fd\u6e90\u7535\u529b\u91cf\u5316\u4e13\u5bb6"))?.key).toBe(
+      "\u76c8\u6307\u91cf",
+    );
+    expect(deriveNameFamilyKey(makeDoc("obj:fam-cjk2", "\u7f8e\u80a1\u00b7\u671f\u6743\u5206\u6790"))).toBeNull();
+
+    const syntheticCorpus = [
+      ...Array.from({ length: 18 }, (_, i) => makeDoc(`obj:df-f-${i}`, `Forensics Module ${i}`)),
+      ...Array.from({ length: 18 }, (_, i) =>
+        makeDoc(`obj:df-p-${i}`, `Polymarket Bot ${i}`, {
+          dataProviders: ["Polymarket"],
+          outboundHosts: ["clob.polymarket.com", "polygon-rpc.com"],
+          envVars: ["POLY_API_KEY", "CLOB_API_KEY"],
+        }),
+      ),
+      ...Array.from({ length: 3 }, (_, i) => makeDoc(`obj:df-s-${i}`, `Serenity Agent ${i}`)),
+      ...Array.from({ length: 12 }, (_, i) => makeDoc(`obj:df-o-${i}`, `UniqueBrand${i} Tracker`)),
+    ];
+    const dfGeneric = computeCorpusGenericNameTokens(syntheticCorpus);
+    expect(dfGeneric.has("forensics")).toBe(true);
+    expect(dfGeneric.has("polymarket")).toBe(false);
+    expect(dfGeneric.has("serenity")).toBe(false);
+    expect(deriveNameFamilyKey(makeDoc("obj:df-check1", "Forensics Report"), dfGeneric)).toBeNull();
+    expect(deriveServiceDiversityKey(makeDoc("obj:df-check1", "Forensics Report"), dfGeneric)).toBeNull();
+    expect(deriveNameFamilyKey(makeDoc("obj:df-check2", "Serenity Report"), dfGeneric)?.key).toBe("serenity");
+    expect(deriveNameFamilyKey(makeDoc("obj:df-check3", "Polymarket Odds"), dfGeneric)?.key).toBe("polymarket");
+
+    const dfDocsMap = new Map([
+      ...Array.from({ length: 4 }, (_, i) => [`obj:f-${i}`, makeDoc(`obj:f-${i}`, `Forensics Scanner ${i}`)] as const),
+      ["obj:other-1", makeDoc("obj:other-1", "Alpha Tracker")],
+    ]);
+    const dfHits = ["obj:f-0", "obj:f-1", "obj:f-2", "obj:f-3", "obj:other-1"].map((id, idx) => ({
+      objectId: id,
+      name: dfDocsMap.get(id)?.name ?? id,
+      likelihood: 0.95 - idx * 0.01,
+      rankScore: 0.95 - idx * 0.01,
+      cosine: 0.9,
+      ftsRank: null,
+      rrfScore: 0.9,
+    }));
+    const dfDiversified = diversifySearchHitsByProvider(dfHits, dfDocsMap, 3, 4, "accounting audit", [], 2, dfGeneric);
+    expect(dfDiversified.slice(0, 4).map((h) => h.objectId)).toEqual(["obj:f-0", "obj:f-1", "obj:f-2", "obj:f-3"]);
 
     const stemDocs = new Map([
       ["obj:cg1", makeDoc("obj:cg1", "CoinPulse Scanner", { dataProviders: ["CoinGecko"] })],

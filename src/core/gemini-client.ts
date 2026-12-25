@@ -1,9 +1,3 @@
-import {
-  SKILL_CARD_SEMANTICS_SCHEMA,
-  validateSkillCardSemantics,
-  type SkillCardLlmSemantics,
-} from "./skill-card.js";
-
 export interface NoulQuestion {
   type: "noul";
   instructions: string;
@@ -469,57 +463,6 @@ export class GeminiV3Client {
         total_input_tokens: raw.usage?.total_input_tokens ?? 0,
         total_output_tokens: raw.usage?.total_output_tokens ?? 0,
       },
-    };
-  }
-
-  async extractSkillCardSemantics(prompt: string): Promise<{
-    semantics: SkillCardLlmSemantics;
-    latencyMs: number;
-    usage: DecisionUsage;
-  }> {
-    const { data, latencyMs } = await this.postJson(INTERACTIONS_URL, {
-      model: this.summaryModel,
-      store: false,
-      input: sanitizeUtf16(prompt),
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: SKILL_CARD_SEMANTICS_SCHEMA,
-      },
-    });
-
-    const raw = data as {
-      steps?: { type?: string; content?: { type?: string; text?: string }[] }[];
-      usage?: Partial<DecisionUsage>;
-    };
-    const modelSteps = (raw.steps ?? []).filter((s) => s.type === "model_output");
-    const lastStep = modelSteps.at(-1);
-    const jsonText = (lastStep?.content ?? [])
-      .filter((p) => p.type === "text" && typeof p.text === "string")
-      .map((p) => p.text ?? "")
-      .join("")
-      .trim();
-
-    const parsed: unknown = JSON.parse(jsonText);
-    const checked = validateSkillCardSemantics(parsed);
-    if (!checked.ok) {
-      throw new Error(`Gemini skill-card semantics validation failed: ${checked.issues.join(", ")}`);
-    }
-
-    const usage: DecisionUsage = {
-      total_tokens: raw.usage?.total_tokens ?? 0,
-      total_input_tokens: raw.usage?.total_input_tokens ?? 0,
-      total_output_tokens: raw.usage?.total_output_tokens ?? 0,
-    };
-
-    return {
-      semantics: {
-        ...checked.semantics,
-        model: this.summaryModel,
-        extractedAt: new Date().toISOString(),
-      },
-      latencyMs,
-      usage,
     };
   }
 }

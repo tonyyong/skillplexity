@@ -25,8 +25,6 @@ export interface CorpusVerificationReport {
 
 const PLATFORMS = ["github", "skillhub", "clawhub", "agentskill", "modelscope", "skillssh", "skillsmp"];
 const SHELL_META_RE = /[;&|`$<>]/;
-export const DOC_ONLY_CLEAN_REVIEW_LINE_RE =
-  /(?:^|\n)- \*\*Security & review\*\*: Clean · [^\n]*(?:reviewed(?: \(non-doc assets skipped\)| \(non-doc or sampled files skipped\))?|\+ partial docs \(oversized\/sampled\)|only \(companions not fetched\)) \(static \+ AI, not executed\)(?:\n|$)/;
 
 function pickStratifiedObjectIds(
   db: DatabaseSync,
@@ -73,7 +71,7 @@ function pickStratifiedObjectIds(
   const specialPathRows = db
     .prepare(
       `SELECT DISTINCT object_id FROM object_sources
-       WHERE instr(url, '%20') > 0 OR instr(url, '%28') > 0 OR instr(url, '/.skills/') > 0 OR instr(url, '/-MARKET-MIND-AI/') > 0
+       WHERE instr(url, '%20') > 0 OR instr(url, '%28') > 0 OR instr(url, '/.skills/') > 0 OR instr(url, '/-') > 0
        LIMIT 6`,
     )
     .all() as { object_id: string }[];
@@ -225,7 +223,23 @@ export async function verifyCorpusMatrix(
         primaryVersionId: string;
         versions: { versionId: string; skillId: string; isPrimary: boolean; entryPath?: string }[];
         sources: { versionId: string | null; platform: string; url: string }[];
+        skillCard?: {
+          completeness?: { analysisScope?: string; securityStatus?: string };
+          runtime?: { mutationScope?: string };
+        };
       };
+      const objCard = obj.skillCard;
+      if (
+        objCard?.completeness?.analysisScope === "doc_only" &&
+        objCard.completeness.securityStatus === "clean" &&
+        objCard.runtime?.mutationScope === "unverified"
+      ) {
+        failures.push({
+          objectId,
+          stage: "GET /objects/:id",
+          detail: "contradictory unverified mutation scope on clean doc_only skillCard",
+        });
+      }
 
       const primarySources = obj.sources.filter((s) => s.versionId === obj.primaryVersionId);
       if (primarySources.length === 0) {
@@ -305,24 +319,12 @@ export async function verifyCorpusMatrix(
           !firstText.includes("## 4. Install & Source")
         ) {
           failures.push({ objectId, stage: "POST /mcp inspect_skills", detail: JSON.stringify(mcpJson) });
-        } else {
-          if (firstText.includes("**Sample input**:")) {
-            failures.push({
-              objectId,
-              stage: "POST /mcp inspect_skills",
-              detail: "deprecated Sample input line present in rendered card",
-            });
-          }
-          if (
-            DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(firstText) &&
-            firstText.includes("**Side effects**: Unverified")
-          ) {
-            failures.push({
-              objectId,
-              stage: "POST /mcp inspect_skills",
-              detail: "contradictory unverified mutation scope on doc_only card",
-            });
-          }
+        } else if (firstText.includes("**Sample input**:")) {
+          failures.push({
+            objectId,
+            stage: "POST /mcp inspect_skills",
+            detail: "deprecated Sample input line present in rendered card",
+          });
         }
       }
 

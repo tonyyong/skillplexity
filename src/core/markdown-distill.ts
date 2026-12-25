@@ -318,14 +318,14 @@ export function distillSkillMd(skillMd: string, maxChars = MAX_EMBEDDING_SKILL_M
   return assembled.length <= maxChars ? assembled : truncateAtWordBoundary(assembled, maxChars);
 }
 
-const KWIC_EN_STOP = new Set([
+export const SEARCH_EN_STOPWORDS: ReadonlySet<string> = new Set([
   "the", "and", "for", "with", "from", "that", "this", "into", "about", "over", "under",
   "how", "can", "use", "using", "get", "find", "best", "top", "show", "list", "what", "are",
   "skill", "skills", "tool", "tools", "agent", "agents", "data", "api", "mcp", "free", "need",
   "want", "help", "query", "search", "check", "fetch", "pull", "build", "make", "run",
 ]);
 
-const KWIC_CJK_STOP = new Set([
+export const SEARCH_CJK_STOPWORDS: ReadonlySet<string> = new Set([
   "\u5982\u4f55", "\u600e\u4e48", "\u4ec0\u4e48", "\u53ef\u4ee5", "\u9700\u8981", "\u4f7f\u7528",
   "\u4e00\u4e2a", "\u8fdb\u884c", "\u76f8\u5173", "\u6280\u80fd", "\u5de5\u5177", "\u5206\u6790",
   "\u6570\u636e", "\u67e5\u8be2", "\u83b7\u53d6", "\u652f\u6301", "\u63d0\u4f9b", "\u5e2e\u6211",
@@ -382,18 +382,18 @@ function extractWeightedKwicTerms(query: string): WeightedKwicTerm[] {
   for (const run of cjkRuns) {
     const chars = Array.from(run);
     if (chars.length === 2) {
-      if (KWIC_CJK_STOP.has(run)) fallbackCjk.push(run);
+      if (SEARCH_CJK_STOPWORDS.has(run)) fallbackCjk.push(run);
       else add(run, true, 1.8);
     } else if (chars.length >= 3 && chars.length <= 6) {
       add(run, true, 2.5);
       for (let i = 0; i < chars.length - 1; i += 1) {
         const bg = `${chars[i]}${chars[i + 1]}`;
-        if (!KWIC_CJK_STOP.has(bg)) add(bg, true, 1.0);
+        if (!SEARCH_CJK_STOPWORDS.has(bg)) add(bg, true, 1.0);
       }
     } else if (chars.length > 6) {
       for (let i = 0; i < chars.length - 1; i += 1) {
         const bg = `${chars[i]}${chars[i + 1]}`;
-        if (KWIC_CJK_STOP.has(bg)) fallbackCjk.push(bg);
+        if (SEARCH_CJK_STOPWORDS.has(bg)) fallbackCjk.push(bg);
         else add(bg, true, 1.2);
       }
     }
@@ -409,7 +409,7 @@ function extractWeightedKwicTerms(query: string): WeightedKwicTerm[] {
     const isAllUpperShort = tok.length >= 2 && tok.length <= 6 && tok === tok.toUpperCase() && hasUpper;
     if (tok.length < 2) continue;
     if (tok.length === 2 && !isAllUpperShort && !hasDigit) continue;
-    if (KWIC_EN_STOP.has(lower)) {
+    if (SEARCH_EN_STOPWORDS.has(lower)) {
       fallbackAscii.push(tok);
       continue;
     }

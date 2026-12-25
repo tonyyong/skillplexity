@@ -13,6 +13,8 @@ import {
   MAX_STAGE2_KWIC_CHARS,
   MAX_STAGE2_SKILL_MD_CHARS,
   sanitizeUntrustedEvidence,
+  SEARCH_CJK_STOPWORDS,
+  SEARCH_EN_STOPWORDS,
 } from "./markdown-distill.js";
 import {
   deriveInstallSummaryFromSources,
@@ -266,20 +268,6 @@ export function extractExactIdentifiers(query: string): string[] {
   return [...new Set(hits)];
 }
 
-const FTS_EN_STOP = new Set([
-  "the", "and", "for", "with", "from", "that", "this", "into", "about", "over", "under",
-  "how", "can", "use", "using", "get", "find", "best", "top", "show", "list", "what", "are",
-  "skill", "skills", "tool", "tools", "agent", "agents", "data", "api", "mcp", "free", "need",
-  "want", "help", "query", "search", "check", "fetch", "pull", "build", "make", "run",
-]);
-
-const FTS_CJK_STOP = new Set([
-  "\u5982\u4f55", "\u600e\u4e48", "\u4ec0\u4e48", "\u53ef\u4ee5", "\u9700\u8981", "\u4f7f\u7528",
-  "\u4e00\u4e2a", "\u8fdb\u884c", "\u76f8\u5173", "\u6280\u80fd", "\u5de5\u5177", "\u5206\u6790",
-  "\u6570\u636e", "\u67e5\u8be2", "\u83b7\u53d6", "\u652f\u6301", "\u63d0\u4f9b", "\u5e2e\u6211",
-  "\u63a8\u8350", "\u63a5\u53e3", "\u514d\u8d39", "\u6700\u65b0", "\u67e5\u770b",
-]);
-
 export function buildFtsMatchExpression(query: string): string | null {
   const trimmed = query.trim();
   if (!trimmed) return null;
@@ -314,7 +302,7 @@ export function buildFtsMatchExpression(query: string): string | null {
       pushUnique(highPriority, bigrams.join(" "));
     }
     for (const bg of bigrams) {
-      if (FTS_CJK_STOP.has(bg)) pushUnique(fallbackClauses, bg);
+      if (SEARCH_CJK_STOPWORDS.has(bg)) pushUnique(fallbackClauses, bg);
       else pushUnique(normalPriority, bg);
     }
   }
@@ -333,7 +321,7 @@ export function buildFtsMatchExpression(query: string): string | null {
     const isShortAcronym = tok.length === 2 && tok === tok.toUpperCase() && hasUpper;
     if (tok.length < 2) continue;
     if (tok.length === 2 && !isShortAcronym && !hasDigit) continue;
-    if (FTS_EN_STOP.has(lower)) {
+    if (SEARCH_EN_STOPWORDS.has(lower)) {
       pushUnique(fallbackClauses, tok);
       continue;
     }
@@ -585,67 +573,49 @@ const GENERIC_HOST_SUBDOMAINS = new Set([
 ]);
 
 const GENERIC_BRAND_STOP_TOKENS = new Set([
-  "finance", "financial", "financials", "data", "market", "markets", "stock", "stocks",
-  "equity", "equities", "crypto", "cryptocurrency", "trading", "trade", "trader", "traders",
-  "news", "research", "analysis", "analyst", "analysts", "analyzer", "report", "reports",
-  "reporting", "cloud", "open", "global", "world", "china", "chinese", "hong", "kong",
-  "korea", "korean", "japan", "japanese", "india", "indian", "europe", "european", "american",
-  "taiwan", "singapore", "asia", "asian", "emerging", "developed", "domestic", "international",
-  "foreign", "pro", "plus", "lite", "mini", "super", "ultra", "deep", "quick", "fast",
-  "simple", "basic", "advanced", "ultimate", "complete", "full", "all", "multi", "cross",
-  "smart", "auto", "best", "api", "apis", "sdk", "cli", "web", "free", "core", "hub", "lab",
-  "labs", "bot", "bots", "agent", "agents", "skill", "skills", "sec", "fed", "etf", "etfs",
-  "nav", "eps", "dcf", "roi", "roe", "ipo", "mcp", "public", "official", "platform",
-  "platforms", "service", "services", "server", "servers", "client", "clients", "exchange",
-  "exchanges", "broker", "brokers", "wallet", "wallets", "chain", "onchain", "index",
-  "indices", "macro", "micro", "economy", "economic", "price", "prices", "pricing", "quote",
-  "quotes", "feed", "feeds", "direct", "live", "local", "online", "docs", "guide", "guides",
-  "tool", "tools", "toolkit", "kit", "python", "node", "script", "scripts", "earnings",
-  "valuation", "screener", "scanner", "tracker", "monitor", "watcher", "downloader",
-  "fetcher", "collector", "assistant", "helper", "advisor", "advisors", "manager",
-  "management", "planner", "calculator", "predictor", "detector", "backtest", "backtester",
-  "strategy", "strategies", "signal", "signals", "alert", "alerts", "brief", "briefing",
-  "digest", "summary", "update", "updates", "review", "audit", "check", "checker", "lookup",
-  "search", "query", "finder", "explorer", "viewer", "chart", "charts", "indicator",
-  "indicators", "technical", "fundamental", "fundamentals", "quant", "quantitative", "factor",
-  "factors", "momentum", "value", "growth", "dividend", "dividends", "income", "portfolio",
-  "portfolios", "risk", "hedge", "hedging", "derivative", "derivatives", "option", "options",
-  "future", "futures", "bond", "bonds", "forex", "currency", "currencies", "commodity",
-  "commodities", "gold", "silver", "oil", "energy", "sentiment", "insider", "insiders",
-  "whale", "whales", "filing", "filings", "disclosure", "disclosures", "statement",
-  "statements", "balance", "sheet", "cashflow", "forecast", "consensus", "estimate",
-  "estimates", "rating", "ratings", "sector", "sectors", "industry", "industries", "supply",
-  "short", "selling", "flow", "flows", "fund", "funds", "mutual", "reit", "reits", "defi",
-  "token", "tokens", "alpha", "beta", "gamma", "delta", "skew", "volatility", "calendar",
-  "daily", "weekly", "monthly", "quarterly", "annual", "realtime", "morning", "evening",
-  "money", "wealth", "invest", "investing", "investment", "investments", "investor",
-  "investors", "capital", "asset", "assets", "credit", "debt", "yield", "yields", "rate",
-  "rates", "ashare", "ashares", "hkstock", "usstock", "intraday", "swing", "day", "long",
-  "term", "personal", "budget", "tax", "company", "companies", "corporate", "business",
-  "enterprise", "ticker", "tickers", "symbol", "symbols", "security", "securities", "share",
-  "shares", "shareholder", "institutional", "retail", "interactive", "providers", "provider",
-  "network", "networks", "partner", "partners", "system", "systems", "solution", "solutions",
-  "technology", "technologies", "group", "holdings", "venture", "ventures", "analytics",
-  "intelligence", "insight", "insights", "metric", "metrics", "model", "models", "modeling",
-  "template", "templates", "workflow", "workflows", "pipeline", "playbook", "framework",
-  "blueprint", "primer", "overview", "dashboard", "portal", "stream", "historical",
-  "bank", "banks", "banking", "treasury", "sovereign", "semiconductor", "semiconductors",
-  "biotech", "healthcare", "consumer", "tech", "memo", "note", "notes", "thesis", "pitch",
-  "deck", "spreadsheet", "excel", "table", "database", "terminal", "desktop", "mobile",
-  "express", "connect", "bridge", "gateway", "engine", "stack", "suite", "center", "office",
-  "desk", "social", "media", "headline", "headlines", "transcript", "transcripts", "standard",
-  "custom", "universal", "general", "unified", "integrated", "modern", "classic", "primary",
-  "saas", "software", "edgar", "prediction", "arbitrage", "forensics", "chokepoint",
-  "bottleneck", "industrial", "unit", "economics", "listed", "qualitative", "real",
-  "fixed", "cash", "private", "dark", "order", "power", "grid", "high", "small", "large",
-  "spot", "pair", "mean", "merger", "event", "clean", "nuclear",
+  "finance", "financial", "data", "market", "stock", "equity", "crypto", "cryptocurrency",
+  "trading", "trade", "trader", "news", "research", "analysis", "analyst", "analyzer",
+  "report", "cloud", "open", "global", "world", "china", "chinese", "hong", "kong",
+  "korea", "korean", "japan", "japanese", "india", "europe", "american", "taiwan", "asia",
+  "pro", "plus", "lite", "mini", "super", "ultra", "deep", "quick", "fast", "simple",
+  "basic", "advanced", "smart", "auto", "best", "multi", "cross", "full", "universal",
+  "api", "sdk", "cli", "web", "free", "core", "hub", "lab", "bot", "agent", "skill",
+  "sec", "fed", "etf", "nav", "eps", "dcf", "roi", "roe", "ipo", "mcp", "public",
+  "official", "platform", "service", "server", "client", "exchange", "broker", "wallet",
+  "chain", "onchain", "index", "macro", "economy", "economic", "price", "pricing", "quote",
+  "feed", "live", "local", "online", "docs", "guide", "tool", "toolkit", "kit", "python",
+  "node", "script", "earnings", "valuation", "screener", "scanner", "tracker", "monitor",
+  "assistant", "advisor", "manager", "management", "backtest", "backtester", "strategy",
+  "signal", "alert", "summary", "review", "audit", "search", "query", "chart", "indicator",
+  "technical", "fundamental", "quant", "quantitative", "factor", "momentum", "value",
+  "growth", "dividend", "income", "portfolio", "risk", "hedge", "derivative", "option",
+  "future", "bond", "forex", "currency", "commodity", "gold", "oil", "energy", "sentiment",
+  "insider", "whale", "filing", "statement", "sector", "industry", "fund", "reit", "defi",
+  "token", "alpha", "beta", "volatility", "daily", "weekly", "monthly", "intraday",
+  "historical", "short", "ashare", "money", "wealth", "invest", "investing", "investment",
+  "investor", "capital", "asset", "credit", "debt", "yield", "rate", "company", "corporate",
+  "business", "ticker", "security", "share", "institutional", "retail", "network", "system",
+  "analytics", "intelligence", "model", "modeling", "workflow", "pipeline", "framework",
+  "dashboard", "bank", "banking", "treasury", "semiconductor", "biotech", "healthcare",
+  "tech", "memo", "thesis", "saas", "software", "edgar", "prediction", "arbitrage", "grid",
+  "power", "unit", "real", "fixed", "cash", "private", "dark", "order", "high", "small",
+  "large", "spot", "pair", "mean", "merger", "event", "clean", "nuclear", "personal", "tax",
+  "\u91d1\u878d", "\u80a1\u7968", "\u6295\u8d44", "\u5b8f\u89c2", "\u91cf\u5316", "\u57fa\u91d1",
+  "\u7814\u62a5", "\u7b56\u7565", "\u7f8e\u80a1", "\u6e2f\u80a1", "\u4e2d\u56fd", "\u5168\u7403",
+  "\u884c\u4e1a", "\u5e02\u573a", "\u8d22\u52a1", "\u6570\u636e", "\u4ea4\u6613", "\u8d44\u4ea7",
+  "\u671f\u6743", "\u671f\u8d27", "\u503a\u5238", "\u5546\u54c1", "\u5916\u6c47", "\u52a0\u5bc6",
+  "\u5206\u6790", "\u9009\u80a1", "\u667a\u80fd", "\u5f00\u6e90", "\u901a\u7528", "\u65b0\u95fb",
 ]);
 
-function isGenericBrandToken(token: string): boolean {
+function isGenericBrandToken(token: string, corpusGenericTokens?: ReadonlySet<string>): boolean {
   const lower = token.trim().toLowerCase();
   if (!lower) return true;
+  if (corpusGenericTokens?.has(lower)) return true;
   if (GENERIC_BRAND_STOP_TOKENS.has(lower)) return true;
   if (lower.length > 4 && lower.endsWith("s") && GENERIC_BRAND_STOP_TOKENS.has(lower.slice(0, -1))) {
+    return true;
+  }
+  if (lower.length > 5 && lower.endsWith("ies") && GENERIC_BRAND_STOP_TOKENS.has(`${lower.slice(0, -3)}y`)) {
     return true;
   }
   return false;
@@ -659,30 +629,122 @@ const ENV_SERVICE_PREFIX_RE =
 
 export const MAX_SINGLE_FAMILY_PER_PAGE = 2;
 
-export function deriveNameFamilyKey(doc: Pick<SearchDocumentSummary, "name">): ServiceDiversityKey | null {
-  const rawName = doc.name.trim().replace(/^[`"'[\]()]+|[`"'[\]()]+$/g, "").trim();
+function extractLeadingNameFamilyToken(rawInput: string): string | null {
+  const rawName = rawInput.trim().replace(/^[`"'[\]()]+|[`"'[\]()]+$/g, "").trim();
   if (!rawName) return null;
-  const sepMatch = /^([A-Za-z][A-Za-z0-9]{3,24})(?:[\s\-_.:/]+|\s+[—–-]\s+)(.+)$/.exec(rawName);
+  const sepMatch = /^([A-Za-z][A-Za-z0-9]{3,24})(?:[\s\-_.:/]+|\s+[\u2014\u2013-]\s+)(.+)$/.exec(rawName);
   if (sepMatch) {
-    const lead = sepMatch[1].toLowerCase();
     const rest = sepMatch[2].trim();
     const restAlpha = rest.replace(/[^A-Za-z0-9\u4e00-\u9fff]+/gu, "");
-    if (
-      !isGenericBrandToken(lead) &&
-      restAlpha.length >= 2 &&
-      !/^v?\d+(?:\.\d+)*$/i.test(rest)
-    ) {
-      return { key: lead, confidence: "brand", matchTerms: [lead] };
+    if (restAlpha.length >= 2 && !/^v?\d+(?:\.\d+)*$/i.test(rest)) {
+      return sepMatch[1].toLowerCase();
     }
   }
   const standaloneMatch = /^([A-Za-z][A-Za-z0-9]{4,24})(?:[\s\-_.]+v?\d+(?:\.\d+)*)?$/i.exec(rawName);
   if (standaloneMatch) {
-    const lead = standaloneMatch[1].toLowerCase();
-    if (!isGenericBrandToken(lead)) {
-      return { key: lead, confidence: "brand", matchTerms: [lead] };
+    return standaloneMatch[1].toLowerCase();
+  }
+  const cjkSepMatch = /^([\u4e00-\u9fff]{2,6})(?:\s*[\u00b7\u30fb\uff1a:\-\u2014\u2013/]\s*|\s+)(.+)$/u.exec(rawName);
+  if (cjkSepMatch) {
+    const rest = cjkSepMatch[2].trim();
+    const restAlpha = rest.replace(/[^A-Za-z0-9\u4e00-\u9fff]+/gu, "");
+    if (restAlpha.length >= 2 && !/^v?\d+(?:\.\d+)*$/i.test(rest)) {
+      return cjkSepMatch[1];
     }
   }
   return null;
+}
+
+function docHasStructuredBrandSignal(
+  doc: Pick<SearchDocumentSummary, "dataProviders" | "outboundHosts" | "envVars">,
+  tok: string,
+): boolean {
+  const tokenKey: Pick<ServiceDiversityKey, "key" | "matchTerms"> = { key: tok, matchTerms: [tok] };
+  for (const rawProv of doc.dataProviders ?? []) {
+    const prov = rawProv.trim();
+    if (!prov) continue;
+    const resolved = mapEnvPrefixToCanonicalProvider(prov) ?? prov;
+    const parsed = canonicalizeServiceCore(resolved);
+    const aliases = getCanonicalProviderAliases(resolved);
+    const provKey = parsed?.key ?? resolved.toLowerCase().replace(/\s+/g, " ");
+    const terms = [...new Set([...(parsed?.matchTerms ?? [provKey]), ...aliases])];
+    if (serviceKeysAlign(tokenKey, { key: provKey, matchTerms: terms })) return true;
+  }
+  for (const rawHost of doc.outboundHosts ?? []) {
+    const h = rawHost.trim();
+    if (!h) continue;
+    const p = parseRegistrableHost(h);
+    if (!p || INFRA_BASE_DOMAINS.has(p.baseDomain)) continue;
+    const mappedProv = mapHostToCanonicalProvider(h);
+    if (mappedProv) {
+      const parsed = canonicalizeServiceCore(mappedProv);
+      const aliases = getCanonicalProviderAliases(mappedProv);
+      const provKey = parsed?.key ?? mappedProv.toLowerCase().replace(/\s+/g, "");
+      const terms = [...new Set([...(parsed?.matchTerms ?? [provKey]), ...aliases, p.baseDomain])];
+      if (serviceKeysAlign(tokenKey, { key: provKey, matchTerms: terms })) return true;
+    }
+    const hostTerms = [p.baseDomain, p.sld];
+    if (p.subdomain.length >= 4 && !GENERIC_HOST_SUBDOMAINS.has(p.subdomain)) {
+      hostTerms.push(p.subdomain);
+    }
+    if (serviceKeysAlign(tokenKey, { key: p.sld.replace(/[-_]+/g, ""), matchTerms: hostTerms })) {
+      return true;
+    }
+  }
+  const tokCompact = tok.replace(/[^a-z0-9]+/g, "");
+  for (const rawEv of doc.envVars) {
+    const ev = rawEv.trim();
+    if (!ev) continue;
+    const lower = ev.toLowerCase();
+    if (GENERIC_ENV_VARS.has(lower)) continue;
+    if (tokCompact.length >= 4 && lower.replace(/[^a-z0-9]+/g, "").startsWith(tokCompact)) {
+      return true;
+    }
+    const m = ENV_SERVICE_PREFIX_RE.exec(ev);
+    if (!m) continue;
+    const mappedProv = mapEnvPrefixToCanonicalProvider(m[1]);
+    if (!mappedProv) continue;
+    const parsed = canonicalizeServiceCore(mappedProv);
+    const aliases = getCanonicalProviderAliases(mappedProv);
+    const provKey = parsed?.key ?? mappedProv.toLowerCase().replace(/\s+/g, "");
+    const terms = [...new Set([...(parsed?.matchTerms ?? [provKey]), ...aliases])];
+    if (serviceKeysAlign(tokenKey, { key: provKey, matchTerms: terms })) return true;
+  }
+  return false;
+}
+
+export function computeCorpusGenericNameTokens(
+  docs: readonly Pick<SearchDocumentSummary, "name" | "dataProviders" | "outboundHosts" | "envVars">[],
+): Set<string> {
+  const generic = new Set<string>();
+  if (docs.length < 40) return generic;
+  const stats = new Map<string, { total: number; alignedService: number }>();
+  for (const d of docs) {
+    const tok = extractLeadingNameFamilyToken(d.name);
+    if (!tok) continue;
+    const entry = stats.get(tok) ?? { total: 0, alignedService: 0 };
+    entry.total += 1;
+    if (docHasStructuredBrandSignal(d, tok)) {
+      entry.alignedService += 1;
+    }
+    stats.set(tok, entry);
+  }
+  const threshold = Math.max(15, Math.ceil(docs.length * 0.008));
+  for (const [tok, { total, alignedService }] of stats) {
+    if (total >= threshold && alignedService / total < 0.35) {
+      generic.add(tok);
+    }
+  }
+  return generic;
+}
+
+export function deriveNameFamilyKey(
+  doc: Pick<SearchDocumentSummary, "name">,
+  corpusGenericTokens?: ReadonlySet<string>,
+): ServiceDiversityKey | null {
+  const lead = extractLeadingNameFamilyToken(doc.name);
+  if (!lead || isGenericBrandToken(lead, corpusGenericTokens)) return null;
+  return { key: lead, confidence: "brand", matchTerms: [lead] };
 }
 
 export interface ServiceDiversityKey {
@@ -774,11 +836,16 @@ function serviceKeysAlign(a: Pick<ServiceDiversityKey, "key" | "matchTerms">, b:
   return false;
 }
 
-export function deriveServiceDiversityKey(
-  doc: Pick<SearchDocumentSummary, "name" | "dataProviders" | "outboundHosts" | "envVars">,
-): ServiceDiversityKey | null {
+type StructuredServiceLookup =
+  | { status: "matched"; key: ServiceDiversityKey }
+  | { status: "conflict" }
+  | { status: "none" };
+
+function deriveStructuredServiceDiversityKey(
+  doc: Pick<SearchDocumentSummary, "dataProviders" | "outboundHosts" | "envVars">,
+): StructuredServiceLookup {
   const providers = (doc.dataProviders ?? []).map((p) => p.trim()).filter(Boolean);
-  if (providers.length > 1) return null;
+  if (providers.length > 1) return { status: "conflict" };
 
   let providerCandidate: ServiceDiversityKey | null = null;
   if (providers.length === 1) {
@@ -850,7 +917,7 @@ export function deriveServiceDiversityKey(
       }
       for (const t of matchTerms) terms.add(t);
     }
-    if (mappedHostKeys.size > 1) return null;
+    if (mappedHostKeys.size > 1) return { status: "conflict" };
     if (mappedHostKeys.size === 1) {
       const [[key, terms]] = [...mappedHostKeys.entries()];
       hostCandidate = { key, confidence: "host", matchTerms: [...terms] };
@@ -881,7 +948,7 @@ export function deriveServiceDiversityKey(
       }
       terms.add(lower);
     }
-    if (envKeys.size > 1) return null;
+    if (envKeys.size > 1) return { status: "conflict" };
     if (envKeys.size === 1) {
       const [[key, terms]] = [...envKeys.entries()];
       envCandidate = { key, confidence: "env", matchTerms: [...terms] };
@@ -889,24 +956,34 @@ export function deriveServiceDiversityKey(
   }
 
   if (providerCandidate) {
-    if (hostCandidate && !serviceKeysAlign(providerCandidate, hostCandidate)) return null;
-    if (envCandidate && !serviceKeysAlign(providerCandidate, envCandidate)) return null;
+    if (hostCandidate && !serviceKeysAlign(providerCandidate, hostCandidate)) return { status: "conflict" };
+    if (envCandidate && !serviceKeysAlign(providerCandidate, envCandidate)) return { status: "conflict" };
     const mergedTerms = new Set(providerCandidate.matchTerms);
     if (hostCandidate) for (const t of hostCandidate.matchTerms) mergedTerms.add(t);
     if (envCandidate) for (const t of envCandidate.matchTerms) mergedTerms.add(t);
-    return { ...providerCandidate, matchTerms: [...mergedTerms] };
+    return { status: "matched", key: { ...providerCandidate, matchTerms: [...mergedTerms] } };
   }
   if (hostCandidate) {
-    if (envCandidate && !serviceKeysAlign(hostCandidate, envCandidate)) return null;
+    if (envCandidate && !serviceKeysAlign(hostCandidate, envCandidate)) return { status: "conflict" };
     const mergedTerms = new Set(hostCandidate.matchTerms);
     if (envCandidate) for (const t of envCandidate.matchTerms) mergedTerms.add(t);
-    return { ...hostCandidate, matchTerms: [...mergedTerms] };
+    return { status: "matched", key: { ...hostCandidate, matchTerms: [...mergedTerms] } };
   }
   if (envCandidate) {
-    return envCandidate;
+    return { status: "matched", key: envCandidate };
   }
 
-  return deriveNameFamilyKey(doc);
+  return { status: "none" };
+}
+
+export function deriveServiceDiversityKey(
+  doc: Pick<SearchDocumentSummary, "name" | "dataProviders" | "outboundHosts" | "envVars">,
+  corpusGenericTokens?: ReadonlySet<string>,
+): ServiceDiversityKey | null {
+  const structured = deriveStructuredServiceDiversityKey(doc);
+  if (structured.status === "matched") return structured.key;
+  if (structured.status === "conflict") return null;
+  return deriveNameFamilyKey(doc, corpusGenericTokens);
 }
 
 export function isServiceExplicitlyRequested(
@@ -973,6 +1050,7 @@ export function diversifySearchHitsByProvider(
   query = "",
   initialPagePrefix: readonly SearchHit[] = [],
   maxPerFamily = Math.min(maxPerProvider, MAX_SINGLE_FAMILY_PER_PAGE),
+  corpusGenericNameTokens?: ReadonlySet<string>,
 ): SearchHit[] {
   if (maxPerProvider < 1 || hits.length === 0) return [...hits];
   const effectiveMaxFamily = Math.max(1, Math.min(maxPerProvider, maxPerFamily));
@@ -987,10 +1065,10 @@ export function diversifySearchHitsByProvider(
       keysCache.set(hit.objectId, empty);
       return empty;
     }
-    const svc = deriveServiceDiversityKey(doc);
+    const svc = deriveServiceDiversityKey(doc, corpusGenericNameTokens);
     const svcRequested = Boolean(svc && query && isServiceExplicitlyRequested(query, svc));
     const provider = svc && !svcRequested ? svc.key : null;
-    const fam = deriveNameFamilyKey(doc);
+    const fam = deriveNameFamilyKey(doc, corpusGenericNameTokens);
     const famRequested = Boolean(
       fam &&
         query &&
@@ -1394,6 +1472,7 @@ export class HybridSearchEngine {
   private readonly docsById = new Map<string, SearchDocumentSummary>();
   private readonly entityTermsById = new Map<string, string[]>();
   private readonly allDocs: SearchDocumentSummary[] = [];
+  private corpusGenericNameTokens: ReadonlySet<string> = new Set();
   private readonly sessionCache = new Map<string, CachedSearchSession>();
   private readonly inFlightBuilds = new Map<string, Promise<{ session: CachedSearchSession; stage1Ms: number }>>();
   private readonly queryEmbedCache = new Map<string, { vec: Float32Array; at: number }>();
@@ -1420,6 +1499,7 @@ export class HybridSearchEngine {
       this.entityTermsById.set(d.objectId, extractDocEntityTerms(d));
       this.allDocs.push(d);
     }
+    this.corpusGenericNameTokens = computeCorpusGenericNameTokens(this.allDocs);
   }
 
   static async createAsync(
@@ -1444,6 +1524,7 @@ export class HybridSearchEngine {
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
     }
+    engine.corpusGenericNameTokens = computeCorpusGenericNameTokens(engine.allDocs);
     return engine;
   }
 
@@ -1645,8 +1726,9 @@ export class HybridSearchEngine {
 
   private hydrateStage2Window(
     candidates: readonly PoolCandidate[],
-  ): Map<string, Stage2HydratedOverlay> {
+  ): { overlays: Map<string, Stage2HydratedOverlay>; kwicSkillMdById: Map<string, string> } {
     const windowOverlays = new Map<string, Stage2HydratedOverlay>();
+    const kwicSkillMdById = new Map<string, string>();
     const leanDocs: SearchDocumentSummary[] = [];
     for (const c of candidates) {
       const doc = this.docsById.get(c.objectId);
@@ -1654,7 +1736,7 @@ export class HybridSearchEngine {
         leanDocs.push(doc);
       }
     }
-    if (leanDocs.length === 0) return windowOverlays;
+    if (leanDocs.length === 0) return { overlays: windowOverlays, kwicSkillMdById };
 
     const secCol = this.getHasSecurityStatusCol() ? "v.security_status" : "'clean' AS security_status";
     const allLeanIds = [...new Set(leanDocs.map((d) => d.objectId))];
@@ -1722,7 +1804,7 @@ export class HybridSearchEngine {
       }
     }
 
-    if (missingDocs.length === 0) return windowOverlays;
+    if (missingDocs.length === 0) return { overlays: windowOverlays, kwicSkillMdById };
 
     const objectIds = [...new Set(missingDocs.map((d) => d.objectId))];
     const placeholders = objectIds.map(() => "?").join(",");
@@ -1841,10 +1923,11 @@ export class HybridSearchEngine {
       };
       if (!hidden) {
         this.setStage2Overlay(key, overlay);
+        kwicSkillMdById.set(doc.objectId, (row.skill_md || "").slice(0, MAX_KWIC_SCAN_CHARS));
       }
       windowOverlays.set(doc.objectId, overlay);
     }
-    return windowOverlays;
+    return { overlays: windowOverlays, kwicSkillMdById };
   }
 
   private applyOverlay(
@@ -2099,7 +2182,7 @@ export class HybridSearchEngine {
       "Candidates:",
     ];
 
-    const windowOverlays = this.hydrateStage2Window(windowCandidates);
+    const { overlays: windowOverlays, kwicSkillMdById } = this.hydrateStage2Window(windowCandidates);
     const hydratedDocs = new Map<number, SearchDocumentSummary>();
     for (let i = 0; i < windowCandidates.length; i += 1) {
       const c = windowCandidates[i];
@@ -2110,12 +2193,17 @@ export class HybridSearchEngine {
       if (doc.securityStatus === "suspicious" || doc.implementationQuality === "stub_or_mock") continue;
       hydratedDocs.set(i, doc);
     }
-    const kwicSkillMdById = this.loadWindowSkillMdForKwic(
-      [...hydratedDocs.values()].map((d) => d.objectId),
-    );
+    const missingKwicIds = [...hydratedDocs.values()]
+      .map((d) => d.objectId)
+      .filter((id) => !kwicSkillMdById.has(id));
+    if (missingKwicIds.length > 0) {
+      for (const [id, md] of this.loadWindowSkillMdForKwic(missingKwicIds)) {
+        kwicSkillMdById.set(id, md);
+      }
+    }
     const questions: Record<string, DecisionQuestion> = {};
     for (const [i, doc] of hydratedDocs.entries()) {
-      const rawForKwic = kwicSkillMdById.get(doc.objectId) ?? doc.skillMdHead;
+      const rawForKwic = kwicSkillMdById.get(doc.objectId) || doc.skillMdHead;
       const existingContext = [
         doc.name,
         doc.summary,
@@ -2289,6 +2377,8 @@ export class HybridSearchEngine {
           pageSize,
           boundedQuery,
           pagePrefix,
+          Math.min(MAX_SINGLE_PROVIDER_PER_PAGE, MAX_SINGLE_FAMILY_PER_PAGE),
+          this.corpusGenericNameTokens,
         );
         activeSession.verified.splice(activeSession.servedCount, unserved.length, ...diversified);
       };

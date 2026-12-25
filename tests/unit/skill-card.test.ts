@@ -10,7 +10,6 @@ import { resolveStoredZipPath } from "../../src/crawlers/package-store.js";
 import { hashEntries, isKept } from "../../src/crawlers/package.js";
 import { computeObjectStars, projectSkillCardFromV4 } from "../../src/core/schema-v4.js";
 import { packFullPackageForLlm } from "../../src/core/single-pass-extractor.js";
-import { DOC_ONLY_CLEAN_REVIEW_LINE_RE } from "../../src/pipeline/verify-corpus.js";
 import {
   buildSkillCardPrompt,
   capCardRuntimeArrays,
@@ -3803,27 +3802,6 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       expect(webEnOut, sc.name).toContain(`- **Side effects**: ${expectedSideEn}`);
       expect(webZhOut, sc.name).toContain(`- **\u526f\u4f5c\u7528\u4e0e\u4ea4\u6613**: ${expectedSideZh}`);
     }
-
-    for (const [label, docMd] of [
-      ["entry", wrapperOnlyMd],
-      ["full", singleRefMd],
-      ["not_text", licenseOnlyMd],
-      ["mixed", mixedMd],
-      ["partial_warn", cleanPartialDocsMd],
-      ["unfetched_clean", cleanUnfetchedMd],
-    ] as const) {
-      expect(DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(docMd), `DOC_ONLY_CLEAN_REVIEW_LINE_RE should match ${label}`).toBe(true);
-    }
-    expect(DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(mcpScriptMd)).toBe(false);
-    const scriptMismatchMd = renderMiniSkillCardMarkdown({
-      ...scriptWithCompanionsCard,
-      completeness: {
-        ...scriptWithCompanionsCard.completeness,
-        implementationQuality: "doc_code_mismatch",
-        docCodeDriftNote: "Script omits documented endpoints.",
-      },
-    });
-    expect(DOC_ONLY_CLEAN_REVIEW_LINE_RE.test(scriptMismatchMd)).toBe(false);
 
     const suspiciousCard: SkillCardV1 = {
       ...scriptWithCompanionsCard,

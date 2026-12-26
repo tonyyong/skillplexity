@@ -51,6 +51,7 @@ import {
   MAX_SECURITY_NOTE_CHARS,
   MAX_SUMMARY_CHARS,
   mergeNullableStars,
+  normalizeLicense,
   readPackageAuditFromZip,
   readPreStripEvidenceFromZip,
   resolvePackageZipFile,
@@ -1294,7 +1295,7 @@ export async function syncIncrementalObjects(opts: {
             author: resolveSourceAuthor(s, v.skill),
             downloads: s.githubMeta?.downloads ?? 0,
             stars: s.githubMeta?.stars ?? null,
-            license: s.githubMeta?.license ?? null,
+            license: normalizeLicense(s.githubMeta?.license),
             fetchedAt: toUtcIsoTimestamp(s.crawledAt),
           }));
           const combinedSources = [
@@ -2913,7 +2914,7 @@ export async function syncIncrementalObjects(opts: {
               typeof s.githubMeta?.stars === "number" && Number.isFinite(s.githubMeta.stars) && s.githubMeta.stars >= 0
                 ? s.githubMeta.stars
                 : null;
-            const license = s.githubMeta?.license ?? null;
+            const license = normalizeLicense(s.githubMeta?.license);
             const fetchedAt = toUtcIsoTimestamp(s.crawledAt);
             const fetchedTs = parseCrawlTimestampMs(s.crawledAt);
             if (shPair) {

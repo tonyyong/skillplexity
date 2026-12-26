@@ -20,6 +20,7 @@ import {
   NODE_MODULES_SCRIPT_EXTS,
 } from "../package.js";
 import { persistZip } from "../package-store.js";
+import { normalizeLicense } from "../../core/skill-card.js";
 import type { RawSkill, FingerprintedSkill, Platform, CanonicalSkill, GitHubMeta } from "../../identity/types.js";
 
 const BASE = "https://modelscope.cn";
@@ -347,7 +348,7 @@ async function main() {
         summary: it.Description || it.DescriptionEn || "",
         downloads: it.DownloadCount ?? null,
         stars: it.Likes ?? 0,
-        license: it.License || null,
+        license: normalizeLicense(it.License),
         sourceUrl: it.SourceURL || null,
         tags: Array.isArray(it.Tags) ? it.Tags : [],
         createdIso: resolveModelscopePublishedIso(null, it.GmtCreate),
@@ -420,7 +421,7 @@ async function main() {
         createdAt: (md.createdIso as string) ?? null,
         pushedAt: (md.publishedIso as string) ?? null,
         updatedAt: (md.publishedIso as string) ?? null,
-        license: (md.license as string) || null,
+        license: normalizeLicense(md.license as string | null | undefined),
         language: null,
         sizeKb: 0,
         defaultBranch: "master",

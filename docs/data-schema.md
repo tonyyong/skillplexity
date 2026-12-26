@@ -119,7 +119,7 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | `author` | `TEXT NOT NULL` | `<= 120` chars | Listing publisher handle. | `"24mlight"` |
 | `downloads` | `INTEGER NOT NULL` | Int (`>= 0`) | Platform-reported download count for this listing (`0` when unsupported). | `0` |
 | `stars` | `INTEGER` | Int (`>= 0` or `NULL`) | Platform-reported stars/likes for this listing. | `104` |
-| `license` | `TEXT` | `<= 40` chars (or `NULL`) | SPDX or declared license identifier when available. | `"MIT"` |
+| `license` | `TEXT` | `<= 40` chars (or `NULL`) | SPDX or declared license identifier when available; placeholder values (`NOASSERTION`, `None`, `Unknown`, `Other`, etc.) are normalized to `NULL` via `normalizeLicense()`. | `"MIT"` |
 | `fetched_at` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) | Timestamp when metadata was last fetched. | `"2026-12-18T00:00:00Z"` |
 
 ### 2.4 Auxiliary Tables (5 Tables)

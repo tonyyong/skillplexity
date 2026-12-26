@@ -247,6 +247,9 @@ export const DEFAULT_SEARCH_CONFIG: HybridSearchConfig = {
   maxQueryChars: 300,
 };
 
+const EMPTY_WINDOW_EXPAND_FLOOR = 0.4;
+const MAX_NEAR_MATCHES = 5;
+
 const CJK_RUN_RE = /[\u4e00-\u9fff]+/gu;
 
 export function tokenizeForFts(text: string): string {
@@ -2280,7 +2283,7 @@ export class HybridSearchEngine {
     nearMatches.sort((a, b) => this.compareHits(a, b, queryLang));
     return {
       survivors,
-      nearMatches: nearMatches.slice(0, 5),
+      nearMatches: nearMatches.slice(0, MAX_NEAR_MATCHES),
       survivorOverlays,
       latencyMs: res.latencyMs,
       inputTokens: res.usage.total_input_tokens,
@@ -2403,11 +2406,33 @@ export class HybridSearchEngine {
 
         if (verifiedWin.survivors.length === 0) {
           if (activeSession.verified.length === 0 && verifiedWin.nearMatches.length > 0) {
-            activeSession.nearMatches = verifiedWin.nearMatches;
+            const merged = new Map<string, SearchHit>();
+            for (const existing of activeSession.nearMatches) {
+              merged.set(existing.objectId, existing);
+            }
+            for (const candidate of verifiedWin.nearMatches) {
+              const prev = merged.get(candidate.objectId);
+              if (!prev || candidate.likelihood > prev.likelihood) {
+                merged.set(candidate.objectId, candidate);
+              }
+            }
+            activeSession.nearMatches = [...merged.values()]
+              .sort((a, b) => this.compareHits(a, b, activeSession.queryLang))
+              .slice(0, MAX_NEAR_MATCHES);
           }
+          const bestNearLikelihood = activeSession.nearMatches.reduce(
+            (max, h) => Math.max(max, h.likelihood),
+            0,
+          );
+          const shouldProbeEmptyNext =
+            activeSession.verified.length === 0 &&
+            decisionCalls === 1 &&
+            decisionCalls < this.config.maxDecisionCallsPerSearch &&
+            bestNearLikelihood >= EMPTY_WINDOW_EXPAND_FLOOR &&
+            activeSession.nextWindowOffset < activeSession.pool.length;
           if (
-            activeSession.verified.length === 0 ||
             decisionCalls >= 2 ||
+            (activeSession.verified.length === 0 && !shouldProbeEmptyNext) ||
             activeSession.verified.length >= Math.min(3, neededEnd) ||
             activeSession.nextWindowOffset >= activeSession.pool.length
           ) {

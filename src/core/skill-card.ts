@@ -5360,6 +5360,25 @@ function formatDataSources(card: SkillCardV1, totalOutboundHosts?: number): stri
   return null;
 }
 
+const PLACEHOLDER_LICENSE_VALUES = new Set([
+  "noassertion",
+  "none",
+  "unknown",
+  "other",
+  "n/a",
+  "na",
+  "unspecified",
+  "null",
+]);
+
+export function normalizeLicense(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (PLACEHOLDER_LICENSE_VALUES.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+
 function sanitizeInlineMeta(raw: string | null | undefined, maxLen = 80): string | null {
   if (!raw) return null;
   const cleaned = sanitizeCardText(raw, maxLen)
@@ -5585,7 +5604,7 @@ export function renderMiniSkillCardMarkdown(card: SkillCardV1, meta?: MiniSkillC
 
   const infoParts: string[] = [];
   const safeVersion = sanitizeInlineMeta(meta?.versionLabel, 40);
-  const safeLicense = sanitizeInlineMeta(meta?.license, 40);
+  const safeLicense = sanitizeInlineMeta(normalizeLicense(meta?.license), 40);
   const safeAuthor = sanitizeInlineMeta(meta?.author, 80);
   if (safeVersion) infoParts.push(`version ${safeVersion}`);
   if (safeLicense) infoParts.push(`license ${safeLicense}`);

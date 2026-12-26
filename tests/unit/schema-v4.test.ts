@@ -65,7 +65,7 @@ import {
   matchDeterministicObject,
   normalizeUrlKey,
 } from "../../src/core/version-resolver.js";
-import { hasPersistedPackage, persistZip } from "../../src/crawlers/package-store.js";
+import { flushPackageVerifyCache, hasPersistedPackage, persistZip } from "../../src/crawlers/package-store.js";
 import { hashEntries } from "../../src/crawlers/package.js";
 import { auditV3Db } from "../../src/pipeline/audit-db.js";
 import { exportPublicIndexDb } from "../../src/pipeline/export-public-db.js";
@@ -6768,6 +6768,58 @@ describe("Clean-Slate v4 schema, embedding document, real-time projection, and M
     } finally {
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+  it("caches successful legacy package verification across runs and invalidates it on any file change", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skp-verify-cache-"));
+    const pkgDir = path.join(tmp, "packages");
+    const runtimeDir = path.join(tmp, "runtime");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const prevPkg = process.env.SKILL_PACKAGES_DIR;
+    const prevRuntime = process.env.SKILLPLEXITY_RUNTIME_DIR;
+    process.env.SKILL_PACKAGES_DIR = pkgDir;
+    process.env.SKILLPLEXITY_RUNTIME_DIR = runtimeDir;
+    try {
+      const mdBytes = strToU8("# Cache Skill\nAnalyzes public equity filings.\n");
+      const hashed = hashEntries({ "SKILL.md": mdBytes });
+      const zipBuf = Buffer.from(zipSync({ "SKILL.md": mdBytes }, { level: 0 }));
+      const zipAbs = path.join(pkgDir, "legacy-cache.zip");
+      fs.writeFileSync(zipAbs, zipBuf);
+      const skill = {
+        package: { zipPath: "packages/legacy-cache.zip", rootDir: "", files: [{ path: "SKILL.md", size: mdBytes.byteLength }] },
+        provenance: {
+          sources: [
+            { platform: "github", url: "https://github.com/alice/cache", skillMdSha256: hashed.skillMdSha256, packageSha: hashed.packageHash },
+          ],
+        },
+      };
+      expect(hasPersistedPackage(skill as never)).toBe(true);
+      flushPackageVerifyCache();
+      const cacheFile = path.join(runtimeDir, "package-verify-cache.json");
+      const stored = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as { version: number; entries: Record<string, unknown> };
+      expect(stored.version).toBe(1);
+      expect(Object.keys(stored.entries)).toHaveLength(1);
+      expect(hasPersistedPackage(skill as never)).toBe(true);
+
+      const tampered = Buffer.from(zipBuf);
+      const idx = tampered.indexOf(Buffer.from("equity"));
+      expect(idx).toBeGreaterThan(0);
+      tampered[idx] = tampered[idx] ^ 0x01;
+      fs.writeFileSync(zipAbs, tampered);
+      const future = new Date(Date.now() + 60_000);
+      fs.utimesSync(zipAbs, future, future);
+      expect(hasPersistedPackage(skill as never)).toBe(false);
+
+      fs.writeFileSync(zipAbs, zipBuf);
+      fs.utimesSync(zipAbs, future, future);
+      const otherSkill = { ...skill, provenance: { sources: [{ ...skill.provenance.sources[0], packageSha: "0".repeat(64) }] } };
+      expect(hasPersistedPackage(otherSkill as never)).toBe(false);
+    } finally {
+      if (prevPkg === undefined) delete process.env.SKILL_PACKAGES_DIR;
+      else process.env.SKILL_PACKAGES_DIR = prevPkg;
+      if (prevRuntime === undefined) delete process.env.SKILLPLEXITY_RUNTIME_DIR;
+      else process.env.SKILLPLEXITY_RUNTIME_DIR = prevRuntime;
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

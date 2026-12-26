@@ -1470,4 +1470,69 @@ describe("cross-platform version resolution", () => {
     demoDb.close();
     memDb.close();
   });
+
+  it("excludes suspicious and stub_or_mock docs from Stage-1 FTS5 without joining object_versions and reports stage1 splits", async () => {
+    const ftsDb = new DatabaseSync(":memory:");
+    ftsDb.exec(`
+      CREATE VIRTUAL TABLE objects_fts USING fts5(
+        object_id UNINDEXED,
+        name,
+        summary,
+        capabilities,
+        expected_input,
+        env_vars,
+        skill_md,
+        tokenize = 'unicode61 tokenchars ''_'''
+      );
+    `);
+    const ins = ftsDb.prepare(
+      "INSERT INTO objects_fts (object_id, name, summary, capabilities, expected_input, env_vars, skill_md) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    ins.run("obj:clean", "Clean Quant Tool", "alpha factor research", "", "", "", "UNIQUE_FTS_TOKEN");
+    ins.run("obj:sus", "Sus Quant Tool", "alpha factor research", "", "", "", "UNIQUE_FTS_TOKEN");
+    ins.run("obj:stub", "Stub Quant Tool", "alpha factor research", "", "", "", "UNIQUE_FTS_TOKEN");
+
+    const zeroVec = quantizeInt8(l2Normalize(Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0))));
+    const queryVec = l2Normalize(Array.from({ length: 768 }, (_, i) => (i === 1 ? 1 : 0)));
+    const mkDoc = (id: string, securityStatus: string, implementationQuality: string) => ({
+      objectId: id,
+      name: id,
+      summary: "alpha",
+      executionMode: "runnable_script",
+      accessTier: "free",
+      language: "en",
+      lastUpdated: "2026-12-01T00:00:00Z",
+      markets: ["US"],
+      assetClasses: ["stock"],
+      tags: [],
+      envVars: [],
+      downloads: 10,
+      stars: 10,
+      securityStatus,
+      implementationQuality,
+      skillMdHead: "",
+      embedding: zeroVec,
+    });
+    const docs = [
+      mkDoc("obj:clean", "clean", "code_implementation"),
+      mkDoc("obj:sus", "suspicious", "code_implementation"),
+      mkDoc("obj:stub", "clean", "stub_or_mock"),
+    ];
+    const client = {
+      embedText: async () => queryVec,
+      decide: async (_p: string, q: Record<string, unknown>) => {
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(q)) answers[k] = { type: "noul", noul: 0.9, confidence: 0.9 };
+        return { answers, latencyMs: 1, usage: { total_input_tokens: 10, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+    const eng = new HybridSearchEngine(ftsDb, client, docs, { windowSize: 10 });
+    const res = await eng.search("UNIQUE_FTS_TOKEN", {}, { page: 1, pageSize: 5 });
+    expect(res.items.map((h) => h.objectId)).toEqual(["obj:clean"]);
+    expect(typeof res.stage1EmbedMs).toBe("number");
+    expect(typeof res.stage1FtsMs).toBe("number");
+    expect((res.stage1EmbedMs ?? -1) >= 0).toBe(true);
+    expect((res.stage1FtsMs ?? -1) >= 0).toBe(true);
+    ftsDb.close();
+  });
 });

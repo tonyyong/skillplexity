@@ -18,7 +18,8 @@ import {
   searchV3FtsPage,
   type V3ObjectCard,
 } from "../core/db.js";
-import { GeminiV3Client } from "../core/gemini-client.js";
+import { formatEmbeddingQuery, GeminiV3Client } from "../core/gemini-client.js";
+import { loadSearchWarmupSnapshot } from "../core/search-warmup.js";
 import { extractFrontmatterSignals } from "../core/version-resolver.js";
 import {
   computeObjectStars,
@@ -614,6 +615,7 @@ interface QuerySearchExecution {
   warmupDbMs?: number;
   warmupMapMs?: number;
   warmupEngineMs?: number;
+  warmupSource?: "snapshot" | "sqlite";
 }
 
 const ALLOWED_INSTALL_QUERY_KEYS = new Set(["versionId", "agent"]);
@@ -704,10 +706,12 @@ export function createV3App(opts: V3AppOptions = {}): {
     warmupDbMs: number;
     warmupMapMs: number;
     warmupEngineMs: number;
+    warmupSource: "snapshot" | "sqlite";
   };
   let engineState: { dataVersion: number; engine: HybridSearchEngine } | null = null;
   let engineBuildPromise: Promise<{ dataVersion: number; engine: HybridSearchEngine; warmupStats: SearchWarmupStats } | null> | null = null;
   let engineBuildDataVersion: number | null = null;
+  const inFlightPreEmbeds = new Map<string, Promise<Float32Array>>();
   const getDbDataVersion = (): number =>
     (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
   const getExistingEngineForCurrentVersion = (): HybridSearchEngine | null => {
@@ -764,14 +768,23 @@ export function createV3App(opts: V3AppOptions = {}): {
           const tWarmStart = Date.now();
           let warmupDbMs = 0;
           let warmupMapMs = 0;
-          const docs = await loadV3SearchDocumentsChunked(db, {
-            lean: true,
-            chunkSize: 500,
-            onStats: (st) => {
-              warmupDbMs = st.dbReadMs;
-              warmupMapMs = st.mapMs;
-            },
-          });
+          let warmupSource: "snapshot" | "sqlite" = "sqlite";
+          const snap = loadSearchWarmupSnapshot(db, dbPath);
+          const docs = snap
+            ? (() => {
+                warmupSource = "snapshot";
+                warmupDbMs = snap.readMs;
+                warmupMapMs = snap.parseMs;
+                return snap.docs;
+              })()
+            : await loadV3SearchDocumentsChunked(db, {
+                lean: true,
+                chunkSize: 500,
+                onStats: (st) => {
+                  warmupDbMs = st.dbReadMs;
+                  warmupMapMs = st.mapMs;
+                },
+              });
           const tEngStart = Date.now();
           const built = await HybridSearchEngine.createAsync(db, client, docs, {}, 500);
           const warmupEngineMs = Date.now() - tEngStart;
@@ -785,6 +798,7 @@ export function createV3App(opts: V3AppOptions = {}): {
             warmupDbMs,
             warmupMapMs,
             warmupEngineMs,
+            warmupSource,
           };
           const published = { dataVersion: targetVersion, engine: built, warmupStats };
           engineState = { dataVersion: targetVersion, engine: built };
@@ -1031,13 +1045,37 @@ export function createV3App(opts: V3AppOptions = {}): {
         fallbackReason = "budget_limited";
       } else {
         try {
-          const builtOrExisting = existingEngine
-            ? { engine: existingEngine }
-            : await getOrBuildSearchEngine(signal);
+          let precomputedQueryVec: Float32Array | undefined;
+          let builtOrExisting: { engine: HybridSearchEngine; warmupStats?: SearchWarmupStats } | null;
+          if (existingEngine) {
+            builtOrExisting = { engine: existingEngine };
+          } else {
+            const embedKey = q.toLowerCase();
+            let preEmbedPromise = inFlightPreEmbeds.get(embedKey);
+            if (!preEmbedPromise) {
+              const started = client.embedText(formatEmbeddingQuery(q), 768);
+              started.catch(() => undefined);
+              const tracked = started.finally(() => {
+                if (inFlightPreEmbeds.get(embedKey) === tracked) {
+                  inFlightPreEmbeds.delete(embedKey);
+                }
+              });
+              inFlightPreEmbeds.set(embedKey, tracked);
+              preEmbedPromise = tracked;
+            }
+            builtOrExisting = await getOrBuildSearchEngine(signal);
+            if (builtOrExisting?.engine) {
+              precomputedQueryVec = await awaitWithAbort(preEmbedPromise, signal);
+            }
+          }
           const activeEngine = builtOrExisting?.engine ?? null;
           const warmupStats = builtOrExisting?.warmupStats;
           if (activeEngine) {
-            const sr = await activeEngine.search(q, filters, { page, pageSize: limit });
+            const sr = await activeEngine.search(q, filters, {
+              page,
+              pageSize: limit,
+              ...(precomputedQueryVec ? { precomputedQueryVec } : {}),
+            });
             const cards = hydrateV3CardsByIds(
               db,
               sr.items.map((h) => h.objectId),
@@ -1287,6 +1325,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         ...(out.warmupDbMs !== undefined ? { warmupDbMs: out.warmupDbMs } : {}),
         ...(out.warmupMapMs !== undefined ? { warmupMapMs: out.warmupMapMs } : {}),
         ...(out.warmupEngineMs !== undefined ? { warmupEngineMs: out.warmupEngineMs } : {}),
+        ...(out.warmupSource !== undefined ? { warmupSource: out.warmupSource } : {}),
         ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
         ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
         ...(out.reason ? { reason: out.reason } : {}),
@@ -2155,6 +2194,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         ...(out.warmupDbMs !== undefined ? { warmupDbMs: out.warmupDbMs } : {}),
         ...(out.warmupMapMs !== undefined ? { warmupMapMs: out.warmupMapMs } : {}),
         ...(out.warmupEngineMs !== undefined ? { warmupEngineMs: out.warmupEngineMs } : {}),
+        ...(out.warmupSource !== undefined ? { warmupSource: out.warmupSource } : {}),
         ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
         ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
       };

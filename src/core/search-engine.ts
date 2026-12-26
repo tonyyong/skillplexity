@@ -2036,10 +2036,25 @@ export class HybridSearchEngine {
     return allowed;
   }
 
-  private async buildPool(query: string, filters: SearchFilters): Promise<{ pool: PoolCandidate[]; stage1Ms: number }> {
+  private async buildPool(
+    query: string,
+    filters: SearchFilters,
+    precomputedQueryVec?: Float32Array,
+  ): Promise<{ pool: PoolCandidate[]; stage1Ms: number }> {
     const t0 = Date.now();
     const allowed = this.getAllowedIds(filters);
-    const queryVec = await this.getQueryEmbedding(query);
+    let queryVec: Float32Array;
+    if (precomputedQueryVec) {
+      const key = query.trim().toLowerCase();
+      if (this.queryEmbedCache.size >= this.config.maxCacheEntries) {
+        const oldest = this.queryEmbedCache.keys().next().value;
+        if (oldest !== undefined) this.queryEmbedCache.delete(oldest);
+      }
+      this.queryEmbedCache.set(key, { vec: precomputedQueryVec, at: Date.now() });
+      queryVec = precomputedQueryVec;
+    } else {
+      queryVec = await this.getQueryEmbedding(query);
+    }
     const queryLower = query.trim().toLowerCase().replace(/\s+/g, " ");
     const ftsRanks = this.queryStage1FtsRanks(query, allowed);
 
@@ -2304,7 +2319,7 @@ export class HybridSearchEngine {
   async search(
     query: string,
     filters: SearchFilters = {},
-    opts: { page?: number; pageSize?: number } = {},
+    opts: { page?: number; pageSize?: number; precomputedQueryVec?: Float32Array } = {},
   ): Promise<SearchPageResult> {
     const boundedQuery = query.trim().slice(0, this.config.maxQueryChars);
     const page = Math.max(1, Math.min(this.config.maxPage, opts.page ?? 1));
@@ -2323,7 +2338,7 @@ export class HybridSearchEngine {
       let pending = this.inFlightBuilds.get(key);
       if (!pending) {
         pending = (async () => {
-          const built = await this.buildPool(boundedQuery, filters);
+          const built = await this.buildPool(boundedQuery, filters, opts.precomputedQueryVec);
           const created: CachedSearchSession = {
             createdAt: Date.now(),
             queryLang: detectQueryLanguage(boundedQuery),

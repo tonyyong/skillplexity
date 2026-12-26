@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { DEMO_DB_PATH, loadV3SearchDocuments } from "../../src/core/db.js";
+import { DEMO_DB_PATH, loadV3SearchDocuments, loadV3SearchDocumentsChunked } from "../../src/core/db.js";
 import { isInvestmentRelevant } from "../../src/crawlers/relevance.js";
 import { extractEnvVarNames } from "../../src/core/package-extract.js";
 import {
@@ -1374,6 +1374,100 @@ describe("cross-platform version resolution", () => {
     expect(matchedP1.abstained).toBe(false);
     expect(matchedP1.nearMatches).toBeUndefined();
 
+    memDb.close();
+  });
+
+  it("expands empty window 1 only when a near match meets the expansion floor and preserves best nearMatches", async () => {
+    const memDb = new DatabaseSync(":memory:");
+    const vec = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.sin(i * 0.17 + 0.3)));
+    const qVec = quantizeInt8(vec);
+    const makeDoc = (id: string, name: string) => ({
+      objectId: id,
+      name,
+      summary: `${name} skill`,
+      executionMode: "runnable_script",
+      accessTier: "free",
+      language: "en",
+      lastUpdated: "2026-12-01T00:00:00Z",
+      markets: ["US"],
+      assetClasses: ["stock"],
+      tags: [],
+      envVars: [],
+      downloads: 10,
+      stars: 10,
+      skillMdHead: name,
+      embedding: qVec,
+    });
+    const docs = [makeDoc("obj:w1a", "First Win A"), makeDoc("obj:w1b", "First Win B"), makeDoc("obj:w2a", "Second Win A")];
+
+    let offTopicCalls = 0;
+    const offTopicClient = {
+      embedText: () => Promise.resolve(vec),
+      decide: async (_p: string, q: Record<string, unknown>) => {
+        offTopicCalls += 1;
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(q)) answers[k] = { type: "noul", noul: 0.25, confidence: 0.8 };
+        return { answers, latencyMs: 2, usage: { total_input_tokens: 10, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+    const offEng = new HybridSearchEngine(memDb, offTopicClient, docs, { windowSize: 2 });
+    const offRes = await offEng.search("unrelated video benchmark", {}, { page: 1, pageSize: 5 });
+    expect(offTopicCalls).toBe(1);
+    expect(offRes.abstained).toBe(true);
+    expect(offRes.decisionCalls).toBe(1);
+
+    let recoverCalls = 0;
+    const recoverClient = {
+      embedText: () => Promise.resolve(vec),
+      decide: async (_p: string, q: Record<string, unknown>) => {
+        recoverCalls += 1;
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(q)) {
+          answers[k] = { type: "noul", noul: recoverCalls === 1 ? 0.48 : 0.82, confidence: 0.85 };
+        }
+        return { answers, latencyMs: 2, usage: { total_input_tokens: 15, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+    const recoverEng = new HybridSearchEngine(memDb, recoverClient, docs, { windowSize: 2 });
+    const recRes = await recoverEng.search("china internet gaming ad revenue", {}, { page: 1, pageSize: 5 });
+    expect(recoverCalls).toBe(2);
+    expect(recRes.abstained).toBe(false);
+    expect(recRes.decisionCalls).toBe(2);
+    expect(recRes.items.map((h) => h.objectId)).toEqual(["obj:w2a"]);
+
+    let bothEmptyCalls = 0;
+    const bothEmptyClient = {
+      embedText: () => Promise.resolve(vec),
+      decide: async (_p: string, q: Record<string, unknown>) => {
+        bothEmptyCalls += 1;
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(q)) {
+          answers[k] = { type: "noul", noul: bothEmptyCalls === 1 ? 0.51 : 0.12, confidence: 0.8 };
+        }
+        return { answers, latencyMs: 2, usage: { total_input_tokens: 15, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+    const bothEmptyEng = new HybridSearchEngine(memDb, bothEmptyClient, docs, { windowSize: 2 });
+    const emptyRes = await bothEmptyEng.search("broad theme query", {}, { page: 1, pageSize: 5 });
+    expect(bothEmptyCalls).toBe(2);
+    expect(emptyRes.abstained).toBe(true);
+    expect(emptyRes.nearMatches?.length).toBeGreaterThanOrEqual(2);
+    expect(emptyRes.nearMatches?.[0].likelihood).toBe(0.51);
+
+    const demoDb = new DatabaseSync(DEMO_DB_PATH, { readOnly: true });
+    const capturedStats: { dbReadMs: number; mapMs: number; docsCount: number }[] = [];
+    const loadedDocs = await loadV3SearchDocumentsChunked(demoDb, {
+      lean: true,
+      chunkSize: 500,
+      onStats: (st) => {
+        capturedStats.push(st);
+      },
+    });
+    expect(capturedStats).toHaveLength(1);
+    expect(capturedStats[0].docsCount).toBe(loadedDocs.length);
+    expect(capturedStats[0].dbReadMs).toBeGreaterThanOrEqual(0);
+    expect(capturedStats[0].mapMs).toBeGreaterThanOrEqual(0);
+    demoDb.close();
     memDb.close();
   });
 });

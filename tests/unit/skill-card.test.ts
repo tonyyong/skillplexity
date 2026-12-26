@@ -28,6 +28,7 @@ import {
   isNonLogicBoilerplateScript,
   isValidSkillCardV1,
   normalizeDataProviders,
+  normalizeLicense,
   readPackageAuditFromZip,
   readPackageTextEntriesFromZip,
   readPreStripEvidenceFromZip,
@@ -3978,6 +3979,40 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
       },
     ]);
     expect(nonHiddenPersistSignals).not.toContain("hidden_scheduled_persistence");
+  });
+
+  it("normalizes placeholder license values to null and omits them from rendered cards", () => {
+    for (const raw of ["NOASSERTION", "noassertion", "Other", "other", "None", "unknown", "N/A", "unspecified", "  "]) {
+      expect(normalizeLicense(raw)).toBeNull();
+    }
+    expect(normalizeLicense("MIT")).toBe("MIT");
+    expect(normalizeLicense(" Apache-2.0 ")).toBe("Apache-2.0");
+
+    const { staticFacts } = extractStaticFacts({
+      name: "License Filter Test",
+      language: "en",
+      skillMd: "# License Filter Test\nAnalyzes filings.",
+      zipEntries: [{ rel: "SKILL.md", size: 40, text: "# License Filter Test\nAnalyzes filings." }],
+    });
+    const baseCard = compileSkillCardV1(staticFacts, null, {
+      objectId: "obj:lictest",
+      versionId: "ver:lictest",
+      name: "License Filter Test",
+      language: "en",
+      summaryFallback: "Analyzes filings.",
+      indexedAt: "2026-12-26T00:00:00Z",
+      accessTier: "free",
+      markets: ["US"],
+      assetClasses: ["stock"],
+      investmentPhilosophy: ["Neutral"],
+      installReadiness: "direct_git",
+      installMethods: [],
+    });
+    const mdNoAssert = renderMiniSkillCardMarkdown(baseCard, { license: "NOASSERTION", author: "alice" });
+    expect(mdNoAssert).not.toContain("NOASSERTION");
+    expect(mdNoAssert).not.toContain("license ");
+    const mdMit = renderMiniSkillCardMarkdown(baseCard, { license: "MIT", author: "alice" });
+    expect(mdMit).toContain("license MIT");
   });
 });
 

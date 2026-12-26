@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it, vi } from "vitest";
 import { HybridSearchEngine } from "../../src/core/search-engine.js";
+import { DEMO_DB_PATH } from "../../src/core/db.js";
+import { l2Normalize, type DecisionAnswer, type GeminiV3Client } from "../../src/core/gemini-client.js";
 import { createV3App } from "../../src/server/api.js";
 import {
   classifyClient,
@@ -1367,5 +1369,63 @@ describe("structured access telemetry and event logging", () => {
     ).toEqual({ client: "mcp-client" });
     expect(classifyClient("Google", "mcp")).toEqual({ client: "mcp-client" });
     expect(classifyClient("Google", "api")).toEqual({ client: "other" });
+  });
+
+  it("emits cold-start warmup split timings only when building the hybrid index and keeps them out of client payloads", async () => {
+    const events: TelemetryRecord[] = [];
+    const vec = l2Normalize(Array.from({ length: 768 }, (_, i) => Math.sin(i * 0.11)));
+    const fakeClient = {
+      embedText: () => Promise.resolve(vec),
+      decide: async (_p: string, q: Record<string, unknown>) => {
+        const answers: Record<string, DecisionAnswer> = {};
+        for (const k of Object.keys(q)) answers[k] = { type: "noul", noul: 0.9, confidence: 0.9 };
+        return { answers, latencyMs: 1, usage: { total_input_tokens: 10, total_output_tokens: 0 } };
+      },
+    } as unknown as GeminiV3Client;
+    const { app, db } = createV3App({
+      dbPath: DEMO_DB_PATH,
+      geminiClient: fakeClient,
+      enableLogger: false,
+      telemetrySink: (rec) => events.push(rec),
+    });
+    try {
+      const rpcCall = (id: number, query: string) =>
+        app.request(
+          new Request("http://localhost/mcp", {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              method: "tools/call",
+              params: { name: "search_skills", arguments: { query, limit: 3 } },
+            }),
+          }),
+        );
+      const r1 = await rpcCall(1, "stock screener");
+      expect(r1.status).toBe(200);
+      const body1 = (await r1.json()) as { result: { content: { text: string }[] } };
+      const payload1 = JSON.parse(body1.result.content[0].text) as Record<string, unknown>;
+      expect(payload1.warmupMs).toBeUndefined();
+      expect(payload1.warmupDbMs).toBeUndefined();
+      const ev1 = events.find((e) => e.event === "mcp_search");
+      expect(ev1).toBeDefined();
+      expect(typeof ev1?.warmupMs).toBe("number");
+      expect(typeof ev1?.warmupDbMs).toBe("number");
+      expect(typeof ev1?.warmupMapMs).toBe("number");
+      expect(typeof ev1?.warmupEngineMs).toBe("number");
+      expect((ev1?.warmupMs as number) >= 0).toBe(true);
+
+      const r2 = await rpcCall(2, "earnings valuation");
+      expect(r2.status).toBe(200);
+      const searchEvents = events.filter((e) => e.event === "mcp_search");
+      expect(searchEvents).toHaveLength(2);
+      expect(searchEvents[1].warmupMs).toBeUndefined();
+      expect(searchEvents[1].warmupDbMs).toBeUndefined();
+      expect(searchEvents[1].warmupMapMs).toBeUndefined();
+      expect(searchEvents[1].warmupEngineMs).toBeUndefined();
+    } finally {
+      db.close();
+    }
   });
 });

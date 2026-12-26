@@ -6,6 +6,7 @@ import type { SlidingWindowRateLimiter } from "./rate-limit.js";
 import {
   BENCHMARK_MIRROR_RE,
   expandSkillHubExclusionAliases,
+  normalizeLicense,
   SUPPORTED_AGENTS,
   type TargetAgent,
 } from "../core/skill-card.js";
@@ -770,9 +771,9 @@ export class InstallResolver {
       .all(obj.object_id, version.version_id) as unknown as VersionSourceRow[];
 
     const excludedUrls = this.loadTakedownExcludedUrls(db);
-    const sources = rawSources.filter(
-      (s) => s.version_id === version.version_id && !isUrlExcluded(s.url, excludedUrls),
-    );
+    const sources = rawSources
+      .filter((s) => s.version_id === version.version_id && !isUrlExcluded(s.url, excludedUrls))
+      .map((s) => ({ ...s, license: normalizeLicense(s.license) }));
 
     return { ok: true, obj, version, sources };
   }
@@ -988,7 +989,7 @@ export class InstallResolver {
           provider: "github",
           publisher: cached.publisher ?? parsed.owner,
           sourceUrl: cached.sourceUrl,
-          license: cached.license ?? src.license ?? null,
+          license: normalizeLicense(cached.license) ?? src.license ?? null,
           checkedAt: cached.checkedAt,
           argv: ["npx", "skills", "add", cached.sourceUrl, "-a", agent],
           sortKey: cached.sourceUrl,
@@ -1276,7 +1277,7 @@ export class InstallResolver {
           provider: "clawhub",
           publisher: cachedOwner,
           sourceUrl: cached.sourceUrl,
-          license: cached.license ?? src.license ?? null,
+          license: normalizeLicense(cached.license) ?? src.license ?? null,
           checkedAt: cached.checkedAt,
           argv: ["openclaw", "skills", "install", `@${cachedOwner}/${cachedSlug}`, "--version", verLabel],
           sortKey: cached.sourceUrl,
@@ -1514,7 +1515,7 @@ export class InstallResolver {
         },
       };
     }
-    const remoteLicense = typeof skillObj?.license === "string" && skillObj.license.trim() ? skillObj.license.trim() : null;
+    const remoteLicense = normalizeLicense(typeof skillObj?.license === "string" ? skillObj.license : null);
     const resolvedLicense = remoteLicense ?? src.license ?? null;
     this.setPositiveCache(cacheKey, {
       cachedAt: this.now(),

@@ -1717,31 +1717,48 @@ export function loadV4SearchDocuments(
   return out;
 }
 
+export interface V4SearchLoadStats {
+  dbReadMs: number;
+  mapMs: number;
+  docsCount: number;
+}
+
 export async function loadV4SearchDocumentsChunked(
   db: DatabaseSync,
-  opts?: { lean?: boolean; chunkSize?: number },
+  opts?: { lean?: boolean; chunkSize?: number; onStats?: (stats: V4SearchLoadStats) => void },
 ): Promise<SearchDocumentSummary[]> {
   const lean = opts?.lean ?? true;
   const step = Math.max(100, opts?.chunkSize ?? 500);
+  const tSrcStart = Date.now();
   const sourcesByObj = loadV4SearchSources(db, lean);
   const firstStmt = db.prepare(buildV4SearchSelectSql(db, lean, "first"));
   const nextStmt = db.prepare(buildV4SearchSelectSql(db, lean, "next"));
+  let dbReadMs = Date.now() - tSrcStart;
+  let mapMs = 0;
   const out: SearchDocumentSummary[] = [];
   let hasCursor = false;
   let lastRowId = 0;
   for (;;) {
+    const tQueryStart = Date.now();
     const chunk = (
       hasCursor ? nextStmt.all(lastRowId, step) : firstStmt.all(step)
     ) as unknown as V4SearchDocRow[];
-    if (chunk.length === 0) break;
+    if (chunk.length === 0) {
+      dbReadMs += Date.now() - tQueryStart;
+      break;
+    }
     const suspectMd = lean ? loadSuspectSkillMdHeads(db, chunk) : undefined;
+    dbReadMs += Date.now() - tQueryStart;
+    const tMapStart = Date.now();
     for (const r of chunk) {
       out.push(mapV4SearchDocumentRow(r, sourcesByObj, lean, suspectMd));
     }
+    mapMs += Date.now() - tMapStart;
     hasCursor = true;
     lastRowId = chunk[chunk.length - 1].row_id ?? lastRowId;
     if (chunk.length < step) break;
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
+  opts?.onStats?.({ dbReadMs, mapMs, docsCount: out.length });
   return out;
 }

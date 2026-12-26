@@ -36,6 +36,7 @@ import {
   deriveInstallSummaryFromSources,
   filterUserFacingConfigEnvVars,
   normalizeDataProviders,
+  normalizeLicense,
   resolveTrustedVersionPublishedAt,
 } from "../core/skill-card.js";
 import {
@@ -609,6 +610,10 @@ interface QuerySearchExecution {
   stage2Ms?: number;
   decisionCalls?: number;
   decisionInputTokens?: number;
+  warmupMs?: number;
+  warmupDbMs?: number;
+  warmupMapMs?: number;
+  warmupEngineMs?: number;
 }
 
 const ALLOWED_INSTALL_QUERY_KEYS = new Set(["versionId", "agent"]);
@@ -694,8 +699,14 @@ export function createV3App(opts: V3AppOptions = {}): {
       : process.env.GEMINI_API_KEY
         ? new GeminiV3Client()
         : null;
+  type SearchWarmupStats = {
+    warmupMs: number;
+    warmupDbMs: number;
+    warmupMapMs: number;
+    warmupEngineMs: number;
+  };
   let engineState: { dataVersion: number; engine: HybridSearchEngine } | null = null;
-  let engineBuildPromise: Promise<{ dataVersion: number; engine: HybridSearchEngine } | null> | null = null;
+  let engineBuildPromise: Promise<{ dataVersion: number; engine: HybridSearchEngine; warmupStats: SearchWarmupStats } | null> | null = null;
   let engineBuildDataVersion: number | null = null;
   const getDbDataVersion = (): number =>
     (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
@@ -727,7 +738,9 @@ export function createV3App(opts: V3AppOptions = {}): {
       );
     });
   };
-  const getOrBuildSearchEngine = async (signal?: AbortSignal): Promise<HybridSearchEngine | null> => {
+  const getOrBuildSearchEngine = async (
+    signal?: AbortSignal,
+  ): Promise<{ engine: HybridSearchEngine; warmupStats?: SearchWarmupStats } | null> => {
     if (!client) return null;
     const MAX_BUILD_ATTEMPTS = 3;
     for (let attempt = 0; attempt < MAX_BUILD_ATTEMPTS; attempt += 1) {
@@ -736,20 +749,45 @@ export function createV3App(opts: V3AppOptions = {}): {
       }
       const currentVersion = getDbDataVersion();
       if (engineState && engineState.dataVersion === currentVersion) {
-        return engineState.engine;
+        return { engine: engineState.engine };
       }
+      let initiatedBuild = false;
       if (!engineBuildPromise || engineBuildDataVersion !== currentVersion) {
+        initiatedBuild = true;
         const targetVersion = currentVersion;
         engineBuildDataVersion = targetVersion;
-        const build = (async (): Promise<{ dataVersion: number; engine: HybridSearchEngine } | null> => {
-          const docs = await loadV3SearchDocumentsChunked(db, { lean: true, chunkSize: 500 });
+        const build = (async (): Promise<{
+          dataVersion: number;
+          engine: HybridSearchEngine;
+          warmupStats: SearchWarmupStats;
+        } | null> => {
+          const tWarmStart = Date.now();
+          let warmupDbMs = 0;
+          let warmupMapMs = 0;
+          const docs = await loadV3SearchDocumentsChunked(db, {
+            lean: true,
+            chunkSize: 500,
+            onStats: (st) => {
+              warmupDbMs = st.dbReadMs;
+              warmupMapMs = st.mapMs;
+            },
+          });
+          const tEngStart = Date.now();
           const built = await HybridSearchEngine.createAsync(db, client, docs, {}, 500);
+          const warmupEngineMs = Date.now() - tEngStart;
+          const warmupMs = Date.now() - tWarmStart;
           const versionAfter = getDbDataVersion();
           if (versionAfter !== targetVersion) {
             return null;
           }
-          const published = { dataVersion: targetVersion, engine: built };
-          engineState = published;
+          const warmupStats: SearchWarmupStats = {
+            warmupMs,
+            warmupDbMs,
+            warmupMapMs,
+            warmupEngineMs,
+          };
+          const published = { dataVersion: targetVersion, engine: built, warmupStats };
+          engineState = { dataVersion: targetVersion, engine: built };
           return published;
         })().finally(() => {
           if (engineBuildPromise === build) {
@@ -761,7 +799,9 @@ export function createV3App(opts: V3AppOptions = {}): {
       }
       const result = await awaitWithAbort(engineBuildPromise, signal);
       if (result && getDbDataVersion() === result.dataVersion) {
-        return result.engine;
+        return initiatedBuild
+          ? { engine: result.engine, warmupStats: result.warmupStats }
+          : { engine: result.engine };
       }
     }
     throw new Error("search_index_superseded");
@@ -991,7 +1031,11 @@ export function createV3App(opts: V3AppOptions = {}): {
         fallbackReason = "budget_limited";
       } else {
         try {
-          const activeEngine = existingEngine ?? (await getOrBuildSearchEngine(signal));
+          const builtOrExisting = existingEngine
+            ? { engine: existingEngine }
+            : await getOrBuildSearchEngine(signal);
+          const activeEngine = builtOrExisting?.engine ?? null;
+          const warmupStats = builtOrExisting?.warmupStats;
           if (activeEngine) {
             const sr = await activeEngine.search(q, filters, { page, pageSize: limit });
             const cards = hydrateV3CardsByIds(
@@ -1055,6 +1099,7 @@ export function createV3App(opts: V3AppOptions = {}): {
               stage2Ms: sr.stage2Ms,
               decisionCalls: sr.decisionCalls,
               decisionInputTokens: sr.decisionInputTokens,
+              ...(warmupStats ?? {}),
             };
           }
         } catch (err) {
@@ -1238,6 +1283,10 @@ export function createV3App(opts: V3AppOptions = {}): {
         stage2Ms: out.stage2Ms,
         ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
         ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),
+        ...(out.warmupMs !== undefined ? { warmupMs: out.warmupMs } : {}),
+        ...(out.warmupDbMs !== undefined ? { warmupDbMs: out.warmupDbMs } : {}),
+        ...(out.warmupMapMs !== undefined ? { warmupMapMs: out.warmupMapMs } : {}),
+        ...(out.warmupEngineMs !== undefined ? { warmupEngineMs: out.warmupEngineMs } : {}),
         ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
         ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
         ...(out.reason ? { reason: out.reason } : {}),
@@ -1428,7 +1477,7 @@ export function createV3App(opts: V3AppOptions = {}): {
         downloads: s.downloads,
         stars: s.stars,
         forks: s.forks,
-        license: s.license,
+        license: normalizeLicense(s.license),
         lastSeen: s.fetched_at || null,
       })),
     });
@@ -1833,7 +1882,7 @@ export function createV3App(opts: V3AppOptions = {}): {
             stars: s.stars ?? 0,
             forks: s.forks ?? 0,
             downloads: s.downloads,
-            license: s.license,
+            license: normalizeLicense(s.license),
           },
           safety: parseJsonSafe<unknown>(s.safety_json, undefined),
           sourceEvaluation: parseJsonSafe<unknown>(s.ai_eval_json, undefined),
@@ -2102,6 +2151,10 @@ export function createV3App(opts: V3AppOptions = {}): {
         ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
         ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
         ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),
+        ...(out.warmupMs !== undefined ? { warmupMs: out.warmupMs } : {}),
+        ...(out.warmupDbMs !== undefined ? { warmupDbMs: out.warmupDbMs } : {}),
+        ...(out.warmupMapMs !== undefined ? { warmupMapMs: out.warmupMapMs } : {}),
+        ...(out.warmupEngineMs !== undefined ? { warmupEngineMs: out.warmupEngineMs } : {}),
         ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
         ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
       };

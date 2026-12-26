@@ -6,6 +6,7 @@ import { loadCorpus, upsertSkills, recomputeAggregatedStats, syncTrustedVersionP
 import { deriveClawHubOwner } from "../enrich.js";
 import { isCanonicalSkillExcluded, loadExcludedCatalogLookup } from "../exclusions.js";
 import { mapWithConcurrency } from "../../core/gemini-client.js";
+import { normalizeLicense } from "../../core/skill-card.js";
 import type { CanonicalSkill, GitHubMeta, ProvenanceSource } from "../../identity/types.js";
 import { recordRun, loadCrawlState, saveCrawlState } from "../state.js";
 
@@ -169,7 +170,7 @@ async function refreshGithub(
     createdAt: meta.created_at ?? prev.createdAt ?? null,
     pushedAt: meta.pushed_at ?? prev.pushedAt ?? null,
     updatedAt: meta.updated_at ?? prev.updatedAt ?? null,
-    license: meta.license?.spdx_id ?? prev.license ?? null,
+    license: normalizeLicense(meta.license?.spdx_id) ?? normalizeLicense(prev.license),
     language: meta.language ?? prev.language ?? null,
     sizeKb: meta.size ?? prev.sizeKb ?? 0,
     defaultBranch: meta.default_branch ?? prev.defaultBranch ?? null,

@@ -20,6 +20,7 @@ import {
   isV4CleanDb,
   loadV4SearchDocuments,
   loadV4SearchDocumentsChunked,
+  type V4SearchLoadStats,
   normalizeV4Markets,
   openV4Db,
   parseStringArray,
@@ -671,7 +672,7 @@ export function loadV3SearchDocuments(
 
 export async function loadV3SearchDocumentsChunked(
   db: DatabaseSync,
-  opts?: { lean?: boolean; chunkSize?: number },
+  opts?: { lean?: boolean; chunkSize?: number; onStats?: (stats: V4SearchLoadStats) => void },
 ): Promise<SearchDocumentSummary[]> {
   return loadV4SearchDocumentsChunked(db, opts);
 }

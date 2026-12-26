@@ -14,6 +14,7 @@ import {
 } from "../core/schema-v4.js";
 import {
   filterUserFacingConfigEnvVars,
+  normalizeLicense,
   renderMiniSkillCardMarkdown,
   type SkillCardV1,
 } from "../core/skill-card.js";
@@ -114,6 +115,10 @@ export interface SearchExecutionResult {
   stage2Ms?: number;
   decisionCalls?: number;
   decisionInputTokens?: number;
+  warmupMs?: number;
+  warmupDbMs?: number;
+  warmupMapMs?: number;
+  warmupEngineMs?: number;
   fallbackReason?: string;
   ftsEmptyTokens?: boolean;
 }
@@ -385,6 +390,10 @@ function createPerRequestServer(
           ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
           ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
           ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),
+          ...(out.warmupMs !== undefined ? { warmupMs: out.warmupMs } : {}),
+          ...(out.warmupDbMs !== undefined ? { warmupDbMs: out.warmupDbMs } : {}),
+          ...(out.warmupMapMs !== undefined ? { warmupMapMs: out.warmupMapMs } : {}),
+          ...(out.warmupEngineMs !== undefined ? { warmupEngineMs: out.warmupEngineMs } : {}),
           ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
           ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
           responsePayload: payload,
@@ -505,8 +514,11 @@ function createPerRequestServer(
         }[];
         const activeSources = deps.installResolver.filterActiveSources(deps.db, lookup.obj.object_id, rawSources);
         const versionLicense =
-          activeSources.find((s) => s.version_id === lookup.version.version_id && s.license)?.license ??
-          activeSources.find((s) => s.license)?.license ??
+          activeSources
+            .filter((s) => s.version_id === lookup.version.version_id)
+            .map((s) => normalizeLicense(s.license))
+            .find((l): l is string => l !== null) ??
+          activeSources.map((s) => normalizeLicense(s.license)).find((l): l is string => l !== null) ??
           null;
 
         const objRow = deps.db

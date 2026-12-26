@@ -7,6 +7,7 @@ import {
   extractSkillHubPair,
   isTrustedRegistryPlatform,
   mergeNullableStars,
+  normalizeLicense,
   parseIsoTimestampMs,
   resolveUpstreamUpdatedAt,
 } from "../core/skill-card.js";
@@ -169,7 +170,7 @@ export function mergeCanonicalSkill(existing: CanonicalSkill, incoming: Canonica
                     : prevReleaseOlder
                       ? (incMeta?.latestReleaseTag ?? prevMeta?.latestReleaseTag ?? null)
                       : (incMeta?.latestReleaseTag ?? prevMeta?.latestReleaseTag ?? null),
-                  license: incMeta?.license ?? prevMeta?.license ?? null,
+                  license: normalizeLicense(incMeta?.license) ?? normalizeLicense(prevMeta?.license),
                   language: incMeta?.language ?? prevMeta?.language ?? null,
                   defaultBranch: incMeta?.defaultBranch ?? prevMeta?.defaultBranch ?? null,
                 }
@@ -193,7 +194,18 @@ export function mergeCanonicalSkill(existing: CanonicalSkill, incoming: Canonica
           continue;
         }
         const normalizedUrl = pair.canonicalUrl;
-        const normalized = normalizedUrl !== s.url ? { ...s, url: normalizedUrl } : s;
+        const rawLic = s.githubMeta?.license;
+        const normLic = rawLic !== undefined ? normalizeLicense(rawLic) : undefined;
+        const normalized =
+          normalizedUrl !== s.url || (s.githubMeta && normLic !== rawLic)
+            ? {
+                ...s,
+                url: normalizedUrl,
+                ...(s.githubMeta && normLic !== rawLic
+                  ? { githubMeta: { ...s.githubMeta, license: normLic ?? null } }
+                  : {}),
+              }
+            : s;
         skillhubByPair.set(pairKey, mergedSources.length);
         mergedSources.push(normalized);
         seenSrc.add(`${s.platform}|${normalizedUrl}`);
@@ -204,7 +216,13 @@ export function mergeCanonicalSkill(existing: CanonicalSkill, incoming: Canonica
     const key = `${s.platform}|${s.url}`;
     if (!seenSrc.has(key)) {
       seenSrc.add(key);
-      mergedSources.push(s);
+      const rawLic = s.githubMeta?.license;
+      const normLic = rawLic !== undefined ? normalizeLicense(rawLic) : undefined;
+      mergedSources.push(
+        s.githubMeta && normLic !== rawLic
+          ? { ...s, githubMeta: { ...s.githubMeta, license: normLic ?? null } }
+          : s,
+      );
     }
   }
   const mergedAliases = [...(existing.aliases ?? [])];

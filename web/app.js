@@ -705,7 +705,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=120`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=121`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -1385,10 +1385,20 @@ function objectSourceCard(os) {
   </div>`;
 }
 
+const PLACEHOLDER_LICENSES = new Set(["noassertion", "none", "unknown", "other", "n/a", "na", "unspecified", "null"]);
+
+function normalizeLicenseValue(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || PLACEHOLDER_LICENSES.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+
 function sourceCard(src) {
   const sm = L().sourceMetaKeys || EN_DICT.sourceMetaKeys;
   const gm = src.githubMeta ?? {};
   const ghRepo = githubRepoUrl(src.repo) || githubRepoUrl(src.url);
+  const license = normalizeLicenseValue(gm.license);
   const meta = [
     [sm.platform, src.platform],
     [sm.url, src.url, safeUrl(src.url)],
@@ -1396,7 +1406,7 @@ function sourceCard(src) {
     [sm.stars, gm.stars != null ? gm.stars : "—"],
     [sm.forks, gm.forks != null ? gm.forks : "—"],
     [sm.downloads, gm.downloads != null ? fmt(gm.downloads) : "—"],
-    [sm.license, gm.license || "—"],
+    [sm.license, license || "—"],
     [sm.files, (src.files ?? []).length],
   ];
   const metaHtml = meta

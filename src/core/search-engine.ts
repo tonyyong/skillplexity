@@ -214,6 +214,8 @@ export interface SearchPageResult {
   poolSize: number;
   verifiedSoFar: number;
   stage1Ms: number;
+  stage1EmbedMs?: number;
+  stage1FtsMs?: number;
   stage2Ms: number;
   decisionCalls: number;
   decisionInputTokens: number;
@@ -1477,7 +1479,10 @@ export class HybridSearchEngine {
   private readonly allDocs: SearchDocumentSummary[] = [];
   private corpusGenericNameTokens: ReadonlySet<string> = new Set();
   private readonly sessionCache = new Map<string, CachedSearchSession>();
-  private readonly inFlightBuilds = new Map<string, Promise<{ session: CachedSearchSession; stage1Ms: number }>>();
+  private readonly inFlightBuilds = new Map<
+    string,
+    Promise<{ session: CachedSearchSession; stage1Ms: number; stage1EmbedMs: number; stage1FtsMs: number }>
+  >();
   private readonly queryEmbedCache = new Map<string, { vec: Float32Array; at: number }>();
   private readonly stage2HydratedByKey = new Map<string, Stage2HydratedOverlay>();
   private hasSecurityStatusCol: boolean | null = null;
@@ -1612,36 +1617,44 @@ export class HybridSearchEngine {
       ? "bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 4.0, 6.0, 1.0)"
       : "bm25(objects_fts, 0.0, 8.0, 4.0, 4.0, 6.0, 1.0)";
     try {
-      const hasVer = this.getHasObjectVersionsTable();
-      const secClause =
-        hasVer && this.getHasSecurityStatusCol()
-          ? "AND COALESCE(v.security_status, 'clean') != 'suspicious' "
-          : "";
-      const sql = hasVer
-        ? `SELECT objects_fts.object_id
-           FROM objects_fts
-           JOIN objects o ON o.object_id = objects_fts.object_id
-           JOIN object_versions v ON v.version_id = o.primary_version_id
-           WHERE objects_fts MATCH ?
-             ${secClause}AND COALESCE(v.implementation_quality, '') != 'stub_or_mock'
-           ORDER BY ${bm25Expr} ASC`
-        : `SELECT object_id
-           FROM objects_fts
-           WHERE objects_fts MATCH ?
-           ORDER BY ${bm25Expr} ASC`;
+      const sql = `SELECT object_id
+         FROM objects_fts
+         WHERE objects_fts MATCH ?
+         ORDER BY ${bm25Expr} ASC`;
       const stmt = this.db.prepare(sql);
+      const hasVer = this.getHasObjectVersionsTable();
+      const seen = new Set<string>();
+      let batch: string[] = [];
       let rank = 0;
+      const flushBatch = (): void => {
+        if (batch.length === 0 || rank >= MAX_STAGE1_FTS_HITS) {
+          batch = [];
+          return;
+        }
+        const liveVisible = hasVer ? this.queryLiveVisibleObjectIds(batch) : null;
+        for (const id of batch) {
+          if (liveVisible && !liveVisible.has(id)) continue;
+          rank += 1;
+          ranks.set(id, rank);
+          if (rank >= MAX_STAGE1_FTS_HITS) break;
+        }
+        batch = [];
+      };
       for (const rawRow of stmt.iterate(ftsExpr)) {
         const r = rawRow as { object_id: string };
-        if (ranks.has(r.object_id)) continue;
+        if (seen.has(r.object_id)) continue;
         const doc = this.docsById.get(r.object_id);
         if (!doc) continue;
         if (allowed && !allowed.has(r.object_id)) continue;
         if (doc.securityStatus === "suspicious" || doc.implementationQuality === "stub_or_mock") continue;
-        rank += 1;
-        ranks.set(r.object_id, rank);
-        if (rank >= MAX_STAGE1_FTS_HITS) break;
+        seen.add(r.object_id);
+        batch.push(r.object_id);
+        if (batch.length >= MAX_STAGE1_FTS_HITS - rank) {
+          flushBatch();
+          if (rank >= MAX_STAGE1_FTS_HITS) break;
+        }
       }
+      flushBatch();
     } catch {
     }
     return ranks;
@@ -2040,9 +2053,10 @@ export class HybridSearchEngine {
     query: string,
     filters: SearchFilters,
     precomputedQueryVec?: Float32Array,
-  ): Promise<{ pool: PoolCandidate[]; stage1Ms: number }> {
+  ): Promise<{ pool: PoolCandidate[]; stage1Ms: number; stage1EmbedMs: number; stage1FtsMs: number }> {
     const t0 = Date.now();
     const allowed = this.getAllowedIds(filters);
+    const tEmbedStart = Date.now();
     let queryVec: Float32Array;
     if (precomputedQueryVec) {
       const key = query.trim().toLowerCase();
@@ -2055,8 +2069,11 @@ export class HybridSearchEngine {
     } else {
       queryVec = await this.getQueryEmbedding(query);
     }
+    const stage1EmbedMs = Date.now() - tEmbedStart;
     const queryLower = query.trim().toLowerCase().replace(/\s+/g, " ");
+    const tFtsStart = Date.now();
     const ftsRanks = this.queryStage1FtsRanks(query, allowed);
+    const stage1FtsMs = Date.now() - tFtsStart;
 
     const rawCandidates: {
       objectId: string;
@@ -2154,7 +2171,7 @@ export class HybridSearchEngine {
     }
 
     const capped = orderedPool.slice(0, this.config.maxPoolSize);
-    return { pool: capped, stage1Ms: Date.now() - t0 };
+    return { pool: capped, stage1Ms: Date.now() - t0, stage1EmbedMs, stage1FtsMs };
   }
 
   private compareHits(a: SearchHit, b: SearchHit, queryLang: string | null): number {
@@ -2334,6 +2351,8 @@ export class HybridSearchEngine {
         (session.verified.length >= page * pageSize || session.tailExhausted),
     );
     let stage1Ms = 0;
+    let stage1EmbedMs: number | undefined;
+    let stage1FtsMs: number | undefined;
     if (!session || !hadFreshSession) {
       let pending = this.inFlightBuilds.get(key);
       if (!pending) {
@@ -2356,7 +2375,12 @@ export class HybridSearchEngine {
             if (oldest !== undefined) this.sessionCache.delete(oldest);
           }
           this.sessionCache.set(key, created);
-          return { session: created, stage1Ms: built.stage1Ms };
+          return {
+            session: created,
+            stage1Ms: built.stage1Ms,
+            stage1EmbedMs: built.stage1EmbedMs,
+            stage1FtsMs: built.stage1FtsMs,
+          };
         })().finally(() => {
           this.inFlightBuilds.delete(key);
         });
@@ -2365,6 +2389,8 @@ export class HybridSearchEngine {
       const builtResult = await pending;
       session = builtResult.session;
       stage1Ms = builtResult.stage1Ms;
+      stage1EmbedMs = builtResult.stage1EmbedMs;
+      stage1FtsMs = builtResult.stage1FtsMs;
     }
 
     const activeSession = session;
@@ -2528,6 +2554,8 @@ export class HybridSearchEngine {
       poolSize: activeSession.pool.length,
       verifiedSoFar,
       stage1Ms,
+      ...(stage1EmbedMs !== undefined ? { stage1EmbedMs } : {}),
+      ...(stage1FtsMs !== undefined ? { stage1FtsMs } : {}),
       stage2Ms,
       decisionCalls,
       decisionInputTokens,

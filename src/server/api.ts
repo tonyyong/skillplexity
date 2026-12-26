@@ -608,6 +608,8 @@ interface QuerySearchExecution {
   reason?: string;
   poolSize?: number;
   stage1Ms?: number;
+  stage1EmbedMs?: number;
+  stage1FtsMs?: number;
   stage2Ms?: number;
   decisionCalls?: number;
   decisionInputTokens?: number;
@@ -1134,6 +1136,8 @@ export function createV3App(opts: V3AppOptions = {}): {
               reason: sr.abstained ? `No highly relevant investment skills found for “${q}”.` : undefined,
               poolSize: sr.poolSize,
               stage1Ms: sr.stage1Ms,
+              ...(sr.stage1EmbedMs !== undefined ? { stage1EmbedMs: sr.stage1EmbedMs } : {}),
+              ...(sr.stage1FtsMs !== undefined ? { stage1FtsMs: sr.stage1FtsMs } : {}),
               stage2Ms: sr.stage2Ms,
               decisionCalls: sr.decisionCalls,
               decisionInputTokens: sr.decisionInputTokens,
@@ -1318,6 +1322,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         ...(out.queryLang !== undefined && out.queryLang !== null ? { queryLang: out.queryLang } : {}),
         ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
         stage1Ms: out.stage1Ms,
+        ...(out.stage1EmbedMs !== undefined ? { stage1EmbedMs: out.stage1EmbedMs } : {}),
+        ...(out.stage1FtsMs !== undefined ? { stage1FtsMs: out.stage1FtsMs } : {}),
         stage2Ms: out.stage2Ms,
         ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
         ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),
@@ -2187,6 +2193,8 @@ export function createV3App(opts: V3AppOptions = {}): {
         ...(out.queryLang !== undefined ? { queryLang: out.queryLang } : {}),
         ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
         ...(out.stage1Ms !== undefined ? { stage1Ms: out.stage1Ms } : {}),
+        ...(out.stage1EmbedMs !== undefined ? { stage1EmbedMs: out.stage1EmbedMs } : {}),
+        ...(out.stage1FtsMs !== undefined ? { stage1FtsMs: out.stage1FtsMs } : {}),
         ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
         ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
         ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),

@@ -112,6 +112,8 @@ export interface SearchExecutionResult {
   queryLang?: string | null;
   poolSize?: number;
   stage1Ms?: number;
+  stage1EmbedMs?: number;
+  stage1FtsMs?: number;
   stage2Ms?: number;
   decisionCalls?: number;
   decisionInputTokens?: number;
@@ -388,6 +390,8 @@ function createPerRequestServer(
           ...(out.queryLang !== undefined && out.queryLang !== null ? { queryLang: out.queryLang } : {}),
           ...(out.poolSize !== undefined ? { poolSize: out.poolSize } : {}),
           ...(out.stage1Ms !== undefined ? { stage1Ms: out.stage1Ms } : {}),
+          ...(out.stage1EmbedMs !== undefined ? { stage1EmbedMs: out.stage1EmbedMs } : {}),
+          ...(out.stage1FtsMs !== undefined ? { stage1FtsMs: out.stage1FtsMs } : {}),
           ...(out.stage2Ms !== undefined ? { stage2Ms: out.stage2Ms } : {}),
           ...(out.decisionCalls !== undefined ? { decisionCalls: out.decisionCalls } : {}),
           ...(out.decisionInputTokens !== undefined ? { decisionInputTokens: out.decisionInputTokens } : {}),

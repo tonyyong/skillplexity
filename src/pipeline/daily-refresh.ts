@@ -10,6 +10,7 @@ import { resolveTrustedSkillPublishedAt } from "../crawlers/corpus.js";
 import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import type { CanonicalSkill, PackageFile, SkillObject } from "../identity/types.js";
 import { GeminiV3Client, mapWithConcurrency, quantizeInt8 } from "../core/gemini-client.js";
+import { invalidateSearchWarmupSnapshot, writeSearchWarmupSnapshot } from "../core/search-warmup.js";
 import { extractSkillPackage, type ExtractedSkillPackage } from "../core/package-extract.js";
 import {
   buildV4EmbeddingDocument,
@@ -1018,6 +1019,7 @@ export async function syncIncrementalObjects(opts: {
   }
   const pkgDir = packagesDirPath();
   const corpusBefore = countVisibleV4Objects(db);
+  invalidateSearchWarmupSnapshot(db, dbPath);
   const {
     views: existingViews,
     byObjectId,
@@ -1933,6 +1935,7 @@ export async function syncIncrementalObjects(opts: {
         },
       }),
     );
+    await writeSearchWarmupSnapshot(db, dbPath);
     db.close();
     return {
       evaluated: 0,
@@ -3331,6 +3334,7 @@ export async function syncIncrementalObjects(opts: {
       }
     }
   }
+  await writeSearchWarmupSnapshot(db, dbPath);
   db.close();
 
   return {

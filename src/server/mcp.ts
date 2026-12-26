@@ -119,6 +119,7 @@ export interface SearchExecutionResult {
   warmupDbMs?: number;
   warmupMapMs?: number;
   warmupEngineMs?: number;
+  warmupSource?: "snapshot" | "sqlite";
   fallbackReason?: string;
   ftsEmptyTokens?: boolean;
 }
@@ -394,6 +395,7 @@ function createPerRequestServer(
           ...(out.warmupDbMs !== undefined ? { warmupDbMs: out.warmupDbMs } : {}),
           ...(out.warmupMapMs !== undefined ? { warmupMapMs: out.warmupMapMs } : {}),
           ...(out.warmupEngineMs !== undefined ? { warmupEngineMs: out.warmupEngineMs } : {}),
+          ...(out.warmupSource !== undefined ? { warmupSource: out.warmupSource } : {}),
           ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
           ...(out.ftsEmptyTokens ? { ftsEmptyTokens: true } : {}),
           responsePayload: payload,

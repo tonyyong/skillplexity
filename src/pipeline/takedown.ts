@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 import { resolveV3DbPath } from "../core/db.js";
 import { packagesDirPath } from "../crawlers/package-store.js";
 import { hasTable, openV4Db } from "../core/schema-v4.js";
+import {
+  SEARCH_WARMUP_META_KEY,
+  warmupSnapshotPath,
+} from "../core/search-warmup.js";
 import { expandSkillHubExclusionAliases } from "../core/skill-card.js";
 import { getGcsBucketName, toGcsObjectKey } from "../server/package-storage.js";
 
@@ -241,6 +245,10 @@ export function executeTakedown(opts: {
       });
     }
 
+    try {
+      db.prepare("DELETE FROM meta WHERE key = ?").run(SEARCH_WARMUP_META_KEY);
+    } catch {
+    }
     db.exec("COMMIT");
   } catch (err) {
     try {
@@ -249,6 +257,14 @@ export function executeTakedown(opts: {
     }
     db.close();
     throw err;
+  }
+
+  const snapPath = warmupSnapshotPath(dbPath);
+  if (snapPath) {
+    try {
+      fs.rmSync(snapPath, { force: true });
+    } catch {
+    }
   }
 
   const deletedLocalZips: string[] = [];

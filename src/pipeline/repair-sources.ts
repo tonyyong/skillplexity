@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { loadEnv } from "../core/env.js";
 import { resolveV3DbPath } from "../core/db.js";
+import { invalidateSearchWarmupSnapshot } from "../core/search-warmup.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import {
   computeObjectStars,
@@ -2325,6 +2326,9 @@ async function main() {
         process.exit(1);
       }
       pinnedGithubUrls = await resolveVerifiedGithubPins(db, token);
+    }
+    if (!dryRun) {
+      invalidateSearchWarmupSnapshot(db, dbPath);
     }
     const summary = repairV3Sources(db, { dryRun, clawhubHandles, skillhubNamespaces, pinnedGithubUrls });
     const staticReconcile =

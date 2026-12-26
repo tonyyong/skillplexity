@@ -1935,6 +1935,7 @@ export async function syncIncrementalObjects(opts: {
         },
       }),
     );
+    db.exec("INSERT INTO objects_fts(objects_fts) VALUES('optimize')");
     await writeSearchWarmupSnapshot(db, dbPath);
     db.close();
     return {
@@ -3334,6 +3335,7 @@ export async function syncIncrementalObjects(opts: {
       }
     }
   }
+  db.exec("INSERT INTO objects_fts(objects_fts) VALUES('optimize')");
   await writeSearchWarmupSnapshot(db, dbPath);
   db.close();
 

@@ -70,17 +70,83 @@ export function resolveStoredZipPath(zipPath: string): string {
   return candidate;
 }
 
+interface VerifyCacheEntry {
+  size: number;
+  mtimeMs: number;
+  expected: string;
+}
+
+const VERIFY_CACHE_FLUSH_EVERY = 2000;
+let verifyCache: Map<string, VerifyCacheEntry> | null = null;
+let verifyCacheFile = "";
+let verifyCacheUnflushed = 0;
+let verifyCacheExitHooked = false;
+
+function verifyCacheFilePath(): string {
+  const dir = process.env.SKILLPLEXITY_RUNTIME_DIR || path.join(MODULE_ROOT, "data/runtime");
+  return path.join(dir, "package-verify-cache.json");
+}
+
+export function flushPackageVerifyCache(): void {
+  if (!verifyCache || verifyCacheUnflushed === 0) return;
+  try {
+    fs.mkdirSync(path.dirname(verifyCacheFile), { recursive: true });
+    const tmp = `${verifyCacheFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries: Object.fromEntries(verifyCache) }));
+    fs.renameSync(tmp, verifyCacheFile);
+    verifyCacheUnflushed = 0;
+  } catch {
+    try {
+      fs.rmSync(`${verifyCacheFile}.${process.pid}.tmp`, { force: true });
+    } catch {
+    }
+  }
+}
+
+function loadVerifyCache(): Map<string, VerifyCacheEntry> {
+  const file = verifyCacheFilePath();
+  if (verifyCache && verifyCacheFile === file) return verifyCache;
+  flushPackageVerifyCache();
+  verifyCacheFile = file;
+  verifyCache = new Map();
+  verifyCacheUnflushed = 0;
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { version?: number; entries?: Record<string, VerifyCacheEntry> };
+    if (raw.version === 1 && raw.entries) {
+      for (const [k, v] of Object.entries(raw.entries)) {
+        if (v && typeof v.size === "number" && typeof v.mtimeMs === "number" && typeof v.expected === "string") {
+          verifyCache.set(k, v);
+        }
+      }
+    }
+  } catch {
+  }
+  return verifyCache;
+}
+
+function recordVerified(cache: Map<string, VerifyCacheEntry>, key: string, entry: VerifyCacheEntry): void {
+  cache.set(key, entry);
+  verifyCacheUnflushed += 1;
+  if (!verifyCacheExitHooked) {
+    verifyCacheExitHooked = true;
+    process.on("exit", flushPackageVerifyCache);
+  }
+  if (verifyCacheUnflushed >= VERIFY_CACHE_FLUSH_EVERY) flushPackageVerifyCache();
+}
+
 export function hasPersistedPackage(skill: CanonicalSkill): boolean {
   const zp = skill.package?.zipPath;
   if (!zp) return false;
   let fd: number | null = null;
   let fullPath = "";
   let fileSize = 0;
+  let mtimeMs = 0;
   let framingOk = false;
   try {
     fullPath = resolveStoredZipPath(zp);
     const st = fs.statSync(fullPath);
     fileSize = st.size;
+    mtimeMs = st.mtimeMs;
     if (!st.isFile() || st.size < 22) return false;
     if (typeof skill.package?.zipSize === "number" && skill.package.zipSize > 0 && st.size !== skill.package.zipSize) {
       return false;
@@ -120,12 +186,11 @@ export function hasPersistedPackage(skill: CanonicalSkill): boolean {
   }
   if (!framingOk || fileSize === 0) return false;
   try {
-    const buf = fs.readFileSync(fullPath);
     const shaSuffixMatch = /-([0-9a-f]{12})\.zip$/i.exec(path.basename(fullPath));
     if (shaSuffixMatch) {
+      const buf = fs.readFileSync(fullPath);
       const actualSha12 = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
-      if (actualSha12 !== shaSuffixMatch[1].toLowerCase()) return false;
-      return true;
+      return actualSha12 === shaSuffixMatch[1].toLowerCase();
     }
     const sources = skill.provenance?.sources ?? [];
     const pkgSource = skill.package?.source;
@@ -134,22 +199,31 @@ export function hasPersistedPackage(skill: CanonicalSkill): boolean {
       : undefined;
     const expectedPkgSha = matchedSrc?.packageSha ?? sources.find((s) => s.packageSha)?.packageSha ?? null;
     const expectedMdSha = matchedSrc?.skillMdSha256 ?? sources.find((s) => s.skillMdSha256)?.skillMdSha256 ?? null;
-    if (expectedPkgSha || expectedMdSha) {
-      const res = streamingUnzipBounded(new Uint8Array(buf), {
-        maxFileBytes: MAX_FILE_BYTES,
-        maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
-        failOnFileOversize: false,
-      });
-      if (!res.ok || res.exceededTotal) return false;
-      const hashed = hashEntries(
-        res.entries,
-        skill.package?.rootDir ?? "",
-        skill.package ? entryPathOf(skill.package) : null,
-        res.allArchivePaths,
-      );
-      if (expectedPkgSha && hashed.packageHash !== expectedPkgSha) return false;
-      if (expectedMdSha && hashed.skillMdSha256 !== expectedMdSha) return false;
+    if (!expectedPkgSha && !expectedMdSha) return true;
+    const rootDir = skill.package?.rootDir ?? "";
+    const entryPath = skill.package ? entryPathOf(skill.package) : null;
+    const expectedKey = `${rootDir}|${entryPath ?? ""}|${expectedPkgSha ?? ""}|${expectedMdSha ?? ""}`;
+    const cache = loadVerifyCache();
+    const cached = cache.get(fullPath);
+    if (cached && cached.size === fileSize && cached.mtimeMs === mtimeMs && cached.expected === expectedKey) {
+      return true;
     }
+    const buf = fs.readFileSync(fullPath);
+    const res = streamingUnzipBounded(new Uint8Array(buf), {
+      maxFileBytes: MAX_FILE_BYTES,
+      maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
+      failOnFileOversize: false,
+    });
+    if (!res.ok || res.exceededTotal) return false;
+    const hashed = hashEntries(
+      res.entries,
+      rootDir,
+      entryPath,
+      res.allArchivePaths,
+    );
+    if (expectedPkgSha && hashed.packageHash !== expectedPkgSha) return false;
+    if (expectedMdSha && hashed.skillMdSha256 !== expectedMdSha) return false;
+    recordVerified(cache, fullPath, { size: fileSize, mtimeMs, expected: expectedKey });
     return true;
   } catch {
     return false;

@@ -1,17 +1,18 @@
 ---
 name: find-investment-skills
-description: Discover, compare, pre-check, and safely hand off investment-domain AI agent skills from Skillplexity. Use when the user asks to find, compare, evaluate, or install an investing/finance skill or asks whether one exists for a market task. Skip ordinary investing Q&A or calculations that need no new skill.
-version: 2.0.0
+description: Discover, compare, pre-check, and safely hand off investment-domain AI agent skills and verified financial data interfaces from Skillplexity. Use when the user asks to find, compare, evaluate, or install an investing/finance skill, or asks which free/key/paid financial data API, SDK, or MCP server provides specific market data. Skip ordinary investing Q&A or calculations that need no new skill or data interface.
+version: 2.1.0
 ---
 
-# Find Investment Skills (Skillplexity)
+# Find Investment Skills & Data Interfaces (Skillplexity)
 
-Discover and verify investment-domain AI agent skills across equities, ETFs, SEC/EDGAR filings, options, futures, bonds, macro, commodities, FX, and crypto.
+Discover and verify investment-domain AI agent skills and upstream financial data interfaces across equities, ETFs, SEC/EDGAR filings, options, futures, bonds, macro, commodities, FX, and crypto.
 
 ## When to Use This Skill
 
 Use this skill when the user:
 * Asks to find, compare, evaluate, or install an investment or financial-data skill
+* Asks which free, free-with-key, freemium, or paid financial data API, SDK, MCP server, or portal provides specific market/fundamental/alternative data (e.g., US SEC 13F, China A-share financials, HK options, FRED macro, maritime AIS, DeFi TVL)
 * Asks whether an installable skill exists for a market workflow (e.g., 10-K analysis, A-share screening, options chain, backtesting, on-chain tracking)
 * Wants to check API-key, external access tier, OS dependency, or execution-safety constraints before installing a finance skill
 
@@ -31,7 +32,9 @@ Express the user's investing goal clearly in `query` (`q`) — include the targe
 
 Choose the transport available in your environment:
 
-* **Remote MCP (preferred when connected to `https://skillplexity.com/mcp`)**: call `search_skills` with `{ query, limit?, page? }` (keep `query` short and goal-focused—market + asset class + task, ~3–12 words; do not cram negative filters or strict constraints into `query`; `page` 1..10, `limit` 1..20, default 8). Use each candidate's `markets`, `assetClasses`, `accessTier`, `rankScore` (plus optional `demotedReason`), and compact `card` (`executionMode`, `dataInput`, plus `investmentPhilosophy`, `dataProviders`, `liveTrading`, `implementationQuality`, `installReadiness: "unavailable"`, and `systemRequirements` when present) to compare trade-offs. If `abstained: true` and `nearMatches` are returned, follow `abstentionHint` and inspect 1–2 closest candidates directly instead of blindly retrying many queries.
+* **Remote MCP — Skills (preferred when connected to `https://skillplexity.com/mcp`)**: call `search_skills` with `{ query, limit?, page? }` (keep `query` short and goal-focused—market + asset class + task, ~3–12 words; do not cram negative filters or strict constraints into `query`; `page` 1..10, `limit` 1..20, default 8). Use each candidate's `markets`, `assetClasses`, `accessTier`, `rankScore` (plus optional `demotedReason`), and compact `card` (`executionMode`, `dataInput`, plus `investmentPhilosophy`, `dataProviders`, `liveTrading`, `implementationQuality`, `installReadiness: "unavailable"`, and `systemRequirements` when present) to compare trade-offs. If `abstained: true` and `nearMatches` are returned, follow `abstentionHint` and inspect 1–2 closest candidates directly instead of blindly retrying many queries.
+* **Remote MCP — Financial Data Interfaces**: when the user asks for an upstream data source, API, SDK, MCP server, or free/keyless financial dataset, call `search_interfaces` with `{ query, accessTier?, limit?, page? }` (EN/ZH purpose, market, dataset, or provider name; optional `accessTier`: `free` | `free_with_key` | `freemium` | `paid`). Report `accessTier`, `authType`, `verificationStatus`, `datasetsByTier`, `freeTierLimits`, `docsUrl`, and `envVars`/`packages`; if the user also wants a ready-to-run skill using that interface, pass the returned `topSkills[].objectId` values directly into `inspect_skills`.
+* **REST API — Financial Data Interfaces**: `curl -fsSG https://skillplexity.com/api/interfaces --data-urlencode 'q=free US SEC 13F filings' --data 'accessTier=free&limit=5'` (and `GET /api/interfaces/:interfaceId` for full details and linked skills).
 * **CLI** (supports optional structured filters below):
   ```sh
   npx skillplexity search "Compare three years of 10-K financial ratios" --market US --access-tier free --limit 5

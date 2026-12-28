@@ -547,17 +547,47 @@ const EN_DICT = {
     "90d": "Past 3 months",
   },
   connect: {
-    eyebrow: "30-Second Agent Setup",
-    title: "Connect & Install Skillplexity",
-    subtitle: "Give your AI coding or research agent direct access to verified investment skills. Install the discovery skill once, connect the zero-setup Remote MCP server, or call the REST API directly.",
-    opt1Step: "Option 1 · Recommended",
-    opt1Title: "Install the Discovery Skill",
-    opt1Badge: "Works with 20+ agents",
-    opt1Desc: "Installs find-investment-skills into your agent harness. npx skills automatically detects your installed agent (Codex, Claude Code, Antigravity, Cursor, Windsurf, Pi, OpenClaw, and more) with no client-specific setup.",
-    opt1Note: "Requires Node.js (npx). Once installed, ask your agent naturally — click any example prompt below to copy it:",
+    eyebrow: "Turn Any AI Agent Into an Investment Research Powerhouse",
+    title: "Connect Skillplexity in 30 Seconds",
+    subtitle: "Give Codex, Claude Code, Cursor, Antigravity, or any MCP agent instant access to 10,000+ code-audited investment skills and 880+ source-verified financial data interfaces -- free, read-only, zero API keys required.",
+    valuePillars: [
+      [
+        "10,000+ Audited Investment Skills",
+        "Equities, ETFs, SEC 13F, options, macro, and crypto workflows -- statically scanned for API keys, script safety, and doc-vs-code drift.",
+      ],
+      [
+        "880+ Verified Financial Data Interfaces",
+        "Source-verified APIs, SDKs, MCP servers & portals with free/key/paid tiers, live-probe status, and linked skills.",
+      ],
+      [
+        "Zero-Setup Read-Only Remote MCP",
+        "Connect one URL with no local server, no Docker, and no credentials. Inspect exact requirements before installing anything.",
+      ],
+    ],
+    mcpStep: "Step 1 \u00b7 Recommended",
+    mcpTitle: "Connect Remote MCP",
+    mcpBadge: "Zero local setup",
+    mcpDesc: "Plug Skillplexity directly into your AI agent via one read-only Streamable HTTP endpoint. Your agent can immediately search investment skills, pre-check safety & API keys, and discover verified financial data APIs.",
+    mcpNotes: {
+      "claude-code": "Run once in your terminal. Works immediately with zero local server setup.",
+      codex: "Registers the streamable HTTP endpoint in your Codex MCP config.",
+      json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
+      "gemini-cli": "Add to ~/.gemini/settings.json (with trust: true) and run outside --approval-mode plan.",
+      opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
+    },
+    toolSearchDesc: "Find the right investment skill by goal across 6 languages. Returns compact triage cards with execution mode, data input, access tier, markets, data providers, and safety warnings.",
+    toolGetDesc: "Batch-inspect 1-10 skills before installing. Returns a 4-section Mini Skill Card with expected I/O, security review, required env vars, and exact upstream install commands.",
+    toolInterfacesDesc: "Discover verified financial APIs, SDKs, MCP servers & portals by purpose, market, or dataset (EN/ZH, optional accessTier filter), with free/paid limits, docs links, and linked skills.",
+    promptsStep: "Recommended Prompts",
+    promptsTitle: "Try Asking Your Agent Right Away",
+    promptsDesc: "Once connected, ask your agent in plain English or Chinese -- click any prompt below to copy:",
     starterPrompts: [
       [
-        "Smart Money · 13F & Form 4",
+        "Free Data APIs & Skills",
+        "Find free, no-API-key data interfaces for US SEC 13F filings or China A-share financials, and show me the top verified skills that use them.",
+      ],
+      [
+        "Smart Money \u00b7 13F & Form 4",
         "Find a free skill that tracks hedge fund 13F holdings or SEC Form 4 insider buying with no paid API key, and verify its upstream source before installing.",
       ],
       [
@@ -569,37 +599,33 @@ const EN_DICT = {
         "Find skills for unusual options flow or Polymarket prediction market arbitrage, show their access constraints and licenses, and ask before installing.",
       ],
     ],
-    opt2Step: "Option 2 · Zero Local Server",
-    opt2Title: "Connect Remote MCP",
-    opt2Desc: "Connect any MCP-compatible client directly to Skillplexity’s read-only Streamable HTTP MCP server. No API key, no Docker container, and no local index download required.",
-    mcpNotes: {
-      "claude-code": "Run once in your terminal. Works immediately with zero local server setup.",
-      codex: "Registers the streamable HTTP endpoint in your Codex MCP config.",
-      json: "Add to .cursor/mcp.json (Cursor), ~/.codeium/windsurf/mcp_config.json (Windsurf), or ~/.gemini/config/mcp_config.json (Antigravity).",
-      "gemini-cli": "Add to ~/.gemini/settings.json (with trust: true) and run outside --approval-mode plan.",
-      opencode: "Add to opencode.json (OpenCode v2 uses mcp.servers; v1 places entries directly under mcp).",
-    },
-    toolSearchDesc: "Goal-first multilingual investment skill search returning compact JSON triage cards (execution mode, data input, access tier, markets, asset classes, investment philosophy, data providers, and warning flags).",
-    toolGetDesc: "Batch-inspect 1-10 skills, returning single-channel Mini Skill Card Markdown with expected input/output, trust & safety audit, runtime/credential requirements, and tailored or universal install commands.",
-    toolInterfacesDesc: "Search verified financial data APIs, SDKs, MCP servers & portals by purpose, market, dataset, or name (EN/ZH, optional accessTier filter), returning tier, auth, live-probe status, datasetsByTier, docsUrl, and topSkills.",
-    opt3Step: "Option 3 · Custom Workflows & Evals",
-    opt3Title: "Direct REST API",
-    opt3Link: "Full API Reference →",
-    opt3Desc: "Query the public JSON endpoints directly from scripts, evaluation benchmarks, or custom research pipelines.",
+    skillStep: "Option 2 \u00b7 Standalone Agent Skill",
+    skillTitle: "Install the Discovery Skill",
+    skillBadge: "Works with 20+ agents",
+    skillDesc: "Prefer a local workflow or using an agent without MCP? Install find-investment-skills once via npx skills -- it auto-detects Codex, Claude Code, Antigravity, Cursor, Windsurf, Pi, OpenClaw, and 20+ agents with built-in pre-install safety gates.",
+    skillNote: "Requires Node.js (npx). Works alongside Remote MCP or via the Skillplexity CLI / REST API.",
+    restStep: "Option 3 \u00b7 Scripts, Pipelines & Evals",
+    restTitle: "Direct REST API",
+    restLink: "Full API Reference \u2192",
+    restDesc: "Query both the 10,000+ skill library and the 880+ financial data interface catalog directly from scripts, research pipelines, or evaluation harnesses.",
     trustEyebrow: "Trust & Transparency",
-    trustTitle: "How Skillplexity Keeps Discovery Safe",
+    trustTitle: "Built for Safe, Auditable Agent Discovery",
     trustCards: [
       [
-        "Code-Inspected",
-        "Packages are statically scanned for required API keys, environment variables, and script dependencies.",
+        "Code-Inspected Skills",
+        "Packages are statically scanned (with AI review where available) for API keys, env vars, and script dependencies, surfacing uninspected or doc-code mismatch caveats upfront.",
       ],
       [
-        "Verified & Locked Versions",
-        "Every install command checks the original publisher and pins an exact version before handoff.",
+        "Source-Verified Data Interfaces",
+        "Upstream financial APIs, SDKs, and MCPs are verified against official docs and live reachability probes with transparent free/key/paid tiers.",
+      ],
+      [
+        "Verified Publishers & Refs",
+        "Install handoffs verify the upstream publisher and surface exact version or ref details (pinning commits or versions when resolved) before installation.",
       ],
       [
         "Clear API & Cost Labels",
-        "Every skill shows upfront whether it runs free, needs a free API key, or relies on a paid third-party data plan.",
+        "Skillplexity is 100% free; every skill and interface labels upfront whether third-party data is free, free-with-key, freemium, or paid.",
       ],
     ],
   },
@@ -627,6 +653,8 @@ const EN_DICT = {
     hostsLabel: "Hosts",
     topSkillsLabel: "Linked Skills",
     noLinkedSkills: "No linked skills yet (curated from open financial interface registries)",
+    focusedMeta: "Showing 1 verified interface",
+    showAllBtn: "View all interfaces \u2192",
     allKinds: "Any kind",
     allVerification: "Any status",
     kinds: {
@@ -764,7 +792,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=122`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=123`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -2114,42 +2142,17 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
     : Array.isArray(s?.linkedInterfaces)
       ? s.linkedInterfaces
       : [];
-  const ifaceDict = d.interfaces || EN_DICT.interfaces;
   const linkedIfacesHtml = linkedInterfacesList.length
     ? `<div class="section">
         <h2>${esc(d.linkedInterfacesTitle || EN_DICT.linkedInterfacesTitle)} (${linkedInterfacesList.length})</h2>
-        <div class="linked-ifaces-list">
+        <table class="meta linked-ifaces-table">
           ${linkedInterfacesList
             .map((li) => {
-              const statusCls =
-                li.verificationStatus === "l3_live_verified"
-                  ? "b-l3"
-                  : li.verificationStatus === "l2_endpoint_reachable"
-                    ? "b-l2"
-                    : li.verificationStatus === "l0_unreachable"
-                      ? "b-l0"
-                      : "b-l1";
-              const statusLabel =
-                ifaceDict.verificationStatuses?.[li.verificationStatus] ||
-                EN_DICT.interfaces.verificationStatuses[li.verificationStatus] ||
-                li.verificationStatus;
               const reqLabel = li.requirement === "optional" ? cl.optional : cl.required;
-              const liDocs = safeUrl(li.docsUrl);
-              return `<div class="linked-iface-row">
-                <div class="linked-iface-top">
-                  <a class="linked-iface-name" href="#/interfaces?q=${encodeURIComponent(li.interfaceId)}">${esc(li.name)}</a>
-                  ${liDocs ? `<a class="iface-badge" href="${esc(liDocs)}" target="_blank" rel="noopener noreferrer">${esc(ifaceDict.docsLink || EN_DICT.interfaces.docsLink)}</a>` : ""}
-                </div>
-                <div class="linked-iface-meta">
-                  <span class="iface-badge">${esc(reqLabel)}</span>
-                  <span class="iface-badge">${esc(labelOf("accessTiers", li.accessTier))}</span>
-                  <span class="iface-badge ${statusCls}">${esc(statusLabel)}</span>
-                  ${li.observedVersion ? `<span class="iface-badge">${esc(li.observedVersion)}</span>` : ""}
-                </div>
-              </div>`;
+              return `<tr><td><a class="linked-iface-link" href="#/interfaces?id=${encodeURIComponent(li.interfaceId)}">${esc(li.name)}</a> <span class="faint">\u2014 ${esc(reqLabel)}${li.observedVersion ? ` (${esc(li.observedVersion)})` : ""}</span></td></tr>`;
             })
             .join("")}
-        </div>
+        </table>
       </div>`
     : "";
 
@@ -2634,10 +2637,13 @@ function renderConnect() {
   const d = L();
   const c = d.connect || EN_DICT.connect;
   let activeMcpTab = CONNECT_MCP_TABS[0][0];
+  const valuePillars = c.valuePillars || EN_DICT.connect.valuePillars;
   const prompts = c.starterPrompts || EN_DICT.connect.starterPrompts;
   const trustCards = c.trustCards || EN_DICT.connect.trustCards;
   const restSearchCmd =
     'curl -fsSG https://skillplexity.com/api/objects/search \\\n  --data-urlencode "q=hedge fund 13F institutional holdings" \\\n  --data "market=US&accessTier=free&limit=5"';
+  const restInterfacesCmd =
+    'curl -fsSG https://skillplexity.com/api/interfaces \\\n  --data-urlencode "q=free US SEC 13F filings" \\\n  --data "accessTier=free&limit=5"';
   const restInstallCmd =
     'curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"';
   const mcpNoteFor = (id) => c.mcpNotes?.[id] || EN_DICT.connect.mcpNotes[id] || "";
@@ -2647,46 +2653,27 @@ function renderConnect() {
       <div class="hero-eyebrow">${esc(c.eyebrow)}</div>
       <h1>${esc(c.title)}</h1>
       <p>${esc(c.subtitle)}</p>
+      <div class="connect-pillars">
+        ${valuePillars
+          .map(
+            ([title, desc]) => `<div class="connect-pillar">
+          <h3>${esc(title)}</h3>
+          <p>${esc(desc)}</p>
+        </div>`,
+          )
+          .join("")}
+      </div>
     </div>
 
     <section class="connect-card">
       <div class="connect-card-head">
         <div>
-          <div class="connect-step">${esc(c.opt1Step)}</div>
-          <h2>${esc(c.opt1Title)}</h2>
+          <div class="connect-step">${esc(c.mcpStep || EN_DICT.connect.mcpStep)}</div>
+          <h2>${esc(c.mcpTitle || EN_DICT.connect.mcpTitle)}</h2>
         </div>
-        <span class="pill ok">${esc(c.opt1Badge)}</span>
+        <span class="pill ok">https://skillplexity.com/mcp</span>
       </div>
-      <p class="connect-card-desc">${esc(c.opt1Desc)}</p>
-      <div class="code-bar">
-        <code id="connect-skill-cmd">${esc(DISCOVERY_SKILL_CMD)}</code>
-        <button type="button" id="connect-skill-copy" class="copy-btn">${esc(d.copy)}</button>
-      </div>
-      <div class="connect-note">${esc(c.opt1Note)}</div>
-      <div class="prompt-list">
-        ${prompts
-          .map(
-            ([tag, text], idx) => `<div class="prompt-card">
-            <div class="prompt-text">“${esc(text)}”</div>
-            <div class="prompt-foot">
-              <span class="prompt-tag">${esc(tag)}</span>
-              <button type="button" class="copy-btn" data-prompt-idx="${idx}">${esc(d.copyPrompt)}</button>
-            </div>
-          </div>`,
-          )
-          .join("")}
-      </div>
-    </section>
-
-    <section class="connect-card">
-      <div class="connect-card-head">
-        <div>
-          <div class="connect-step">${esc(c.opt2Step)}</div>
-          <h2>${esc(c.opt2Title)}</h2>
-        </div>
-        <span class="pill">https://skillplexity.com/mcp</span>
-      </div>
-      <p class="connect-card-desc">${esc(c.opt2Desc)}</p>
+      <p class="connect-card-desc">${esc(c.mcpDesc || EN_DICT.connect.mcpDesc)}</p>
       <div class="tab-row" role="tablist" aria-label="MCP client">
         ${CONNECT_MCP_TABS.map(([id, label], idx) => `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" class="tab-btn${idx === 0 ? " active" : ""}" data-mcp-tab="${esc(id)}">${esc(label)}</button>`).join("")}
       </div>
@@ -2714,15 +2701,58 @@ function renderConnect() {
     <section class="connect-card">
       <div class="connect-card-head">
         <div>
-          <div class="connect-step">${esc(c.opt3Step)}</div>
-          <h2>${esc(c.opt3Title)}</h2>
+          <div class="connect-step">${esc(c.promptsStep || EN_DICT.connect.promptsStep)}</div>
+          <h2>${esc(c.promptsTitle || EN_DICT.connect.promptsTitle)}</h2>
         </div>
-        <a href="https://github.com/tonyyong/skillplexity/blob/main/docs/api.md" target="_blank" rel="noopener noreferrer">${esc(c.opt3Link)}</a>
       </div>
-      <p class="connect-card-desc">${esc(c.opt3Desc)}</p>
+      <p class="connect-card-desc">${esc(c.promptsDesc || EN_DICT.connect.promptsDesc)}</p>
+      <div class="prompt-list">
+        ${prompts
+          .map(
+            ([tag, text], idx) => `<div class="prompt-card">
+            <div class="prompt-text">\u201c${esc(text)}\u201d</div>
+            <div class="prompt-foot">
+              <span class="prompt-tag">${esc(tag)}</span>
+              <button type="button" class="copy-btn" data-prompt-idx="${idx}">${esc(d.copyPrompt)}</button>
+            </div>
+          </div>`,
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="connect-card">
+      <div class="connect-card-head">
+        <div>
+          <div class="connect-step">${esc(c.skillStep || EN_DICT.connect.skillStep)}</div>
+          <h2>${esc(c.skillTitle || EN_DICT.connect.skillTitle)}</h2>
+        </div>
+        <span class="pill">${esc(c.skillBadge || EN_DICT.connect.skillBadge)}</span>
+      </div>
+      <p class="connect-card-desc">${esc(c.skillDesc || EN_DICT.connect.skillDesc)}</p>
+      <div class="code-bar">
+        <code id="connect-skill-cmd">${esc(DISCOVERY_SKILL_CMD)}</code>
+        <button type="button" id="connect-skill-copy" class="copy-btn">${esc(d.copy)}</button>
+      </div>
+      <div class="connect-note">${esc(c.skillNote || EN_DICT.connect.skillNote)}</div>
+    </section>
+
+    <section class="connect-card">
+      <div class="connect-card-head">
+        <div>
+          <div class="connect-step">${esc(c.restStep || EN_DICT.connect.restStep)}</div>
+          <h2>${esc(c.restTitle || EN_DICT.connect.restTitle)}</h2>
+        </div>
+        <a href="https://github.com/tonyyong/skillplexity/blob/main/docs/api.md" target="_blank" rel="noopener noreferrer">${esc(c.restLink || EN_DICT.connect.restLink)}</a>
+      </div>
+      <p class="connect-card-desc">${esc(c.restDesc || EN_DICT.connect.restDesc)}</p>
       <div class="code-block" style="margin-bottom:10px">
         <pre>${esc(restSearchCmd)}</pre>
         <button type="button" id="connect-rest-search-copy" class="copy-btn">${esc(d.copy)}</button>
+      </div>
+      <div class="code-block" style="margin-bottom:10px">
+        <pre>${esc(restInterfacesCmd)}</pre>
+        <button type="button" id="connect-rest-interfaces-copy" class="copy-btn">${esc(d.copy)}</button>
       </div>
       <div class="code-block">
         <pre>${esc(restInstallCmd)}</pre>
@@ -2789,6 +2819,10 @@ function renderConnect() {
     trackEvent("copy_install", { target: "connect_rest", uiLang });
     copyText(restSearchCmd, e.currentTarget);
   });
+  $("#connect-rest-interfaces-copy")?.addEventListener("click", (e) => {
+    trackEvent("copy_install", { target: "connect_rest", uiLang });
+    copyText(restInterfacesCmd, e.currentTarget);
+  });
   $("#connect-rest-install-copy")?.addEventListener("click", (e) => {
     trackEvent("copy_install", { target: "connect_rest", uiLang });
     copyText(restInstallCmd, e.currentTarget);
@@ -2798,9 +2832,18 @@ function renderConnect() {
 async function renderInterfaces() {
   syncNav("interfaces");
   const hashQuery = location.hash.split("?")[1] || "";
+  let focusInterfaceId = "";
   if (hashQuery) {
     const sp = new URLSearchParams(hashQuery);
-    if (sp.has("q")) {
+    if (sp.has("id")) {
+      focusInterfaceId = (sp.get("id") || "").trim().toLowerCase();
+      ifaceState.q = "";
+      ifaceState.accessTier = "";
+      ifaceState.market = "";
+      ifaceState.kind = "";
+      ifaceState.verificationStatus = "";
+      ifaceState.page = 1;
+    } else if (sp.has("q")) {
       ifaceState.q = sp.get("q") || "";
       ifaceState.accessTier = "";
       ifaceState.market = "";
@@ -2844,23 +2887,73 @@ async function renderInterfaces() {
     <div id="iface-pager" class="pager"></div>
   </div>`;
 
+  const renderDrawerHtml = (det) => {
+    const pkgs = [
+      ...(det.packageNames?.pip || []).map((p) => `pip:${p}`),
+      ...(det.packageNames?.npm || []).map((p) => `npm:${p}`),
+    ];
+    const skillsHtml =
+      det.linkedSkills?.items?.length > 0
+        ? `<div class="iface-drawer-skills">${det.linkedSkills.items
+            .map(
+              (sk) =>
+                `<a class="iface-skill-link" href="${objectHref(sk.objectId)}" data-stop-card="1">${esc(sk.name)}</a>`,
+            )
+            .join("")}</div>`
+        : `<span class="faint">${esc(idict.noLinkedSkills || EN_DICT.interfaces.noLinkedSkills)}</span>`;
+    return [
+      det.freeTierLimits
+        ? `<div class="iface-drawer-row"><strong>${esc(idict.limitsLabel || EN_DICT.interfaces.limitsLabel)}:</strong>${esc(det.freeTierLimits)}</div>`
+        : "",
+      det.envVarPatterns?.length
+        ? `<div class="iface-drawer-row"><strong>${esc(idict.envVarsLabel || EN_DICT.interfaces.envVarsLabel)}:</strong><code>${esc(det.envVarPatterns.join(", "))}</code></div>`
+        : "",
+      pkgs.length
+        ? `<div class="iface-drawer-row"><strong>${esc(idict.packagesLabel || EN_DICT.interfaces.packagesLabel)}:</strong><code>${esc(pkgs.join(", "))}</code></div>`
+        : "",
+      det.baseHosts?.length
+        ? `<div class="iface-drawer-row"><strong>${esc(idict.hostsLabel || EN_DICT.interfaces.hostsLabel)}:</strong><code>${esc(det.baseHosts.slice(0, 5).join(", "))}</code></div>`
+        : "",
+      `<div class="iface-drawer-row"><strong>${esc(idict.topSkillsLabel || EN_DICT.interfaces.topSkillsLabel)} (${det.linkedSkillCount || 0}):</strong>${skillsHtml}</div>`,
+    ]
+      .filter(Boolean)
+      .join("");
+  };
+
   const loadList = async () => {
     const req = ++ifaceRequest;
-    const qs = new URLSearchParams();
-    if (ifaceState.q.trim()) qs.set("q", ifaceState.q.trim());
-    if (ifaceState.accessTier) qs.set("accessTier", ifaceState.accessTier);
-    if (ifaceState.market) qs.set("market", ifaceState.market);
-    if (ifaceState.kind) qs.set("kind", ifaceState.kind);
-    if (ifaceState.verificationStatus) qs.set("verificationStatus", ifaceState.verificationStatus);
-    qs.set("page", String(ifaceState.page));
-    qs.set("limit", "24");
-
     const gridEl = $("#iface-grid");
     const metaEl = $("#iface-meta");
     const pagerEl = $("#iface-pager");
     if (metaEl) metaEl.textContent = idict.loading || EN_DICT.interfaces.loading;
-    const data = await getJSON(`${API}/api/interfaces?${qs.toString()}`);
-    if (req !== ifaceRequest) return;
+
+    let data = null;
+    let preloadedDetail = null;
+    if (focusInterfaceId) {
+      const validFocusId = /^[a-z0-9][a-z0-9-]{0,79}$/.test(focusInterfaceId);
+      const det = validFocusId
+        ? await getJSON(`${API}/api/interfaces/${encodeURIComponent(focusInterfaceId)}?limit=12`)
+        : null;
+      if (req !== ifaceRequest) return;
+      if (det && typeof det.interfaceId === "string") {
+        preloadedDetail = det;
+        data = { total: 1, page: 1, limit: 24, hasMore: false, results: [det] };
+      } else {
+        data = { total: 0, page: 1, limit: 24, hasMore: false, results: [] };
+      }
+    } else {
+      const qs = new URLSearchParams();
+      if (ifaceState.q.trim()) qs.set("q", ifaceState.q.trim());
+      if (ifaceState.accessTier) qs.set("accessTier", ifaceState.accessTier);
+      if (ifaceState.market) qs.set("market", ifaceState.market);
+      if (ifaceState.kind) qs.set("kind", ifaceState.kind);
+      if (ifaceState.verificationStatus) qs.set("verificationStatus", ifaceState.verificationStatus);
+      qs.set("page", String(ifaceState.page));
+      qs.set("limit", "24");
+      data = await getJSON(`${API}/api/interfaces?${qs.toString()}`);
+      if (req !== ifaceRequest) return;
+    }
+
     if (!data) {
       if (metaEl) metaEl.textContent = d.searchUnavailable;
       if (gridEl) gridEl.innerHTML = "";
@@ -2871,7 +2964,7 @@ async function renderInterfaces() {
       ifaceState.page = data.page;
     }
     const totalEl = $("#iface-total-count");
-    if (totalEl && (!ifaceState.q && !ifaceState.accessTier && !ifaceState.market && !ifaceState.kind && !ifaceState.verificationStatus)) {
+    if (totalEl && (!focusInterfaceId && !ifaceState.q && !ifaceState.accessTier && !ifaceState.market && !ifaceState.kind && !ifaceState.verificationStatus)) {
       totalEl.textContent = fmt(data.total);
     } else if (totalEl && totalEl.textContent === "\u2014") {
       getJSON(`${API}/stats`).then((st) => {
@@ -2880,7 +2973,20 @@ async function renderInterfaces() {
     }
 
     if (metaEl) {
-      metaEl.textContent = `${fmt(data.total)} ${idict.unit || EN_DICT.interfaces.unit}`;
+      if (focusInterfaceId) {
+        const focusLabel = preloadedDetail
+          ? idict.focusedMeta || EN_DICT.interfaces.focusedMeta
+          : idict.empty || EN_DICT.interfaces.empty;
+        metaEl.innerHTML = `${esc(focusLabel)} \u00b7 <a href="#/interfaces" id="iface-show-all">${esc(idict.showAllBtn || EN_DICT.interfaces.showAllBtn)}</a>`;
+        $("#iface-show-all")?.addEventListener("click", (e) => {
+          e.preventDefault();
+          focusInterfaceId = "";
+          clearHashQuery();
+          void loadList();
+        });
+      } else {
+        metaEl.textContent = `${fmt(data.total)} ${idict.unit || EN_DICT.interfaces.unit}`;
+      }
     }
 
     const items = data.results || [];
@@ -2966,41 +3072,27 @@ async function renderInterfaces() {
             return;
           }
           drawer.dataset.loaded = "1";
-          const pkgs = [
-            ...(det.packageNames?.pip || []).map((p) => `pip:${p}`),
-            ...(det.packageNames?.npm || []).map((p) => `npm:${p}`),
-          ];
-          const skillsHtml =
-            det.linkedSkills?.items?.length > 0
-              ? `<div class="iface-drawer-skills">${det.linkedSkills.items
-                  .map(
-                    (sk) =>
-                      `<a class="iface-skill-link" href="${objectHref(sk.objectId)}" data-stop-card="1">${esc(sk.name)}</a>`,
-                  )
-                  .join("")}</div>`
-              : `<span class="faint">${esc(idict.noLinkedSkills || EN_DICT.interfaces.noLinkedSkills)}</span>`;
-          drawer.innerHTML = [
-            det.freeTierLimits
-              ? `<div class="iface-drawer-row"><strong>${esc(idict.limitsLabel || EN_DICT.interfaces.limitsLabel)}:</strong>${esc(det.freeTierLimits)}</div>`
-              : "",
-            det.envVarPatterns?.length
-              ? `<div class="iface-drawer-row"><strong>${esc(idict.envVarsLabel || EN_DICT.interfaces.envVarsLabel)}:</strong><code>${esc(det.envVarPatterns.join(", "))}</code></div>`
-              : "",
-            pkgs.length
-              ? `<div class="iface-drawer-row"><strong>${esc(idict.packagesLabel || EN_DICT.interfaces.packagesLabel)}:</strong><code>${esc(pkgs.join(", "))}</code></div>`
-              : "",
-            det.baseHosts?.length
-              ? `<div class="iface-drawer-row"><strong>${esc(idict.hostsLabel || EN_DICT.interfaces.hostsLabel)}:</strong><code>${esc(det.baseHosts.slice(0, 5).join(", "))}</code></div>`
-              : "",
-            `<div class="iface-drawer-row"><strong>${esc(idict.topSkillsLabel || EN_DICT.interfaces.topSkillsLabel)} (${det.linkedSkillCount || 0}):</strong>${skillsHtml}</div>`,
-          ]
-            .filter(Boolean)
-            .join("");
+          drawer.innerHTML = renderDrawerHtml(det);
           drawer.querySelectorAll("[data-stop-card]").forEach((a) => {
             a.addEventListener("click", (e) => e.stopPropagation());
           });
         }
       };
+      if (preloadedDetail) {
+        const focusDrawer = $(`#drawer-${CSS.escape(preloadedDetail.interfaceId)}`);
+        const focusBtn = gridEl.querySelector(`[data-toggle-iface="${CSS.escape(preloadedDetail.interfaceId)}"]`);
+        if (focusDrawer) {
+          focusDrawer.hidden = false;
+          focusDrawer.dataset.loaded = "1";
+          focusDrawer.innerHTML = renderDrawerHtml(preloadedDetail);
+          focusDrawer.querySelectorAll("[data-stop-card]").forEach((a) => {
+            a.addEventListener("click", (e) => e.stopPropagation());
+          });
+        }
+        if (focusBtn) {
+          focusBtn.textContent = idict.hideBtn || EN_DICT.interfaces.hideBtn;
+        }
+      }
       gridEl.querySelectorAll("[data-toggle-iface]").forEach((btn) => {
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -3043,6 +3135,7 @@ async function renderInterfaces() {
   };
 
   const clearHashQuery = () => {
+    focusInterfaceId = "";
     if (location.hash.includes("?")) {
       history.replaceState(null, "", "#/interfaces");
     }
@@ -3071,21 +3164,25 @@ async function renderInterfaces() {
     });
   });
   $("#iface-tier")?.addEventListener("change", (e) => {
+    clearHashQuery();
     ifaceState.accessTier = e.target.value;
     ifaceState.page = 1;
     void loadList();
   });
   $("#iface-market")?.addEventListener("change", (e) => {
+    clearHashQuery();
     ifaceState.market = e.target.value;
     ifaceState.page = 1;
     void loadList();
   });
   $("#iface-kind")?.addEventListener("change", (e) => {
+    clearHashQuery();
     ifaceState.kind = e.target.value;
     ifaceState.page = 1;
     void loadList();
   });
   $("#iface-status")?.addEventListener("change", (e) => {
+    clearHashQuery();
     ifaceState.verificationStatus = e.target.value;
     ifaceState.page = 1;
     void loadList();

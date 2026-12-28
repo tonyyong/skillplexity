@@ -66,7 +66,7 @@ Options:
 
 ## Remote MCP & Discovery Skill
 
-- **Remote MCP**: `https://skillplexity.com/mcp`
+- **Remote MCP**: `https://skillplexity.com/mcp` (`search_skills`, `inspect_skills`, and `search_interfaces`)
 - **Agent Discovery Skill**: `npx skills add tonyyong/skillplexity --skill find-investment-skills`
 - **Web Catalog**: `https://skillplexity.com`
 - **Source Code**: `https://github.com/tonyyong/skillplexity`

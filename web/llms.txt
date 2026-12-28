@@ -1,0 +1,34 @@
+# Skillplexity
+
+> Open-source discovery engine for investment-domain AI agents: 10,000+ code-audited investment skills and 880+ source-verified financial data interfaces (APIs, SDKs, MCP servers, portals). Free, read-only, updated daily.
+
+## Core Capabilities
+
+- **Investor Skill Library** (`https://skillplexity.com/`): Search and pre-check 10,000+ investment AI agent skills across equities, ETFs, SEC 13F filings, options, futures, bonds, macro, commodities, FX, and crypto in 6 languages. Listings surface static scanning (plus AI review where archive contents are available), explicit `uninspected` / `doc_code_mismatch` caveats, required API keys/env vars, execution mode, live-trading flags, and verified upstream install commands.
+- **Investor Data Interfaces** (`https://skillplexity.com/#/interfaces`): Discover 880+ source-verified financial data APIs, Python/JS SDKs, MCP servers, WebSockets, and portals with transparent third-party access tiers (`free`, `free_with_key`, `freemium`, `paid`), auth mechanisms, live-probe reachability levels, tiered datasets, official docs URLs, and linked skills.
+- **Connect & Install** (`https://skillplexity.com/#/connect`): 30-second setup for Remote MCP, the standalone discovery skill, CLI, and REST API.
+
+## Connect via Remote MCP (Recommended)
+
+- **Endpoint**: `https://skillplexity.com/mcp` (Streamable HTTP, strictly read-only, zero API key required)
+- **Tools**:
+  - `search_skills` — Multilingual hybrid search over 10,000+ audited investment skills returning compact triage cards.
+  - `inspect_skills` — Batch pre-install audit of 1-10 skills returning a 4-section Mini Skill Card Markdown (`skill-card@1`) with expected I/O, security/quality review, required credentials, and exact upstream CLI install commands.
+  - `search_interfaces` — Multilingual hybrid search (rules + semantic embeddings) over 880+ verified financial data APIs, SDKs, and MCP servers with optional `accessTier` filter and `topSkills` handoff to `inspect_skills`.
+
+## Public REST API & CLI
+
+- `GET https://skillplexity.com/api/objects/search?q=<query>&market=<US|CN_A|HK|JP|EU|UK|CA|GLOBAL|OTHER>&accessTier=<free|free_with_key|freemium|paid>`
+- `GET https://skillplexity.com/api/interfaces?q=<query>&accessTier=<free|free_with_key|freemium|paid>&market=<...>`
+- `GET https://skillplexity.com/api/interfaces/:interfaceId`
+- `GET https://skillplexity.com/api/objects/:objectId`
+- `GET https://skillplexity.com/api/objects/:objectId/install?agent=<codex|claude-code|cursor|openclaw|...>`
+- CLI: `npx skillplexity search "<query>" --access-tier free`
+- Standalone discovery skill: `npx skills add tonyyong/skillplexity --skill find-investment-skills`
+
+## Documentation & Source
+
+- GitHub Repository (MIT): https://github.com/tonyyong/skillplexity
+- API & MCP Reference: https://github.com/tonyyong/skillplexity/blob/main/docs/api.md
+- Data Schema: https://github.com/tonyyong/skillplexity/blob/main/docs/data-schema.md
+- Architecture: https://github.com/tonyyong/skillplexity/blob/main/docs/architecture.md

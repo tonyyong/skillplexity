@@ -4,49 +4,42 @@
 
 [![Live Catalog](https://img.shields.io/badge/Live-skillplexity.com-e0623a?style=flat-square)](https://skillplexity.com)
 [![Curated Skills](https://img.shields.io/badge/Skills-10%2C000%2B-3fb950?style=flat-square)](https://skillplexity.com)
+[![Data Interfaces](https://img.shields.io/badge/Data%20Interfaces-880%2B-2dd4bf?style=flat-square)](https://skillplexity.com/#/interfaces)
 [![Remote MCP](https://img.shields.io/badge/MCP-skillplexity.com%2Fmcp-58a6ff?style=flat-square)](https://skillplexity.com/#/connect)
-[![Platforms](https://img.shields.io/badge/Crawlers-6%20active%20(7%20platforms)-a371f7?style=flat-square)](https://skillplexity.com)
-[![Languages](https://img.shields.io/badge/Languages-6-2dd4bf?style=flat-square)](https://skillplexity.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=flat-square)](./LICENSE)
 
-**The open-source Investor Skill Library, Investor Data Interfaces catalog, and discovery engine for investment-domain AI agents.**
+**Turn any AI agent into a verified investment research assistant — free, open-source, zero API keys.**
 
-**10,000+ curated investment skills** · **880+ verified financial data interfaces** · **6 active crawlers (7 indexed platforms)** · **6-language discovery** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)** · Data Interfaces at **[skillplexity.com/#/interfaces](https://skillplexity.com/#/interfaces)** · Setup guide at **[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
+Skillplexity gives Codex, Claude Code, Cursor, Antigravity, Gemini CLI, OpenClaw, and any MCP client instant, read-only discovery across two curated financial registries updated daily:
 
-![Skillplexity — Investor Skill Library](./docs/assets/homepage.png)
+* **10,000+ Code-Audited Investment Skills** — Equities, ETFs, SEC 13F filings, options, macro, commodities & crypto across 9 markets and 6 languages, with upfront API-key, security, and live-trading checks before you install.
+* **880+ Source-Verified Financial Data Interfaces** — REST APIs, Python/JS SDKs, MCP servers & data portals with transparent free / key / freemium / paid tiers, live reachability verification, official docs, and linked skills.
+* **Zero-Setup Remote MCP (`https://skillplexity.com/mcp`)** — One read-only endpoint exposing `search_skills`, `inspect_skills`, and `search_interfaces` — plus a standalone discovery skill, CLI, and public REST API.
+
+**Live:** [skillplexity.com](https://skillplexity.com) · **Data Interfaces:** [skillplexity.com/#/interfaces](https://skillplexity.com/#/interfaces) · **Setup Guide:** [skillplexity.com/#/connect](https://skillplexity.com/#/connect)
+
+![Skillplexity — Investor Skill Library (Light Theme)](./docs/assets/homepage.png)
 
 ---
 
-## Use With Your AI Agent (30 Seconds)
+## Connect Your AI Agent in 30 Seconds
 
-Plug Skillplexity into **Codex**, **Claude Code**, **Antigravity**, **Pi**, **Cursor**, **Windsurf**, or any MCP-compatible agent — zero API keys and zero local servers required.
+### 1. Remote MCP (Recommended — Zero Local Server)
 
-### 1. Install the Discovery Skill (Recommended)
-
-Gives your agent the [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) workflow to search with strict market/asset/access filters and inspect required API keys. `npx skills` automatically detects your installed agent (Codex, Claude Code, Antigravity, Cursor, Windsurf, Pi, OpenClaw, and 20+ more):
+Connect directly to `https://skillplexity.com/mcp` (read-only Streamable HTTP, no API key required):
 
 ```bash
-npx skills add tonyyong/skillplexity --skill find-investment-skills
-```
-
-Then ask your agent naturally:
-* *"Find a free skill that tracks hedge fund 13F holdings or SEC Form 4 insider buying with no paid API key, and verify its upstream source before installing."*
-* *"Search Skillplexity for earnings call transcript and guidance analysis skills, compare their required API keys, and shortlist the top 3."*
-* *"Find skills for unusual options flow or Polymarket prediction market arbitrage, show their access constraints and licenses, and ask before installing."*
-
-### 2. Connect Remote MCP (`https://skillplexity.com/mcp`)
-
-Read-only Streamable HTTP MCP server exposing `search_skills` (compact triage JSON), `inspect_skills` (single-channel 4-section Mini Skill Card Markdown projected live from `skill-card@1`), and `search_interfaces` (EN/ZH purpose-driven discovery over 880+ verified financial data APIs, SDKs, MCP servers & portals with optional `accessTier` filter and linked skill handoff):
-
-```bash
-# Claude Code (one-liner)
+# Claude Code
 claude mcp add --transport http skillplexity https://skillplexity.com/mcp
 
-# Codex CLI (one-liner)
+# Codex CLI
 codex mcp add skillplexity --url https://skillplexity.com/mcp
 ```
 
-For **Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`), or **Antigravity** (`~/.gemini/config/mcp_config.json`):
+<details>
+<summary><strong>Cursor, Windsurf, Antigravity, Gemini CLI &amp; OpenCode config snippets</strong></summary>
+
+**Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`), or **Antigravity** (`~/.gemini/config/mcp_config.json`):
 
 ```json
 {
@@ -58,7 +51,7 @@ For **Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_conf
 }
 ```
 
-For **Gemini CLI** (`~/.gemini/settings.json`), use `httpUrl` with `"trust": true` (all three Skillplexity MCP tools are strictly read-only; run outside `--approval-mode plan`, as Gemini CLI Plan Mode currently hides MCP tools):
+**Gemini CLI** (`~/.gemini/settings.json` — all three Skillplexity MCP tools are strictly read-only; run outside `--approval-mode plan`):
 
 ```json
 {
@@ -71,7 +64,7 @@ For **Gemini CLI** (`~/.gemini/settings.json`), use `httpUrl` with `"trust": tru
 }
 ```
 
-For **OpenCode**:
+**OpenCode** (`opencode.json`):
 
 ```json
 {
@@ -86,69 +79,72 @@ For **OpenCode**:
 }
 ```
 
-### 3. CLI (`npx skillplexity`)
+</details>
 
-Search the catalog and inspect upstream sources and native install commands directly from your terminal (package source in [`packages/cli`](./packages/cli)):
+**Three read-only MCP tools included:**
+* `search_skills` — Multilingual hybrid search over 10,000+ audited investment skills returning compact triage cards.
+* `inspect_skills` — Batch pre-install audit of 1–10 skills returning a 4-section Mini Skill Card (`skill-card@1`) with expected I/O, security review, required env vars, and native upstream install commands.
+* `search_interfaces` — Multilingual hybrid search (rules + `gemini-embedding-2` semantic embeddings) over 880+ verified financial data APIs, SDKs & MCP servers with optional `accessTier` filter and `topSkills` handoff to `inspect_skills`.
+
+**Try asking your agent right away:**
+* *"Find free, no-API-key data interfaces for US SEC 13F filings or China A-share financials, and show me the top verified skills that use them."*
+* *"Find a free skill that tracks hedge fund 13F holdings or SEC Form 4 insider buying with no paid API key, and verify its upstream source before installing."*
+* *"Search Skillplexity for earnings call transcript or unusual options flow skills, compare their required API keys and licenses, and shortlist the top 3."*
+
+### 2. Standalone Discovery Skill (20+ Agents)
+
+Prefer a local workflow or using an agent without MCP? Install [`find-investment-skills`](./skills/find-investment-skills/SKILL.md) once:
 
 ```bash
-npx skillplexity search "US options volatility" --access-tier free
-npx skillplexity info obj:02647b4accaf8859
+npx skills add tonyyong/skillplexity --skill find-investment-skills
 ```
 
-### 4. Direct REST API
+### 3. CLI & Direct REST API
 
 ```bash
-# Search verified investment skills
+# Zero-dependency CLI (packages/cli)
+npx skillplexity search "US options volatility" --access-tier free
+npx skillplexity info obj:02647b4accaf8859
+
+# REST API: search verified investment skills
 curl -fsSG https://skillplexity.com/api/objects/search \
   --data-urlencode "q=hedge fund 13F institutional holdings" \
   --data "market=US&accessTier=free&limit=5"
 
-# Resolve a verified upstream install command (supports 11 agents: codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi)
-curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
-
-# Search verified upstream financial data interfaces (REST + MCP search_interfaces)
+# REST API: search verified financial data interfaces
 curl -fsSG https://skillplexity.com/api/interfaces \
   --data-urlencode "q=free US SEC 13F filings" \
   --data "accessTier=free&limit=5"
+
+# REST API: resolve verified upstream install command (11 agents supported)
+curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
 ```
+
+---
+
+## Investor Data Interfaces Catalog
+
+Stop guessing which financial APIs are actually free, keyless, live, or already supported by community skills. Skillplexity indexes **880+ source-verified financial data interfaces** linked directly to the skill catalog:
+
+![Skillplexity — Investor Data Interfaces (Light Theme)](./docs/assets/interfaces.png)
+
+* **Transparent Third-Party Access Tiers**: `Free` (no key) · `Free with Key` · `Freemium` · `Paid API` — Skillplexity itself is 100% free.
+* **5-Level Orthogonal Verification**: `L3 Live Verified` · `L2 Endpoint Reachable` · `L1 Docs Reachable` · `L0 Unreachable` · `Deprecated`.
+* **Bidirectional Skill Rollup**: Verified interface tiers, canonical provider names, market upper bounds, and deprecation/reachability warnings flow automatically into linked skill cards.
 
 ---
 
 ## Why Skillplexity?
 
-AI agents are rapidly changing how self-directed investors, analysts, and quants research markets — from reading SEC, EDINET, and DART filings and screening equities to monitoring macro indicators, options volatility, commodities, and crypto flows. Thousands of reusable **AI agent skills** are already shared across GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, and Skills.sh.
-
-**The problem is discovery and signal-to-noise:**
-* Useful investment skills are scattered across fragmented platforms with duplicate mirrors and inconsistent version numbers.
-* General skill directories mix real investing tools with unrelated coding helpers, thin marketing blurbs, and broken stubs missing their scripts or data.
-* Investors cannot filter by what actually matters to a decision: *Which market? Which asset class? Tool or investing methodology? Runs out of the box, requires an API key, or sits behind a paid subscription?*
-
-**Our goal** is to maintain an open, barrier-free **Investor Skill Library** so anyone building or using investing agents can discover trustworthy skills in seconds, compare versions across platforms, and install safely from the author's original source — while providing a clean, structured API and MCP foundation for downstream evaluation frameworks and agent workflows.
-
----
-
-## What You Can Do With Skillplexity
-
-* **Explore 10,000+ Verified Investment Skills**: Continuously refreshed every day from 6 active crawlers (GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, and Skills.sh; 7 indexed platforms including historical SkillsMP entries), automatically filtering out non-investment noise, broken stubs, and incomplete shells.
-* **Filter Across 7 Investing Dimensions**:
-  * **Skill Type** (`executionMode`): `Bundled script` · `External tool setup` · `Analysis framework only`
-  * **Market**: `CN_A` · `HK` · `US` · `JP` · `EU` · `UK` · `CA` · `Global`
-  * **Asset Class**: `Stock` · `Fund / ETF` · `REIT` · `Bond` · `Option` · `Futures` · `Commodity` · `Crypto` · `FX` · `Macro`
-  * **Investment Philosophy**: `Value` · `Growth` · `Indexing` · `Quantitative` · `Arbitrage` · `Timing` · `Charting` · `Info-driven` · `Alternatives` · `Neutral`
-  * **Access tier**: `Free` (no key required) · `Free with Key` (free API key) · `Freemium` (free tier + paid upgrades) · `Paid API` (paid API/subscription)
-  * **Language**: `English` · `Chinese` · `Spanish` · `French` · `Japanese` · `Korean` · `Other`
-  * **Freshness**: `Last 24 hours` · `Last 7 days` · `Last 30 days` · `Past 3 months`
-* **Cross-Lingual High-Precision Search (EN, ZH, JA, KO, ES, FR)**: Understands multilingual investing queries as well as exact API names and technical identifiers, filtering out off-topic asset classes instead of flooding later pages with keyword noise. The web UI is fully bilingual (EN / ZH) with automatic browser-language detection.
-* **Transparent Source-Based Native Install Commands**: Every skill detail page shows instant, native upstream CLI commands per source (`npx skills add` for GitHub, `openclaw skills install` / `npx -y clawhub@latest install` for ClawHub, `skillhub install` for SkillHub, `modelscope skills add` for ModelScope) with multi-mirror source tabs — letting you choose the publisher and CLI you trust, while SkillHub `clawhub_<handle>` / `<handle>` aliases collapse to one canonical listing and ambiguous multi-publisher SkillHub slugs degrade to link-only upstream pages (across both `skill-card@1` and CLI) rather than emitting an ambiguous slug-only command. `/api/objects/:objectId/install` continues to serve verified `argv` resolution for automated agents.
-* **Pre-Install Skill Card, Risk Banners & Primary Docs**: Every detail page defaults to a structured 4-section **Skill Card** tab (`Capability & Fit`, `Trust & Safety`, `Requirements & Credentials`, `Quick Start`) backed by full-package & monotonic pre-strip static security inspection across all bound archives (`suspicious` and `stub_or_mock` objects stay hard-hidden from public browse/search/catalog counts while displaying prominent risk banners and disabled install copying on direct lookup) and separate companion-file inventory vs. reviewed-content disclosure for documentation-only packages, paired with a **`SKILL.md`** tab to inspect the primary entry document and package directory structure directly in the web UI.
-* **Track Cross-Platform Mirrors & Versions**: Consolidates identical packages and cross-platform upgrades into one canonical skill record while preserving version history and direct upstream attribution.
-* **Built-In Issue Reporting & Structured Telemetry**: Every skill detail page includes a one-click bilingual **Report issue** panel (broken links, install errors, metadata/access mismatches, or author takedown) that opens a pre-filled GitHub Issue form, backed by zero-DB, privacy-safe structured JSON access logging across Web, CLI, REST, and MCP.
+* **Signal over noise**: Continuously refreshed daily across 6 active crawlers (GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, Skills.sh; 7 indexed platforms), rejecting non-investment utilities, empty shells, and `suspicious` / `stub_or_mock` packages.
+* **Decision-ready filters**: Filter across 7 dimensions — Skill Type (`runnable_script`, `api_or_cli_guide`, `methodology_guide`), 9 Markets (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`), 10 Asset Classes, Investment Philosophy, Access Tier, 6+ Languages, and Freshness.
+* **Safe, transparent installation**: Native upstream CLI commands per source (`npx skills add`, `openclaw skills install`, `skillhub install`, `modelscope skills add`), pre-install security & credential cards, and zero redistribution of third-party archives.
 
 ---
 
 ## Self-Host & Local Development
 
-Requires **Node.js 24+**.
+Requires **Node.js 24+** (uses built-in `node:sqlite`, zero native C++ build steps, only 4 runtime dependencies).
 
 ```bash
 git clone https://github.com/tonyyong/skillplexity.git
@@ -157,77 +153,73 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000/` — the server boots immediately with a bundled demo catalog so you can try search, filters, install handoffs, and detail views with zero API keys.
+Open `http://localhost:3000/` — boots immediately against the bundled synthetic demo DB (`data/demo/skills-demo.db`, 0 API keys required).
 
-To load the full 10,000+ skill metadata index snapshot or enable semantic hybrid search:
+To download the full public metadata snapshot (10,000+ skills + 880+ verified interfaces & 768d embeddings, raw `SKILL.md` stripped):
 
 ```bash
 cp .env.example .env
-npm run download-db   # Pull the latest published metadata-only SQLite index
+npm run download-db
 npm run dev
 ```
 
-To run tests and code checks locally:
+<details>
+<summary><strong>7-dimension filter reference, verification commands &amp; repository layout</strong></summary>
+
+* **Skill Type**: `Bundled script` · `External tool setup` · `Analysis framework only`
+* **Markets (9)**: `CN_A` · `HK` · `US` · `JP` · `EU` · `UK` · `CA` · `GLOBAL` · `OTHER`
+* **Asset Classes (10)**: `Stock` · `Fund / ETF` · `REIT` · `Bond` · `Option` · `Futures` · `Commodity` · `Crypto` · `FX` · `Macro`
+* **Investment Philosophy**: `Value` · `Growth` · `Indexing` · `Quantitative` · `Arbitrage` · `Timing` · `Charting` · `Info-driven` · `Alternatives` · `Neutral`
+* **Access Tier**: `Free` · `Free with Key` · `Freemium` · `Paid API`
 
 ```bash
-npm test
-npm run typecheck
-npm run lint
-npm run audit
+npm run typecheck         # TypeScript strict check
+npm run lint              # ESLint (--max-warnings 0)
+npm test                  # Unit + regression + live smoke & Headless Chrome E2E
+npm run audit             # npm audit (--audit-level=moderate)
 npm run audit-db          # Full-corpus SQLite integrity invariant gate
-npm run bench:search      # Search quality & latency benchmark (FTS5 or hybrid)
+npm run bench:search      # Search quality & latency benchmark
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
-npm run test:e2e          # Headless Chrome E2E audit (desktop + mobile, EN + ZH)
+npm run sync-interfaces   # Recompute SQLite interfaces + dependency rollup (--config, --embed)
 ```
-
----
-
-## Under the Hood
-
-For contributors and self-hosters who want to extend or deploy Skillplexity:
-
-* **Lightweight Single-SQLite Core**: Built on Node 24's built-in `node:sqlite` and Hono with minimal runtime dependencies (`hono`, `fflate`, `tsx`, `@modelcontextprotocol/sdk`) and a dependency-free vanilla web UI.
-* **Two-Stage Hybrid Search**: Lazily warms a lean in-memory 768-dimensional semantic index (via B-tree keyset seeks and the index-only `idx_v4_versions_search_lean` covering index) fused via Reciprocal Rank Fusion (`RRF`) with SQLite FTS5 BM25 (quoted CJK bigram phrases + short acronyms/codes) and exact entity matches plus protected first-window slots, then batch-hydrates `expected_input`, `capabilities`, `limitations`, `SKILL.md` distillation, sanitized query-anchored KWIC evidence, and install readiness strictly for the 50-candidate precision verification window (`rankScore` with symmetric `queryLanguageBoost`, monotonic `githubStarsBoost`, quality/readiness penalties, intent-aware service and skill-family diversification with atomic pagination locking, and `nearMatches` abstention; SQLite FTS5 also serves offline fallback) with page-depth/concurrency budget guardrails.
-* **Automated Daily Pipeline**: Runs parallel discovery, cross-platform version consolidation with structural mirror provenance demotion, Single-Pass 1 MB structured extraction, zero-LLM versioned static fact reconciliation, batched checkpoint commits, and daily change reporting.
-
-### Repository Layout
 
 ```text
 skillplexity/
-├── config/               # Runtime audit configuration
-├── docs/                 # Architecture diagrams, data schema, AI specs, pipeline guide, HTTP API & deployment docs
+├── config/               # Runtime audit threshold config (audit.json)
+├── docs/                 # Architecture, data schema, AI specs, pipeline, API & deployment guides
 ├── src/
-│   ├── server/           # Hono HTTP server, Skill Lab REST API, remote MCP (/mcp), rate limits & telemetry
-│   ├── core/             # SQLite DB layer, Clean-Slate v4 schema/projection, Single-Pass 1 MB extractor, hybrid search, Gemini client, version resolver
-│   ├── pipeline/         # Daily refresh (v4 Single-Pass), parallel crawl, DB downloader, source repair, 4-layer QA gates, takedown CLI
-│   ├── crawlers/         # 6 active upstream source crawlers and >20MB subdir fallback
-│   ├── identity/         # Canonical types, fingerprinting, and semver utilities
+│   ├── server/           # Hono HTTP server, REST API, Remote MCP (/mcp), rate limits & telemetry
+│   ├── core/             # SQLite layer, v4 schema/projection, interface catalog, Single-Pass extractor, hybrid search
+│   ├── pipeline/         # Daily refresh, crawl, DB downloader, public exporter, interface sync, QA gates, takedown
+│   ├── crawlers/         # 6 active upstream source crawlers
+│   ├── identity/         # Canonical types, fingerprinting & semver utilities
 │   └── parser/           # Skill document parser helpers
-├── packages/cli/         # Zero-dependency `npx skillplexity` CLI (`search` & `info`)
+├── packages/cli/         # Zero-dependency `npx skillplexity` CLI
 ├── skills/               # First-party discovery skill (find-investment-skills)
-├── data/curation/        # 6-language ontology relevance seeds, blocklist, and discovery queries
-├── web/                  # Vanilla SPA (Investor Skill Library, Connect & Install, Detail, Daily Refresh)
-├── data/demo/            # Compact synthetic demo database for zero-key local runs & CI
-├── tests/                # Unit, regression, and deployment smoke tests
+├── web/                  # Dependency-free bilingual SPA + robots.txt, sitemap.xml & llms.txt
+├── data/demo/            # Compact synthetic demo SQLite DB for zero-key runs & CI
+├── tests/                # Unit, regression & deployment smoke tests
 └── Dockerfile            # Minimal Node 24 container image
 ```
+
+</details>
 
 ---
 
 ## Documentation
 
-* **[Architecture & Diagrams](./docs/architecture.md)** — System panorama, hybrid search flow, taxonomy & access-model matrix, version resolution, and data schema.
-* **[AI Models & Static Scanner I/O Spec](./docs/ai-pipeline-and-models.md)** — Complete input/output contracts for the full-ZIP static scanner and all 4 active offline/online AI call sites (Single-Pass LLM, Document Embedding, Query Embedding, Decision API, plus 0-LLM card projection).
-* **[Data Schema (Clean-Slate v4)](./docs/data-schema.md)** — Canonical SQLite tables, length/truncation caps, popularity & upstream timestamp hygiene rules, MECE taxonomy, and `distillSkillMd` specification.
-* **[Daily Pipeline Guide](./docs/pipeline.md)** — Incremental crawling, staging-to-production sync, structured classification, and takedown CLI.
-* **[HTTP API & MCP Reference](./docs/api.md)** — Full REST specification, 11-agent `/api/objects/:objectId/install` resolution, remote `/mcp` tools, and downstream service contracts.
-* **[Skill Lab API Specification](./docs/skill-lab-api.md)** — Design specification for agent discovery, source resolution, consent-gated local installation, and MCP delivery.
-* **[Deployment & Operations](./docs/deployment.md)** — Local quickstart, Docker self-hosting, reverse-proxy best practices, and periodic refresh scheduling.
+* **[HTTP API & MCP Reference](./docs/api.md)** — Full REST spec, `/api/interfaces`, 11-agent `/install`, and Remote `/mcp` contracts.
+* **[Architecture & Diagrams](./docs/architecture.md)** — System panorama, hybrid search flow, taxonomy & access matrix, version resolution.
+* **[Data Schema (Clean-Slate v4)](./docs/data-schema.md)** — SQLite tables (`objects`, `object_versions`, `interfaces`, `object_version_interfaces`), invariants, and `distillSkillMd`.
+* **[AI Models & Static Scanner I/O](./docs/ai-pipeline-and-models.md)** — Offline Single-Pass 1 MB extraction, skill & interface embeddings, online hybrid reranking.
+* **[Daily Pipeline Guide](./docs/pipeline.md)** — Incremental crawling, version resolution, dependency rollup, and takedown CLI.
+* **[Deployment & Operations](./docs/deployment.md)** — Local quickstart, Docker self-hosting, and periodic refresh scheduling.
+* **[Skill Lab API Specification](./docs/skill-lab-api.md)** — Core agent discovery and consent-gated local installation design spec.
 
 ---
 
 ## License, Attribution & Content Removal
 
-* **Code License**: The Skillplexity codebase, schema, taxonomy, and documentation are licensed under the **[MIT License](./LICENSE)**.
-* **Third-Party Skills**: Indexed metadata links directly to original upstream repositories and platforms. All third-party skill content remains the property of its respective authors under their original upstream licenses, and Skillplexity does not redistribute third-party packages. See **[NOTICE.md](./NOTICE.md)**.
-* **Author Opt-Out / Takedown**: If you are a skill author or rights holder and want your skill removed from Skillplexity (and permanently excluded from future crawls), see **[DATA_POLICY.md](./DATA_POLICY.md)** or submit a **[Content Removal Request](https://github.com/tonyyong/skillplexity/issues/new?template=content-removal.yml)**.
+* **Code License**: MIT License ([LICENSE](./LICENSE)).
+* **Third-Party Attribution**: Indexed metadata links directly to original upstream repositories and platforms under their own licenses; Skillplexity never redistributes third-party archives. See [NOTICE.md](./NOTICE.md).
+* **Author Opt-Out / Takedown**: See [DATA_POLICY.md](./DATA_POLICY.md) or open a [Content Removal Request](https://github.com/tonyyong/skillplexity/issues/new?template=content-removal.yml).

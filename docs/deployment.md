@@ -13,9 +13,9 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000/`. Browse, all 7 facet filters, detail inspection, offline SQLite FTS5 search, `/api/objects/:objectId/install`, and `POST /mcp` work out of the box with zero secrets.
+Open `http://localhost:3000/`. Browse, all 7 facet filters, Investor Data Interfaces (`#/interfaces`, `GET /api/interfaces`), detail inspection, offline SQLite FTS5 & lexical interface search, `/api/objects/:objectId/install`, `POST /mcp` (`search_skills`, `inspect_skills`, `search_interfaces`), and machine-readable `/llms.txt` + `/sitemap.xml` work out of the box with zero secrets.
 
-To enable full 2-stage hybrid semantic search (768d embeddings + `gemini-decision-2` precision gate):
+To enable full 2-stage hybrid semantic skill search (768d embeddings + `gemini-decision-2` precision gate) and hybrid semantic data-interface search (rules + `gemini-embedding-2` cosine similarity):
 
 ```bash
 cp .env.example .env
@@ -31,11 +31,14 @@ To respect third-party authorship and keep Git clones small, Skillplexity distri
 
 ```bash
 # Option A: Download the latest published metadata-only index snapshot from GitHub Releases
-# (includes taxonomy, AI summaries, 768d embeddings, and upstream source URLs; strips raw third-party SKILL.md bodies)
+# (includes 10,000+ skill taxonomy/summaries/768d embeddings + 880+ verified financial data interfaces & 768d embeddings; strips raw third-party SKILL.md bodies)
 npm run download-db
 
 # Option B: Build your own full local corpus directly from upstream sources
 npm run refresh
+
+# Recompute SQLite interfaces + bidirectional skill dependency rollup (optional --config <json|jsonl>, --embed)
+npm run sync-interfaces -- --db=data/corpus/skills-v3.db
 ```
 
 Override the database location at runtime with `SKILLS_DB_PATH=/path/to/skills-v3.db`.

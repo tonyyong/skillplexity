@@ -784,6 +784,14 @@ function createPerRequestServer(
           hasMore: out.hasMore,
           zeroResults: out.results.length === 0,
           ...("searchEngine" in out && out.searchEngine ? { searchEngine: out.searchEngine } : {}),
+          results: out.results.slice(0, 10).map((r, idx) => ({
+            rank: idx + 1,
+            interfaceId: r.interfaceId,
+            name: r.name,
+            accessTier: r.accessTier,
+            verificationStatus: r.verificationStatus,
+            linkedSkillCount: r.linkedSkillCount,
+          })),
         },
         { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
       );

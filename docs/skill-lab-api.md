@@ -2,7 +2,7 @@
 
 Design and implementation specification for Skillplexity · Accepted · 2026-12-14 · Baseline `47c5aec`
 
-> Note: This document records the accepted Skill Lab API & MCP design specification. Subsequent additions—including source-based native upstream install commands in the web UI, the zero-dependency `packages/cli` (`npx skillplexity`), and the 4-layer integrity/verification gates—are documented in [`api.md`](./api.md), [`architecture.md`](./architecture.md), and [`pipeline.md`](./pipeline.md).
+> Note: This document records the accepted Skill Lab API & MCP design specification. Subsequent additions—including source-based native upstream install commands in the web UI, the zero-dependency `packages/cli` (`npx skillplexity`), the verified Investor Data Interfaces catalog (`GET /[api/]interfaces`, MCP `search_interfaces`, bidirectional skill dependency rollup), and the 4-layer integrity/verification gates—are documented in [`api.md`](./api.md), [`architecture.md`](./architecture.md), [`data-schema.md`](./data-schema.md), and [`pipeline.md`](./pipeline.md).
 
 ## Product decision
 

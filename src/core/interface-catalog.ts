@@ -1407,13 +1407,14 @@ function scoreInterfaceQueryMatch(
   }
   if (tokens.length > 1 && matchedTokens === tokens.length) score += 20;
 
+  const directTextScore = score;
+
   let marketHits = 0;
   if (intents.markets.size > 0) {
     for (const m of intents.markets) {
       if (rowMarkets.includes(m)) marketHits += 1;
     }
     if (marketHits > 0) score += 26;
-    else if (rowMarkets.includes("GLOBAL")) score += 8;
   }
 
   let datasetHits = 0;
@@ -1424,8 +1425,18 @@ function scoreInterfaceQueryMatch(
     if (datasetHits > 0) score += 30 * Math.min(2, datasetHits);
   }
 
-  if (intents.markets.size > 0 && intents.datasets.size > 0 && marketHits > 0 && datasetHits > 0) {
-    score += 24;
+  if (intents.markets.size > 0 && marketHits === 0 && rowMarkets.includes("GLOBAL")) {
+    if (intents.datasets.size === 0 || datasetHits > 0) {
+      score += 8;
+    }
+  }
+
+  if (intents.markets.size > 0 && intents.datasets.size > 0) {
+    if (marketHits > 0 && datasetHits > 0) {
+      score += 24;
+    } else if (directTextScore === 0 && datasetHits === 0) {
+      score = 0;
+    }
   }
 
   if (score > 0 && intents.freeIntent) {

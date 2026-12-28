@@ -284,6 +284,34 @@ describe("interface catalog invariants, rollup, and discovery", () => {
     expect(zhSearch.total).toBeGreaterThan(0);
     expect(zhSearch.results.every((r) => r.accessTier === "free")).toBe(true);
 
+    const multiIntentDb = new DatabaseSync(":memory:");
+    initV4Schema(multiIntentDb);
+    syncInterfacesCatalogToDb(
+      multiIntentDb,
+      [
+        makeEntry({
+          interface_id: "hk-options-feed",
+          name: "HK Options Feed",
+          purpose: "Hong Kong equity options chains and implied volatility.",
+          scope: { markets: ["HK"], asset_classes: ["options"] },
+          datasets_by_tier: { free: ["options_derivatives"] },
+          base_hosts: ["hk-options.example"],
+        }),
+        makeEntry({
+          interface_id: "global-shipping-feed",
+          name: "Global Shipping Feed",
+          purpose: "Global maritime vessel AIS locations and port calls.",
+          scope: { markets: ["GLOBAL"], asset_classes: ["commodity"] },
+          datasets_by_tier: { free: ["maritime_ais"] },
+          base_hosts: ["shipping.example"],
+        }),
+      ],
+      { generatedAt: "2026-12-28T00:00:00Z" },
+    );
+    const hkOpt = searchInterfaces(multiIntentDb, { query: "\u6e2f\u80a1 \u671f\u6743", limit: 10 });
+    expect(hkOpt.results.map((r) => r.interfaceId)).toEqual(["hk-options-feed"]);
+    multiIntentDb.close();
+
     const mcpOut = searchInterfacesForMcp(db, { query: "free US SEC 13F filings", accessTier: "free", limit: 5 });
     expect(mcpOut.results.length).toBeGreaterThan(0);
     const sec = mcpOut.results.find((r) => r.interfaceId === "sec-edgar");
@@ -434,6 +462,23 @@ describe("interface catalog invariants, rollup, and discovery", () => {
       expect(badDetPage.status).toBe(400);
       const highPage = await app.request("/api/interfaces?page=25&limit=24");
       expect(highPage.status).toBe(200);
+
+      const robotsRes = await app.request("/robots.txt");
+      expect(robotsRes.status).toBe(200);
+      expect(await robotsRes.text()).toContain("Sitemap: https://skillplexity.com/sitemap.xml");
+
+      const sitemapRes = await app.request("/sitemap.xml");
+      expect(sitemapRes.status).toBe(200);
+      expect(sitemapRes.headers.get("content-type")).toContain("application/xml");
+      expect(await sitemapRes.text()).toContain("https://skillplexity.com/");
+
+      const llmsRes = await app.request("/llms.txt");
+      expect(llmsRes.status).toBe(200);
+      expect(await llmsRes.text()).toContain("search_interfaces");
+
+      const ogRes = await app.request("/og-image.png");
+      expect(ogRes.status).toBe(200);
+      expect(ogRes.headers.get("content-type")).toContain("image/png");
     } finally {
       db.close();
     }

@@ -1032,7 +1032,7 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
       "desktop_connect_install_page",
       connectReady &&
         mcpTabsCount === 5 &&
-        trustCards === 3 &&
+        trustCards === 4 &&
         claudeCmd.includes("claude mcp add") &&
         codexCmd.includes("codex mcp add") &&
         jsonCmd.includes('"mcpServers"') &&
@@ -1042,6 +1042,20 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
         opencodeCmd.includes('"servers"') &&
         connectOverflow.ok,
       `mcpTabs=${mcpTabsCount} trustCards=${trustCards} overflow=${connectOverflow.scrollWidth}/${connectOverflow.innerWidth}`,
+    );
+
+    await cdp.navigate(`${targetUrl}/#/interfaces?id=sec-edgar`);
+    const focusedIfaceReady = await cdp.waitFor(
+      'document.querySelectorAll(".iface-card").length === 1 && document.querySelector("#drawer-sec-edgar:not([hidden])") !== null',
+    );
+    const focusedCardCount = await cdp.eval<number>(`document.querySelectorAll(".iface-card").length`);
+    const focusedDrawerOpen = await cdp.eval<boolean>(
+      `Boolean(document.querySelector("#drawer-sec-edgar") && !document.querySelector("#drawer-sec-edgar").hidden)`,
+    );
+    record(
+      "desktop_focused_interface_deeplink",
+      focusedIfaceReady && focusedCardCount === 1 && focusedDrawerOpen,
+      `cards=${focusedCardCount} drawerOpen=${focusedDrawerOpen}`,
     );
 
     const beforeUpdIdx = observedApiUrls.length;

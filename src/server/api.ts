@@ -398,6 +398,7 @@ function mimeForPath(filePath: string): string {
     ".js": "application/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
@@ -2224,6 +2225,14 @@ export function createV3App(opts: V3AppOptions = {}): {
         limit: out.limit,
         total: out.total,
         resultCount: out.results.length,
+        results: out.results.slice(0, 10).map((r, idx) => ({
+          rank: idx + 1,
+          interfaceId: r.interfaceId,
+          name: r.name,
+          accessTier: r.accessTier,
+          verificationStatus: r.verificationStatus,
+          linkedSkillCount: r.linkedSkillCount,
+        })),
       },
       { status: 200, latencyMs: Date.now() - t0 },
     );

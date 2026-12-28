@@ -4,16 +4,53 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#0b0b0d" />
-  <meta name="description" content="Open-source Investor Skill Library & Financial Data Interface Catalog for AI agents. Discover 10,000+ verified investment skills and 880+ verified financial APIs/SDKs/MCPs via CLI or Remote MCP." />
+  <meta name="description" content="Free open-source discovery engine for investment AI agents: 10,000+ code-audited investment skills and 880+ source-verified financial data interfaces (APIs, SDKs, MCP servers) with zero-setup Remote MCP and REST API." />
+  <meta name="keywords" content="investment AI agent skills, financial data API catalog, MCP server finance, SEC EDGAR API, AkShare, stock market AI tools, quant trading skills, Skillplexity" />
+  <link rel="canonical" href="https://skillplexity.com/" />
+  <meta property="og:site_name" content="Skillplexity" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Skillplexity — Investor Skill Library" />
-  <meta property="og:description" content="Discover verified open-source investment AI agent skills and financial data interfaces. One-click CLI install and Remote MCP ready." />
+  <meta property="og:title" content="Skillplexity — Investor Skill Library & Financial Data Interfaces for AI Agents" />
+  <meta property="og:description" content="Discover 10,000+ code-audited investment AI skills and 880+ source-verified financial data APIs, SDKs, and MCP servers. Free, read-only Remote MCP ready in 30 seconds." />
   <meta property="og:url" content="https://skillplexity.com/" />
+  <meta property="og:image" content="https://skillplexity.com/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Skillplexity Investor Skill Library and Financial Data Interfaces" />
   <meta name="twitter:card" content="summary_large_image" />
-  <title>Skillplexity — Investor Skill Library</title>
+  <meta name="twitter:title" content="Skillplexity — Investor Skill Library & Financial Data Interfaces" />
+  <meta name="twitter:description" content="10,000+ audited investment AI agent skills & 880+ verified financial data APIs, SDKs, and MCPs. Free Remote MCP at skillplexity.com/mcp." />
+  <meta name="twitter:image" content="https://skillplexity.com/og-image.png" />
+  <title>Skillplexity — Investor Skill Library &amp; Financial Data Interfaces</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
-  <link rel="stylesheet" href="/style.css?v=122" />
+  <link rel="stylesheet" href="/style.css?v=123" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebApplication",
+        "name": "Skillplexity",
+        "url": "https://skillplexity.com/",
+        "applicationCategory": "FinanceApplication",
+        "operatingSystem": "Web",
+        "isAccessibleForFree": true,
+        "license": "https://opensource.org/licenses/MIT",
+        "description": "Open-source discovery engine for investment AI agents featuring 10,000+ code-audited investment skills, 880+ source-verified financial data interfaces (APIs, SDKs, MCP servers), a zero-setup read-only Remote MCP server, CLI, and REST API.",
+        "sameAs": [
+          "https://github.com/tonyyong/skillplexity"
+        ]
+      },
+      {
+        "@type": "DataCatalog",
+        "name": "Skillplexity Investor Data Interfaces",
+        "url": "https://skillplexity.com/#/interfaces",
+        "isAccessibleForFree": true,
+        "description": "Source-verified catalog of 880+ financial and investment data APIs, SDK wrappers, MCP servers, WebSockets, and portals with transparent free/key/paid tiers and live reachability verification."
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <header class="nav">
@@ -30,7 +67,20 @@
     </div>
   </header>
 
-  <main id="app"></main>
+  <main id="app">
+    <noscript>
+      <section class="wrap">
+        <h1>Skillplexity — Investor Skill Library &amp; Financial Data Interfaces</h1>
+        <p>Open-source discovery engine for investment-domain AI agents (Codex, Claude Code, Cursor, Windsurf, Antigravity, Gemini CLI, OpenClaw, and any MCP client).</p>
+        <ul>
+          <li><strong>10,000+ Code-Audited Investment Skills</strong> across US, China A-shares, Hong Kong, Japan, Europe, UK, Canada, Global, and Other markets covering equities, ETFs, SEC 13F filings, options, futures, bonds, macro, FX, and crypto.</li>
+          <li><strong>880+ Source-Verified Financial Data Interfaces</strong> (REST APIs, SDK wrappers, MCP servers, WebSockets, and portals) with transparent access tiers (free, free with key, freemium, paid) and live reachability verification.</li>
+          <li><strong>Zero-Setup Remote MCP</strong> at <code>https://skillplexity.com/mcp</code> exposing <code>search_skills</code>, <code>inspect_skills</code>, and <code>search_interfaces</code>.</li>
+          <li><strong>Public REST API</strong>: <code>GET /api/objects/search</code>, <code>GET /api/interfaces</code>, <code>GET /api/objects/:objectId/install</code>, and machine-readable guide at <a href="/llms.txt">/llms.txt</a>.</li>
+        </ul>
+      </section>
+    </noscript>
+  </main>
 
   <footer class="footer">
     <span><span id="footer-tagline">Skillplexity — Open-Source Investor Skill Library</span> · <a href="https://skillplexity.com" target="_blank" rel="noopener noreferrer">skillplexity.com</a></span>
@@ -47,6 +97,6 @@
     </span>
   </footer>
 
-  <script src="/app.js?v=122"></script>
+  <script src="/app.js?v=123"></script>
 </body>
 </html>

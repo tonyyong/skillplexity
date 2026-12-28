@@ -271,15 +271,45 @@
     "90d": "近 3 个月"
   },
   "connect": {
-    "eyebrow": "30 秒完成 Agent 接入",
-    "title": "接入与安装 Skillplexity",
-    "subtitle": "让你的 AI 编程或投研 Agent 直连精选投资 Skill 库。一键安装发现 Skill、接入零配置 Remote MCP，或直接调用公开 REST API。",
-    "opt1Step": "方式一 · 推荐",
-    "opt1Title": "一键安装官方发现 Skill",
-    "opt1Badge": "兼容 20+ 主流 Agent",
-    "opt1Desc": "将 find-investment-skills 安装到你的 Agent 中。npx skills 会自动识别本机已安装的 Agent（Codex、Claude Code、Antigravity、Cursor、Windsurf、Pi、OpenClaw 等），无需手动适配客户端。",
-    "opt1Note": "需要 Node.js (npx)。安装后即可直接用自然语言提问，点击下方任意示例一键复制：",
+    "eyebrow": "让你的 AI Agent 秒变专业投研助手",
+    "title": "30 秒接入 Skillplexity",
+    "subtitle": "把 10,000+ 经过代码审计的投资 Skill 与 880+ 源站核验金融数据接口直接装进 Codex、Claude Code、Cursor、Antigravity 或任意 MCP Agent —— 免费开源、严格只读、零 API Key。",
+    "valuePillars": [
+      [
+        "10,000+ 审计级投资 Skill",
+        "覆盖美股、A 股、港股、期权、宏观与加密投研；逐包完成源码静态扫描、API Key 识别与文档一致性审计。"
+      ],
+      [
+        "880+ 源站核验金融数据接口",
+        "收录上游行情、财报、13F、宏观与链上 API / SDK / MCP，透明标注免 Key/付费门槛、活测等级与关联 Skill。"
+      ],
+      [
+        "零配置只读 Remote MCP",
+        "配置一个网址即刻可用，无需本地服务、无需 Docker；安装前先核验权限、依赖与实盘交易风险。"
+      ]
+    ],
+    "mcpStep": "第一步 · 推荐",
+    "mcpTitle": "直连 Remote MCP",
+    "mcpBadge": "零本地部署",
+    "mcpDesc": "将任意支持 MCP 的客户端直接连到 Skillplexity 只读 Streamable HTTP 端点，Agent 立即获得投资 Skill 检索、安全预检与金融数据接口发现三大能力。",
+    "mcpNotes": {
+      "claude-code": "在终端运行一次即可立即使用，无需任何本地服务配置。",
+      "codex": "向 Codex CLI 注册 Streamable HTTP MCP 服务端点。",
+      "json": "添加到 .cursor/mcp.json（Cursor）、~/.codeium/windsurf/mcp_config.json（Windsurf）或 ~/.gemini/config/mcp_config.json（Antigravity）。",
+      "gemini-cli": "添加到 ~/.gemini/settings.json（设置 trust: true），并在非 --approval-mode plan 模式下运行。",
+      "opencode": "添加到 opencode.json（OpenCode v2 使用 mcp.servers，v1 直接放在 mcp 下）。"
+    },
+    "toolSearchDesc": "按投资目标跨 6 种语言混合检索 Skill，返回紧凑分流卡（运行形态、数据输入方式、使用门槛、覆盖市场、数据源与风险提示）。",
+    "toolGetDesc": "安装前批量预检 1–10 个候选 Skill，返回四段式 Mini Skill Card（预期输入/输出、安全审计、环境变量与精确上游安装命令）。",
+    "toolInterfacesDesc": "按投研目的、市场或数据类型（中英文均可，可选 accessTier 过滤）查找已核验金融 API/SDK/MCP，返回门槛、文档链接与关联 Skill。",
+    "promptsStep": "推荐使用示例",
+    "promptsTitle": "接好后，马上这样问你的 Agent",
+    "promptsDesc": "接入完成后直接用自然语言提问，点击下方任意示例一键复制：",
     "starterPrompts": [
+      [
+        "免费金融数据接口与 Skill",
+        "帮我找免费免 API Key 的美股 SEC 13F 或 A 股财报数据接口，并列出直接调用它们的高分投资 Skill。"
+      ],
       [
         "聪明钱 · 13F 与内部人",
         "帮我找一个免费、不需要付费 API Key 的对冲基金 13F 持仓或 SEC Form 4 内部人买入追踪 Skill，核验上游来源后再问我是否安装。"
@@ -290,40 +320,36 @@
       ],
       [
         "期权流与事件套利",
-        "找几个异动期权流或 Polymarket 预测市场套利 Skill，列出它们的费用限制与开源协议，安装前先问我。"
+        "找几个异动期权流或 Polymarket 预测市场套利 Skill，列出它们的访问限制与开源协议，安装前先问我。"
       ]
     ],
-    "opt2Step": "方式二 · 零本地服务器",
-    "opt2Title": "直连 Remote MCP",
-    "opt2Desc": "将任意支持 MCP 的客户端直接连接到 Skillplexity 只读 Streamable HTTP 端点，无需 API Key，无需 Docker，无需下载本地数据库。",
-    "mcpNotes": {
-      "claude-code": "在终端运行一次即可立即使用，无需任何本地服务配置。",
-      "codex": "向 Codex CLI 注册 Streamable HTTP MCP 服务端点。",
-      "json": "添加到 .cursor/mcp.json（Cursor）、~/.codeium/windsurf/mcp_config.json（Windsurf）或 ~/.gemini/config/mcp_config.json（Antigravity）。",
-      "gemini-cli": "添加到 ~/.gemini/settings.json（设置 trust: true），并在非 --approval-mode plan 模式下运行。",
-      "opencode": "添加到 opencode.json（OpenCode v2 使用 mcp.servers，v1 直接放在 mcp 下）。"
-    },
-    "toolSearchDesc": "以投资目的为核心的多语言混合检索，单通道返回紧凑 JSON 分流卡（运行形态、数据输入方式、外部 API 访问等级、市场、资产类别、投资理念、数据源与风险提示标记）。",
-    "toolGetDesc": "批量预检 1–10 个 Skill，单通道返回标准化 Mini Skill Card Markdown（预期输入/输出、信任与安全审计、运行环境与凭证要求，以及按宿主 Agent 定制或通用的上游安装命令）。",
-    "toolInterfacesDesc": "按投研目的、市场、数据集或名称（支持中英文，可选 accessTier 过滤）检索已验证金融数据 API、SDK、MCP 与数据门户，返回使用门槛、鉴权方式、活测等级、分档数据集、官方文档链接及关联 Skill。",
-    "opt3Step": "方式三 · 自定义脚本与评测",
-    "opt3Title": "直接调用 REST API",
-    "opt3Link": "完整 API 文档 →",
-    "opt3Desc": "直接从脚本、自动化评测流水线或自定义投研工作流调用公开 JSON 接口。",
+    "skillStep": "方式二 · 独立发现 Skill",
+    "skillTitle": "安装官方发现 Skill",
+    "skillBadge": "兼容 20+ 主流 Agent",
+    "skillDesc": "如果暂未接 MCP，或希望把完整的安装前安全核验 SOP 装进本机 Agent，运行一行 npx skills 即可自动适配 Codex、Claude Code、Antigravity、Cursor、Windsurf、Pi、OpenClaw 等 20+ 客户端。",
+    "skillNote": "需要 Node.js (npx)。可与 Remote MCP 搭配使用，也可通过 CLI / REST API 独立运行。",
+    "restStep": "方式三 · 自定义脚本与评测",
+    "restTitle": "直接调用 REST API",
+    "restLink": "完整 API 文档 →",
+    "restDesc": "直接从脚本、自动化投研流水线或评测框架调用 10,000+ Skill 与 880+ 金融数据接口的公开 JSON 端点。",
     "trustEyebrow": "安全与透明",
-    "trustTitle": "Skillplexity 如何保障发现与安装安全",
+    "trustTitle": "为安全、可审计的 Agent 投研而构建",
     "trustCards": [
       [
-        "源码静态扫描",
-        "对每个 Skill 包进行静态扫描，提前识别所需的 API Key、环境变量和脚本依赖。"
+        "源码扫描与风险披露",
+        "对收录 Skill 进行源码静态扫描（并结合可用归档的 AI 审计），提前暴露所需 API Key、环境变量，以及 uninspected 与图文不符提示。"
       ],
       [
-        "来源核验与版本锁定",
-        "每条安装命令都会核验原作者来源并锁定具体版本，确保你装到的就是审查过的版本。"
+        "源站核验数据接口",
+        "所有上游金融 API、SDK 与 MCP 均经源站文档核验与活测探针，清楚标明免费/付费分档。"
       ],
       [
-        "使用门槛透明",
-        "每个 Skill 都会提前标明免费、需免费 Key、免费+增值，或依赖第三方付费数据源。"
+        "上游发布者与版本核验",
+        "每条安装命令都会核验上游发布者并清晰展示对应版本或分支引用（解析到提交/版本号时自动锁定），安装前完全可控。"
+      ],
+      [
+        "使用门槛完全透明",
+        "Skillplexity 本身 100% 免费；每个 Skill 与接口均提前标明第三方数据源是否免 Key、需免费 Key 或付费。"
       ]
     ]
   },
@@ -428,6 +454,8 @@
     "hostsLabel": "域名端点",
     "topSkillsLabel": "关联 Skill",
     "noLinkedSkills": "暂无关联 Skill（来自开源金融接口目录）",
+    "focusedMeta": "已定位唯一接口",
+    "showAllBtn": "查看全部接口 →",
     "allKinds": "全部接入形态",
     "allVerification": "全部验证等级",
     "kinds": {

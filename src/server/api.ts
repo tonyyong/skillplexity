@@ -22,6 +22,17 @@ import { formatEmbeddingQuery, GeminiV3Client } from "../core/gemini-client.js";
 import { loadSearchWarmupSnapshot } from "../core/search-warmup.js";
 import { extractFrontmatterSignals } from "../core/version-resolver.js";
 import {
+  getLinkedInterfacesForVersion,
+  inspectInterface,
+  INTERFACE_ACCESS_TIERS,
+  INTERFACE_AUTH_TYPES,
+  INTERFACE_DATASET_TAGS,
+  INTERFACE_KINDS,
+  INTERFACE_VERIFICATION_STATUSES,
+  searchInterfacesForMcpHybrid,
+  searchInterfacesHybrid,
+} from "../core/interface-catalog.js";
+import {
   computeObjectStars,
   getV4TableColumns,
   hasTable,
@@ -30,6 +41,7 @@ import {
   parseV4Credentials,
   parseV4PackageDependencies,
   projectSkillCardFromV4,
+  V4_MARKETS,
   type V4ObjectRow,
   type V4VersionRow,
 } from "../core/schema-v4.js";
@@ -962,11 +974,15 @@ export function createV3App(opts: V3AppOptions = {}): {
     const meta = Object.fromEntries(
       metaRows.filter((r) => !privateMetaKeyRe.test(r.key)).map((r) => [r.key, r.value]),
     );
+    const totalInterfaces = hasTable(db, "interfaces")
+      ? (db.prepare("SELECT count(*) AS c FROM interfaces").get() as { c: number }).c
+      : 0;
     telemetry.emitFromHeaders("catalog_meta", c.req.raw.headers, { route: "stats" }, { status: 200, latencyMs: Date.now() - t0 });
     return c.json({
       engine: "skill-library-v4",
       totalSkills: facets.total,
       totalObjects: facets.total,
+      totalInterfaces,
       facets,
       meta,
     });
@@ -1492,6 +1508,7 @@ export function createV3App(opts: V3AppOptions = {}): {
       installs: obj.installs,
       stars: objectStars,
       ...(skillCard ? { skillCard } : {}),
+      linkedInterfaces: getLinkedInterfacesForVersion(db, primaryVersion.version_id),
       installMethods,
       files: primaryFiles,
       links: parseJsonSafe<unknown[]>(obj.links_json, []),
@@ -1901,6 +1918,7 @@ export function createV3App(opts: V3AppOptions = {}): {
           v.root_dir,
         ),
       })),
+      linkedInterfaces: getLinkedInterfacesForVersion(db, version.version_id),
       package: version.zip_key || files.length > 0 || version.skill_md.length > 0
         ? {
             rootDir: version.root_dir,
@@ -2084,6 +2102,193 @@ export function createV3App(opts: V3AppOptions = {}): {
     return c.text(Buffer.from(extracted.bytes).toString("utf8"), 200, fileInspectionHeaders());
   });
 
+  const ALLOWED_IFACE_TIERS = new Set<string>(INTERFACE_ACCESS_TIERS);
+  const ALLOWED_IFACE_AUTH = new Set<string>(INTERFACE_AUTH_TYPES);
+  const ALLOWED_IFACE_MARKETS = new Set<string>(V4_MARKETS);
+  const ALLOWED_IFACE_DATASETS = new Set<string>(INTERFACE_DATASET_TAGS);
+  const ALLOWED_IFACE_KINDS = new Set<string>(INTERFACE_KINDS);
+  const ALLOWED_IFACE_STATUS = new Set<string>(INTERFACE_VERIFICATION_STATUSES);
+
+  const parseStrictPositiveInt = (
+    raw: string | undefined,
+    fallback: number,
+    min: number,
+    max: number,
+    paramName: string,
+  ): { ok: true; value: number } | { ok: false; message: string } => {
+    if (raw === undefined || raw === "") return { ok: true, value: fallback };
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return { ok: false, message: `Invalid ${paramName}: expected integer between ${min} and ${max}.` };
+    }
+    const n = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(n) || n < min || n > max) {
+      return { ok: false, message: `Invalid ${paramName}: expected integer between ${min} and ${max}.` };
+    }
+    return { ok: true, value: n };
+  };
+
+  const handleInterfacesSearch = async (c: Context): Promise<Response> => {
+    const t0 = Date.now();
+    const limited = checkCatalogReadLimit(c);
+    if (limited) {
+      telemetry.emitFromHeaders(
+        "api_interfaces",
+        c.req.raw.headers,
+        { errorCode: "rate_limited" },
+        { status: 429, latencyMs: Date.now() - t0 },
+      );
+      return limited;
+    }
+    const q = (c.req.query("q") ?? c.req.query("query") ?? "").trim().slice(0, 200);
+    const accessTierRaw = c.req.query("accessTier")?.trim();
+    const authTypeRaw = c.req.query("authType")?.trim();
+    const marketRaw = c.req.query("market")?.trim();
+    const datasetRaw = c.req.query("dataset")?.trim();
+    const kindRaw = c.req.query("kind")?.trim();
+    const verificationStatusRaw = c.req.query("verificationStatus")?.trim();
+
+    const accessTier = accessTierRaw ? accessTierRaw.toLowerCase() : undefined;
+    const authType = authTypeRaw ? authTypeRaw.toLowerCase() : undefined;
+    const market = marketRaw ? marketRaw.toUpperCase() : undefined;
+    const dataset = datasetRaw ? datasetRaw.toLowerCase() : undefined;
+    const kind = kindRaw ? kindRaw.toLowerCase() : undefined;
+    const verificationStatus = verificationStatusRaw ? verificationStatusRaw.toLowerCase() : undefined;
+
+    const badParam = (message: string): Response => {
+      telemetry.emitFromHeaders(
+        "api_interfaces",
+        c.req.raw.headers,
+        { errorCode: "invalid_parameter" },
+        { status: 400, latencyMs: Date.now() - t0 },
+      );
+      return c.json({ error: { code: "invalid_parameter", message } }, 400);
+    };
+
+    if (accessTier && !ALLOWED_IFACE_TIERS.has(accessTier)) {
+      return badParam(`Invalid accessTier "${accessTierRaw}".`);
+    }
+    if (authType && !ALLOWED_IFACE_AUTH.has(authType)) {
+      return badParam(`Invalid authType "${authTypeRaw}".`);
+    }
+    if (market && !ALLOWED_IFACE_MARKETS.has(market)) {
+      return badParam(`Invalid market "${marketRaw}".`);
+    }
+    if (dataset && !ALLOWED_IFACE_DATASETS.has(dataset)) {
+      return badParam(`Invalid dataset "${datasetRaw}".`);
+    }
+    if (kind && !ALLOWED_IFACE_KINDS.has(kind)) {
+      return badParam(`Invalid kind "${kindRaw}".`);
+    }
+    if (verificationStatus && !ALLOWED_IFACE_STATUS.has(verificationStatus)) {
+      return badParam(`Invalid verificationStatus "${verificationStatusRaw}".`);
+    }
+
+    const pageParsed = parseStrictPositiveInt(c.req.query("page"), 1, 1, 500, "page");
+    if (!pageParsed.ok) return badParam(pageParsed.message);
+    const limitParsed = parseStrictPositiveInt(c.req.query("limit"), 24, 1, 50, "limit");
+    if (!limitParsed.ok) return badParam(limitParsed.message);
+    const page = pageParsed.value;
+    const limit = limitParsed.value;
+
+    const out = await searchInterfacesHybrid(
+      db,
+      {
+        query: q || undefined,
+        accessTier,
+        authType,
+        market,
+        dataset,
+        kind,
+        verificationStatus,
+        page,
+        limit,
+      },
+      {
+        gemini: client,
+        checkBudget: () => geminiBudgetLimiter.check("global").allowed,
+        signal: c.req.raw.signal,
+      },
+    );
+    telemetry.emitFromHeaders(
+      "api_interfaces",
+      c.req.raw.headers,
+      {
+        ...(q ? { query: q } : {}),
+        ...(accessTier ? { accessTier } : {}),
+        ...(market ? { market } : {}),
+        ...(kind ? { kind } : {}),
+        ...(verificationStatus ? { verificationStatus } : {}),
+        ...(out.searchEngine ? { searchEngine: out.searchEngine } : {}),
+        page: out.page,
+        limit: out.limit,
+        total: out.total,
+        resultCount: out.results.length,
+      },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
+    return c.json(out);
+  };
+
+  const handleGetInterface = (c: Context): Response => {
+    const t0 = Date.now();
+    const limited = checkCatalogReadLimit(c);
+    if (limited) {
+      telemetry.emitFromHeaders(
+        "interface_view",
+        c.req.raw.headers,
+        { errorCode: "rate_limited" },
+        { status: 429, latencyMs: Date.now() - t0 },
+      );
+      return limited;
+    }
+    const id = (c.req.param("id") ?? "").trim().toLowerCase();
+    const pageParsed = parseStrictPositiveInt(c.req.query("page"), 1, 1, 500, "page");
+    if (!pageParsed.ok) {
+      telemetry.emitFromHeaders(
+        "interface_view",
+        c.req.raw.headers,
+        { interfaceId: id.slice(0, 64), errorCode: "invalid_parameter" },
+        { status: 400, latencyMs: Date.now() - t0 },
+      );
+      return c.json({ error: { code: "invalid_parameter", message: pageParsed.message } }, 400);
+    }
+    const limitParsed = parseStrictPositiveInt(c.req.query("limit"), 20, 1, 50, "limit");
+    if (!limitParsed.ok) {
+      telemetry.emitFromHeaders(
+        "interface_view",
+        c.req.raw.headers,
+        { interfaceId: id.slice(0, 64), errorCode: "invalid_parameter" },
+        { status: 400, latencyMs: Date.now() - t0 },
+      );
+      return c.json({ error: { code: "invalid_parameter", message: limitParsed.message } }, 400);
+    }
+    const detail = id.length > 0 && id.length <= 80
+      ? inspectInterface(db, id, { page: pageParsed.value, limit: limitParsed.value })
+      : null;
+    if (!detail) {
+      telemetry.emitFromHeaders(
+        "interface_view",
+        c.req.raw.headers,
+        { interfaceId: id.slice(0, 64), errorCode: "not_found" },
+        { status: 404, latencyMs: Date.now() - t0 },
+      );
+      return c.json({ error: { code: "not_found", message: "Interface not found." } }, 404);
+    }
+    telemetry.emitFromHeaders(
+      "interface_view",
+      c.req.raw.headers,
+      { interfaceId: detail.interfaceId, linkedSkills: detail.linkedSkillCount },
+      { status: 200, latencyMs: Date.now() - t0 },
+    );
+    return c.json(detail);
+  };
+
+  app.get("/interfaces", handleInterfacesSearch);
+  app.get("/api/interfaces", handleInterfacesSearch);
+  app.get("/interfaces/:id", handleGetInterface);
+  app.get("/api/interfaces/:id", handleGetInterface);
+
   app.get("/update-reports", (c) => {
     const t0 = Date.now();
     const rows = db
@@ -2147,6 +2352,12 @@ export function createV3App(opts: V3AppOptions = {}): {
     ingressLimiter,
     extraAllowedOrigins: opts.extraAllowedMcpOrigins,
     telemetry,
+    executeInterfaceSearch: async (params, signal) =>
+      searchInterfacesForMcpHybrid(db, params, {
+        gemini: client,
+        checkBudget: () => geminiBudgetLimiter.check("global").allowed,
+        signal,
+      }),
     executeSearch: async (query, filters, page, limit, signal): Promise<SearchExecutionResult> => {
       const out = await executeQuerySearch(query, filters, page, limit, signal);
       const mapCards = (

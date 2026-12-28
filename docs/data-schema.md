@@ -13,7 +13,7 @@ Single source of truth for the Skillplexity SQLite catalog schema, column length
 5. **Locked Access Tier**: `object_versions.access_tier` strictly preserves the 4-tier third-party API/credential model (`free`, `free_with_key`, `freemium`, `paid`). Skillplexity itself is free.
 6. **Offline Single-Pass Division of Labor (Zero Offline Decision API Calls)**:
    - **Stage 0 — Static Scanner + Deterministic Language + 1 MB Packer (local, 0 API calls)**: deterministic full-ZIP code/manifest/domain/env/package/CLI-arg/output-clue/security-signal inspection, deterministic `detectSkillLanguage()`, and full verbatim (`<= 1 MB`) or 5-tier output-relevance packaging (`> 1 MB`).
-   - **Stage 1 — Single-Pass Full-Package LLM (`glm-5.3-flash` Low default, `thinking: disabled`, `temperature: 0`, 1M window; or `--provider gemini` fallback)**: emits all admission, MECE classifications, multi-label domain axes (`markets`, `asset_classes`, `investment_philosophy`), security/code audit notes, canonical English prose, startup IO (`expected_input`, `expected_output`), credentials, and `quick_start_hints` in 1 call (22 JSON keys), validated by deterministic post-guardrails.
+   - **Stage 1 — Single-Pass Full-Package LLM (`glm-5.3-flash` Low default, `thinking: disabled`, `temperature: 0`, 1M window; or `--provider gemini` fallback, `v4-singlepass@2.7`)**: emits all admission, MECE classifications, multi-label domain axes (`markets`, `asset_classes`, `investment_philosophy`), security/code audit notes, canonical English prose, startup IO (`expected_input`, `expected_output`), credentials, `quick_start_hints`, `linkedInterfaces` (grounded against deterministic candidate recall from `interfaces`), and `unmatchedInterfaces` discovery clues in 1 call (24 JSON keys), followed by deterministic post-guardrails and bidirectional interface dependency rollup (`applyInterfaceDependencyRollup`).
    - **Stage 2 — Dense Embedding (`gemini-embedding-2`, 768d -> 772-byte Int8 BLOB)**: embeds deduplicated structured header + `distillSkillMd(skill_md, 5000)`. Online Stage 2 search reranking continues to use `gemini-decision-2` (`v1beta/decisions`, 0 output tokens).
 
 ---
@@ -75,7 +75,7 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | | `clean_package_sha256` | `TEXT` | Fixed 64 hex chars (or `NULL`) | Version resolver | Wrapper-stripped package SHA-256 for cross-platform dedup. | `"9f86d081..."` |
 | | `skill_md` | `TEXT NOT NULL` | Unbounded raw doc | Crawler | Raw `SKILL.md` text (stripped in public exports; never exposed via MCP). | `"# Yahoo Finance CLI\n..."` |
 | | `file_tree` | `TEXT NOT NULL` | Unbounded JSON array | Crawler | JSON array of `{ path, size, sha256 }` (never exposed via MCP). | `[{"path":"scripts/yf.py","size":4820}]` |
-| **Purpose & Domain** | `markets` | `TEXT NOT NULL` | 0–3 items (enum array) | Single-Pass LLM + normalizer | JSON array from `V4_MARKETS` (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`). `[]` is preserved for unlisted single domestic markets; `4+` specific regions or `["GLOBAL"]` normalize to `["GLOBAL"]`. | `["US"]` |
+| **Purpose & Domain** | `markets` | `TEXT NOT NULL` | 0–3 items (enum array) | Single-Pass LLM + normalizer + interface rollup | JSON array from 9-value `V4_MARKETS` (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`). `OTHER` represents single unlisted domestic markets (India, Korea, Iran, Vietnam, Brazil, etc.); `4+` specific regions or `["GLOBAL"]` normalize to `["GLOBAL"]` without mixing `GLOBAL` and specific regions. | `["US"]` |
 | | `asset_classes` | `TEXT NOT NULL` | 0–10 items (enum array) | Single-Pass LLM | JSON array from `V4_ASSET_CLASSES` (`stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`). | `["stock", "option"]` |
 | | `investment_philosophy` | `TEXT NOT NULL` | 1–9 items (taxonomy array) | Single-Pass LLM | JSON array from extensible `INVESTMENT_PHILOSOPHY_TAXONOMY` (incl. `quantitative`) or `["Neutral"]`. | `["indexing", "value"]` |
 | | `expected_input` | `TEXT NOT NULL` | `<= 200` chars *(DB `CHECK`, word-boundary)* | Static CLI clues + Single-Pass LLM | Concise English phrase stating required startup input (`""` if unspecified). | `"US stock/ETF ticker and optional command with flags"` |
@@ -122,7 +122,22 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | `license` | `TEXT` | `<= 40` chars (or `NULL`) | SPDX or declared license identifier when available; placeholder values (`NOASSERTION`, `None`, `Unknown`, `Other`, etc.) are normalized to `NULL` via `normalizeLicense()`. | `"MIT"` |
 | `fetched_at` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) | Timestamp when metadata was last fetched. | `"2026-12-18T00:00:00Z"` |
 
-### 2.4 Auxiliary Tables (5 Tables)
+### 2.4 Financial Data Interface Catalog Tables (2 Tables)
+
+- **`interfaces`**: Canonical verified catalog of upstream financial/investment data APIs, SDK wrappers, MCP servers, WebSockets, and portals (`interface_id PRIMARY KEY`, `name`, `provider`, `aliases`, `kind`, `official_status`, `side_effect_class`, `access_tier`, `auth_type`, `purpose`, `datasets_by_tier`, `scope`, `base_hosts`, `env_var_patterns`, `package_names`, `mcp_names`, `api_versions`, `wraps_interface_ids`, `free_tier_limits`, `docs_url`, `discovered_from`, `linked_skill_count`, `verification_status`, `last_verified_at`, `embedding BLOB`, `embedding_hash`). SQLite is the single source of truth (distributed via `skills-public-index.db.gz`, with a lightweight synthetic subset in `data/demo/skills-demo.db`, and optional local JSON/JSONL bulk import via `npm run sync-interfaces -- --config <path> --embed`). `embedding` stores an L2-normalized 768-dim Int8 `gemini-embedding-2` vector (`772` bytes) computed over positive natural-language semantics only (`name`/`provider`, `purpose`, readable `datasets_by_tier`, `scope.markets` excluding `OTHER`, `scope.asset_classes`, readable `kind`/`access_tier` + non-default `side_effect_class`, and deduplicated `aliases`/`packages`/`mcp_names`, strictly excluding `free_tier_limits`, `base_hosts`, `env_var_patterns`, `docs_url`, and operational metadata). Enforces 4 hardcoded invariants in `normalizeInterfaceCatalogEntry` and `auditInterfaceCatalogDb`:
+  1. `access_tier = 'free'` strictly requires `auth_type IN ('none', 'user_agent_header')`; non-`free` tiers forbid `none`/`user_agent_header`.
+  2. `verification_status = 'l3_live_verified'` is strictly allowed only when `access_tier = 'free'` (monotonically clamped to `l2_endpoint_reachable` on tier upgrades); orthogonal 5-level hierarchy: `l3_live_verified` > `l2_endpoint_reachable` > `l1_docs_reachable` > `l0_unreachable` > `deprecated`.
+  3. `datasets_by_tier` strictly aligns with `access_tier` (`paid` forbids `free`/`free_with_key` keys; `free` forbids `paid` key).
+  4. Non-empty non-placeholder `docs_url`, pure ASCII core fields, closed 9-value `scope.markets` without `GLOBAL`+specific mixing, clean `mcp_names`, disjoint `base_hosts`, and exact materialized `linked_skill_count` parity.
+- **`object_version_interfaces`**: Normalized many-to-many link table (`version_id`, `interface_id`, `requirement` [`required | optional`], `observed_version`, `PRIMARY KEY (version_id, interface_id)`). Drives deterministic bidirectional dependency rollup (`applyInterfaceDependencyRollup`):
+  - `access_tier`: 3-step mapping (`interfaceTier` from required max / optional-only fetcher min / pure methodology-guide `free` guard, combined via `max` with uncovered LLM-verified required skill-own paywall credentials).
+  - `data_providers`: canonical interface names replace raw strings while retaining non-cataloged long-tail providers.
+  - `credentials`: preserves skill `envVar` bindings, aligns matched credential `accessTier` to verified interfaces, and strips `static_only` noise on all-`free` skills.
+  - `markets`: backfills empty `[]` from required interfaces and enforces the upper-bound subset clamp (`skill.markets ⊆ ⋃ Interfaces`) on pure `built_in_fetcher` skills without extra unlinked providers.
+  - `live_trading`: clamps pure `methodology_guide + none` skills with zero `order_execution`/`account_mutation` interfaces to `none`, while preserving `live_broker_order` on executable skills (safety-first) and logging `liveTradingConflict` diagnostics.
+  - `warnings`: appends `deprecated_api_version` and `l0_unreachable` warnings only.
+
+### 2.5 Auxiliary Tables (5 Tables)
 
 - **`skill_aliases`**: Lightweight historical ID resolution table (`skill_id PRIMARY KEY`, `object_id` FK `ON DELETE CASCADE`, `version_id`) preserving merged legacy `skill_id` aliases so `/skills/:id`, `/skills/:id/access`, `/objects/resolve`, and takedowns keep resolving every historical identifier.
 - **`objects_fts`**: SQLite FTS5 virtual table (`object_id UNINDEXED`, `name`, `summary`, `capabilities`, `expected_input`, `env_vars`, `skill_md`, tokenizer `unicode61 tokenchars '_'`, indexing tokenized `env_vars` + `data_providers` in `env_vars` and up to `MAX_V4_FTS_SKILL_MD_CHARS = 24,000` chars of `skill_md` in private full-content DBs while public snapshots strip `skill_md` to `""`) synced programmatically via `upsertV4FtsRow` (no SQLite triggers) and used for offline fallback when `GEMINI_API_KEY` is unavailable.
@@ -130,10 +145,10 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 - **`update_reports`**: Daily incremental refresh JSON reports (`run_date`, `generated_at`, `report_json`).
 - **`meta`**: Catalog-level metadata (`schema_version = "v4-clean"`, `distribution_mode`, etc.).
 
-#### Indexes (13 SQLite Indexes)
-`idx_v4_objects_dl`, `idx_v4_objects_browse_dl`, `idx_v4_objects_lang`, `idx_v4_objects_updated`, `idx_v4_versions_obj`, `idx_v4_versions_skill`, `idx_v4_versions_exec_mode`, `idx_v4_versions_clean_sha`, `idx_v4_versions_browse_cover`, `idx_v4_versions_search_lean`, `idx_v4_sources_obj`, `idx_v4_excluded_url`, `idx_skill_aliases_object`. `initV4Schema`, `repairV3Sources`, and `exportPublicIndexDb` also populate `sqlite_stat1` via `ANALYZE` so cold-start browse, visibility counts, and facet aggregation stay index-only (`USING COVERING INDEX idx_v4_versions_browse_cover`) and Stage-1 lean search warmup stays index-only (`USING COVERING INDEX idx_v4_versions_search_lean`) without scanning inline `skill_md` or `file_tree` overflow pages.
+#### Indexes (16 SQLite Indexes)
+`idx_v4_objects_dl`, `idx_v4_objects_browse_dl`, `idx_v4_objects_lang`, `idx_v4_objects_updated`, `idx_v4_versions_obj`, `idx_v4_versions_skill`, `idx_v4_versions_exec_mode`, `idx_v4_versions_clean_sha`, `idx_v4_versions_browse_cover`, `idx_v4_versions_search_lean`, `idx_v4_sources_obj`, `idx_v4_excluded_url`, `idx_skill_aliases_object`, `idx_interfaces_tier`, `idx_interfaces_linked_cnt`, `idx_ovi_iface`. `initV4Schema`, `repairV3Sources`, and `exportPublicIndexDb` also populate `sqlite_stat1` via `ANALYZE` so cold-start browse, visibility counts, and facet aggregation stay index-only (`USING COVERING INDEX idx_v4_versions_browse_cover`) and Stage-1 lean search warmup stays index-only (`USING COVERING INDEX idx_v4_versions_search_lean`) without scanning inline `skill_md` or `file_tree` overflow pages.
 
-### 2.5 Admission & Exclusion Reason Reference (`excluded_fingerprints.reason`)
+### 2.6 Admission & Exclusion Reason Reference (`excluded_fingerprints.reason`)
 
 | Reason Code | Emitted By | Meaning & Criteria | Re-ingestion Behavior |
 | :--- | :--- | :--- | :--- |
@@ -204,7 +219,7 @@ Evaluated via `detectStaticSecurityEvidence()` + Single-Pass LLM forensic securi
 - **`live_trading`** *(neutral capability state, `0` ranking penalty)*: `none` | `paper_or_backtest` | `live_broker_order` | `unverified`.
 
 ### 4.6 Finance Domain Multi-Label Axes
-- **`markets`**: `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`.
+- **`markets`**: `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`.
 - **`asset_classes`**: `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`.
 - **`investment_philosophy`** *(extensible single-source taxonomy `INVESTMENT_PHILOSOPHY_TAXONOMY` in `src/core/schema-v4.ts`; adding new philosophies requires zero SQLite schema changes — only an incremental Single-Pass LLM refresh)*:
   - `value`, `growth`, `indexing`, **`quantitative`** *(multi-factor models, statistical or algorithmic trading strategies, systematic backtesting, risk parity, mean-variance or mathematical portfolio optimization — excludes fundamental scoring checklists, financial crawlers, monitors, qualitative guides, and raw broker/data API wrappers)*, `arbitrage`, `market-timing`, `charting`, **`information`** *(news intelligence, regulatory filings monitoring, earnings transcripts, sentiment, whale/insider/social tracking — excludes raw market-quote or financial-statement data API wrappers)*, `alternatives`, and default fallback `Neutral`.

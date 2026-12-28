@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { loadEnv } from "../core/env.js";
 import { resolveV3DbPath } from "../core/db.js";
+import { getLinkedInterfacesForVersion, recomputeLinkedSkillCounts } from "../core/interface-catalog.js";
 import { invalidateSearchWarmupSnapshot } from "../core/search-warmup.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import {
@@ -1289,6 +1290,7 @@ export function repairV3Sources(
     }
 
     if (inTx) {
+      recomputeLinkedSkillCounts(db);
       db.exec("COMMIT");
       inTx = false;
       ensureV4BrowseCoveringIndexes(db, { forceAnalyze: true });
@@ -1659,8 +1661,30 @@ export function reconcileV4StaticFacts(
         zipEntries,
       });
 
+      const linkedIfaces = getLinkedInterfacesForVersion(db, r.primary_version_id);
+      const linkedCanonicalNames = linkedIfaces.map((li) => li.name);
+      const linkedNormKeys = new Set(
+        linkedIfaces.flatMap((li) => [
+          li.interfaceId.toLowerCase(),
+          li.name.toLowerCase(),
+          li.interfaceId.toLowerCase().replace(/[^a-z0-9]/g, ""),
+          li.name.toLowerCase().replace(/[^a-z0-9]/g, ""),
+        ]),
+      );
+      const filteredStaticProviders =
+        linkedIfaces.length > 0
+          ? staticFacts.dataProviders.filter((p) => {
+              const low = p.trim().toLowerCase();
+              const compact = low.replace(/[^a-z0-9]/g, "");
+              return !linkedNormKeys.has(low) && !linkedNormKeys.has(compact);
+            })
+          : staticFacts.dataProviders;
       const existingProviders = normalizeDataProviders(parseStringArray(r.data_providers));
-      const nextProviders = normalizeDataProviders([...existingProviders, ...staticFacts.dataProviders]);
+      const nextProviders = normalizeDataProviders([
+        ...linkedCanonicalNames,
+        ...existingProviders,
+        ...filteredStaticProviders,
+      ]);
       const addedProvidersCount = Math.max(0, nextProviders.length - existingProviders.length);
 
       const existingHosts = parseStringArray(r.outbound_hosts);
@@ -1941,6 +1965,7 @@ export function reconcileV4StaticFacts(
         if (item.incompleteZip) summary.incompleteZipScans += 1;
         summary.ftsRefreshed += 1;
       }
+      recomputeLinkedSkillCounts(db);
       db.exec("COMMIT");
     } catch (err) {
       try {

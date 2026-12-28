@@ -47,7 +47,7 @@ Optional structured filter parameters for **CLI / REST** only (leave unstated fi
 
 | CLI Flag | REST Parameter | Allowed Values |
 | --- | --- | --- |
-| `--market` | `market` | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL` |
+| `--market` | `market` | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER` |
 | `--asset` / `--asset-class` | `assetClass` | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro` |
 | `--execution-mode` | `executionMode` | `runnable_script`, `api_or_cli_guide`, `methodology_guide` |
 | `--philosophy` / `--investment-philosophy` | `investmentPhilosophy` | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` |

@@ -22,6 +22,8 @@ import {
   MAX_OBJECT_NAME_CHARS,
   MAX_VERSION_LABEL_CHARS,
   openV4Db,
+  parseStringArray,
+  parseV4Credentials,
   resolveIndexedAt,
   upsertV4FtsRow,
   type V4ExecutionMode,
@@ -52,6 +54,7 @@ import {
   MAX_SECURITY_NOTE_CHARS,
   MAX_SUMMARY_CHARS,
   mergeNullableStars,
+  normalizeDataProviders,
   normalizeLicense,
   readPackageAuditFromZip,
   readPreStripEvidenceFromZip,
@@ -65,6 +68,21 @@ import {
   type SkillCardAnalysisScope,
 } from "../core/skill-card.js";
 import { countVisibleV4Objects, DEFAULT_V3_DB_PATH, DEMO_DB_PATH } from "../core/db.js";
+import {
+  applyInterfaceDependencyRollup,
+  auditInterfaceCatalogDb,
+  buildInterfaceCandidateIndex,
+  countInterfacesNeedingEmbedding,
+  embedInterfacesInDb,
+  loadCachedInterfacesBundle,
+  loadInterfaceCatalogEntriesFromDb,
+  recallInterfaceCandidates,
+  recomputeLinkedSkillCounts,
+  recomputeSkillDependenciesInDb,
+  sanitizeUnmatchedInterfaceLabel,
+  syncInterfacesCatalogToDb,
+  type InterfaceCandidateIndex,
+} from "../core/interface-catalog.js";
 import type { PreStripSecurityEvidence } from "../crawlers/package.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
@@ -1873,7 +1891,114 @@ export async function syncIncrementalObjects(opts: {
     }
   }
 
+  let ifaceIndex: InterfaceCandidateIndex | null = null;
+  let interfaceCatalogCount = 0;
+  let interfaceCatalogChanged = false;
+  const explicitInterfacesConfig = process.env.INTERFACES_CONFIG_PATH?.trim();
+  if (explicitInterfacesConfig && fs.existsSync(explicitInterfacesConfig)) {
+    const bundle = loadCachedInterfacesBundle(explicitInterfacesConfig);
+    const storedStamp = (
+      db.prepare("SELECT value FROM meta WHERE key = 'interfaces_catalog_stamp'").get() as { value?: string } | undefined
+    )?.value;
+    const existingCount = (db.prepare("SELECT count(*) AS c FROM interfaces").get() as { c: number }).c;
+    if (storedStamp !== bundle.stamp || existingCount < bundle.normalized.length) {
+      interfaceCatalogChanged = true;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        syncInterfacesCatalogToDb(db, bundle.normalized, {
+          generatedAt: bundle.config.generated_at,
+          pruneRemoved: false,
+        });
+        const startupRollup = recomputeSkillDependenciesInDb(db);
+        if (startupRollup.providersUpdated > 0 || startupRollup.credentialsUpdated > 0) {
+          const primRows = db
+            .prepare(
+              `SELECT o.object_id, o.name, o.summary, v.capabilities, v.expected_input,
+                      v.credentials, v.config_env_vars, v.data_providers, v.skill_md
+               FROM objects o
+               JOIN object_versions v ON v.version_id = o.primary_version_id
+               WHERE EXISTS (SELECT 1 FROM object_version_interfaces l WHERE l.version_id = v.version_id)`,
+            )
+            .all() as {
+            object_id: string;
+            name: string;
+            summary: string;
+            capabilities: string;
+            expected_input: string;
+            credentials: string;
+            config_env_vars: string;
+            data_providers: string;
+            skill_md: string;
+          }[];
+          for (const r of primRows) {
+            const envVars = [
+              ...new Set([
+                ...parseV4Credentials(r.credentials)
+                  .map((c) => c.envVar)
+                  .filter((x): x is string => Boolean(x)),
+                ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
+              ]),
+            ];
+            upsertV4FtsRow(db, {
+              objectId: r.object_id,
+              name: r.name,
+              summary: r.summary,
+              capabilities: parseStringArray(r.capabilities),
+              expectedInput: r.expected_input,
+              envVars,
+              dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
+              skillMd: r.skill_md,
+            });
+          }
+        }
+        const ifaceChecks = auditInterfaceCatalogDb(db);
+        const badChecks = ifaceChecks.filter((c) => c.severity === "error" && c.count > 0);
+        if (badChecks.length > 0) {
+          throw new Error(
+            `Interface catalog audit failed: ${badChecks.map((c) => `${c.id}=${c.count}`).join(", ")}`,
+          );
+        }
+        db.prepare("INSERT OR REPLACE INTO meta VALUES ('interfaces_catalog_stamp', ?)").run(bundle.stamp);
+        db.exec("COMMIT");
+      } catch (err) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+        }
+        throw err;
+      }
+    }
+    ifaceIndex = bundle.index;
+    interfaceCatalogCount = bundle.normalized.length;
+  } else {
+    const dbEntries = loadInterfaceCatalogEntriesFromDb(db);
+    if (dbEntries.length > 0) {
+      ifaceIndex = buildInterfaceCandidateIndex(dbEntries);
+      interfaceCatalogCount = dbEntries.length;
+    }
+  }
+  if (interfaceCatalogCount > 0) {
+    const geminiKeyForInterfaces = process.env.GEMINI_API_KEY?.trim();
+    if (geminiKeyForInterfaces && countInterfacesNeedingEmbedding(db) > 0) {
+      try {
+        const ifaceEmbedClient = new GeminiV3Client({ apiKey: geminiKeyForInterfaces, timeoutMs: 45_000 });
+        const embStats = await embedInterfacesInDb(db, ifaceEmbedClient);
+        if (embStats.embedded > 0) {
+          console.log(`[daily-v4] Embedded ${embStats.embedded}/${embStats.total} data interfaces via gemini-embedding-2.`);
+        }
+      } catch (err) {
+        console.warn(
+          `[daily-v4] Data interface embedding skipped due to error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
   if (candidates.length === 0) {
+    recomputeLinkedSkillCounts(db);
+    if (interfaceCatalogChanged) {
+      invalidateSearchWarmupSnapshot(db, dbPath);
+    }
     const integrityRepair = repairV3Sources(db);
     const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
     if (staticReconcile.updated > 0) db.exec("ANALYZE");
@@ -2138,11 +2263,22 @@ export async function syncIncrementalObjects(opts: {
   let deferredDeletedLocalZips = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let linkedInterfacesThisRun = 0;
+  let liveTradingConflictsThisRun = 0;
+  let marketConflictsThisRun = 0;
+  const unmatchedInterfaceCounts = new Map<string, number>();
+
+  const delVerIfaces = db.prepare("DELETE FROM object_version_interfaces WHERE version_id = ?");
+  const insVerIface = db.prepare(
+    `INSERT OR REPLACE INTO object_version_interfaces (version_id, interface_id, requirement, observed_version)
+     VALUES (?, ?, ?, ?)`,
+  );
 
   interface ExtractedCandidate {
     c: Candidate;
     extracted: ReturnType<typeof normalizeSinglePassResult>;
     staticFacts: ReturnType<typeof extractStaticFacts>["staticFacts"];
+    rolledDataProviders: string[];
     analysisScope: SkillCardAnalysisScope;
     warnings: string[];
     mergedConfigEnvVars: string[];
@@ -2303,11 +2439,24 @@ export async function syncIncrementalObjects(opts: {
         securityEvidenceFiles: promptContext.securityEvidenceFiles ?? [],
       });
 
+      const candidateInterfaces = ifaceIndex
+        ? recallInterfaceCandidates(ifaceIndex, {
+            outboundHosts: staticFacts.codeDomains,
+            configEnvVars: staticFacts.configEnvVars,
+            credentialEnvVars: staticFacts.envEvidence.map((e) => e.envVar),
+            pipPackages: staticFacts.pip,
+            npmPackages: staticFacts.npm,
+            mcpNames: staticFacts.externalDependencies.mcps,
+            skillMd: pv.ext.skillMd,
+          })
+        : [];
+
       const userPayload = buildSinglePassUserPayload({
         name: c.obj.name,
         staticFacts,
         promptContext,
         packed,
+        candidateInterfaces,
       });
 
       try {
@@ -2339,6 +2488,7 @@ export async function syncIncrementalObjects(opts: {
         totalOutputTokens += callRes.outputTokens;
 
         const fallbackSummary = pv.skill.classification?.aiSummary || pv.skill.description || "";
+        const presentedCandidateIds = new Set(candidateInterfaces.map((ci) => ci.interfaceId));
         const extracted = normalizeSinglePassResult({
           raw: callRes.raw,
           name: c.obj.name,
@@ -2347,6 +2497,7 @@ export async function syncIncrementalObjects(opts: {
           staticFacts,
           promptContext,
           packed,
+          validInterfaceIds: presentedCandidateIds,
         });
 
         if (!extracted.isInvestment || !extracted.isSubstantive) {
@@ -2372,13 +2523,46 @@ export async function syncIncrementalObjects(opts: {
             : hasInspectedScripts
               ? "static_and_ai"
               : "static_scripts_only";
-        const warnings = [
+        const baseWarnings = [
           ...new Set<string>([
             ...staticFacts.staticWarnings,
             ...(omittedScriptsCount > 0 ? ["oversized_or_unextracted_scripts"] : []),
             ...(omittedDocsCount > 0 ? ["oversized_or_unextracted_docs"] : []),
           ]),
         ].sort();
+
+        for (const u of extracted.unmatchedInterfaces) {
+          const uk = sanitizeUnmatchedInterfaceLabel(u).toLowerCase();
+          if (uk) unmatchedInterfaceCounts.set(uk, (unmatchedInterfaceCounts.get(uk) ?? 0) + 1);
+        }
+
+        let rolledDataProviders = [...staticFacts.dataProviders];
+        let warnings = baseWarnings;
+        if (ifaceIndex && extracted.linkedInterfaces.length > 0) {
+          linkedInterfacesThisRun += extracted.linkedInterfaces.length;
+          const rolled = applyInterfaceDependencyRollup({
+            executionMode: extracted.executionMode,
+            dataInput: extracted.dataInput,
+            accessTier: extracted.accessTier,
+            markets: extracted.markets,
+            liveTrading: extracted.liveTrading,
+            dataProviders: staticFacts.dataProviders,
+            credentials: extracted.credentials,
+            warnings: baseWarnings,
+            hasSkillPaywallGate: Boolean(staticFacts.hasPaywallGate),
+            links: extracted.linkedInterfaces,
+            catalogById: ifaceIndex.byId,
+          });
+          extracted.accessTier = rolled.accessTier;
+          extracted.markets = rolled.markets;
+          extracted.liveTrading = rolled.liveTrading as typeof extracted.liveTrading;
+          extracted.credentials = rolled.credentials as typeof extracted.credentials;
+          rolledDataProviders = rolled.dataProviders;
+          warnings = rolled.warnings;
+          if (rolled.liveTradingConflict) liveTradingConflictsThisRun += 1;
+          if (rolled.marketConflict) marketConflictsThisRun += 1;
+        }
+
         const mergedConfigEnvVars = filterUserFacingConfigEnvVars([
           ...staticFacts.configEnvVars,
           ...extracted.extraConfigEnvVars,
@@ -2394,6 +2578,7 @@ export async function syncIncrementalObjects(opts: {
           c,
           extracted,
           staticFacts,
+          rolledDataProviders,
           analysisScope,
           warnings,
           mergedConfigEnvVars,
@@ -2433,7 +2618,7 @@ export async function syncIncrementalObjects(opts: {
         markets: item.extracted.markets,
         assetClasses: item.extracted.assetClasses,
         investmentPhilosophy: item.extracted.investmentPhilosophy,
-        dataProviders: item.staticFacts.dataProviders,
+        dataProviders: item.rolledDataProviders,
         envVars: item.envVarsForSearch,
         executionMode: item.extracted.executionMode,
         dataInput: item.extracted.dataInput,
@@ -2579,6 +2764,7 @@ export async function syncIncrementalObjects(opts: {
           c,
           extracted,
           staticFacts,
+          rolledDataProviders,
           analysisScope,
           warnings,
           mergedConfigEnvVars,
@@ -2845,11 +3031,17 @@ export async function syncIncrementalObjects(opts: {
             JSON.stringify(
               v.isPrimary ? staticFacts.externalDependencies : { mcps: [], skills: [], cliTools: [] },
             ),
-            JSON.stringify(v.isPrimary ? staticFacts.dataProviders : []),
+            JSON.stringify(v.isPrimary ? rolledDataProviders : []),
             JSON.stringify(v.isPrimary ? staticFacts.codeDomains : []),
             JSON.stringify(v.isPrimary ? extracted.quickStartHints : []),
             v.isPrimary ? pipelineMeta : "{}",
           );
+          if (v.isPrimary) {
+            delVerIfaces.run(v.versionId);
+            for (const li of extracted.linkedInterfaces) {
+              insVerIface.run(v.versionId, li.interfaceId, li.requirement, li.observedVersion);
+            }
+          }
         }
 
         for (const v of c.versions) {
@@ -3145,7 +3337,7 @@ export async function syncIncrementalObjects(opts: {
             capabilities: extracted.capabilities,
             expectedInput: extracted.expectedInput,
             envVars: envVarsForSearch,
-            dataProviders: staticFacts.dataProviders,
+            dataProviders: rolledDataProviders,
             skillMd: c.primaryVer.ext.skillMd,
           });
         }
@@ -3244,6 +3436,7 @@ export async function syncIncrementalObjects(opts: {
     );
   }
 
+  recomputeLinkedSkillCounts(db);
   const integrityRepair = repairV3Sources(db);
   const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
   if (staticReconcile.updated > 0) db.exec("ANALYZE");
@@ -3298,6 +3491,16 @@ export async function syncIncrementalObjects(opts: {
       warnCount: integrityAudit.warnCount,
       repaired: integrityRepair,
       staticReconcile,
+    },
+    interfaces: {
+      catalogCount: interfaceCatalogCount,
+      linkedThisRun: linkedInterfacesThisRun,
+      liveTradingConflicts: liveTradingConflictsThisRun,
+      marketConflicts: marketConflictsThisRun,
+      unmatchedTop: [...unmatchedInterfaceCounts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 20)
+        .map(([label, count]) => ({ label, count })),
     },
     added: allAddedEntries,
     deleted: [],

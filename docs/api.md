@@ -42,7 +42,7 @@ Unified browse and 2-stage hybrid search endpoint. Search mode (non-empty `q`) s
 | `limit` | integer | Page size, `1..50` (default `24`). |
 | `sort` | enum | `downloads` (default), `recent` (applies to browse mode). |
 | `executionMode` | enum | `runnable_script`, `api_or_cli_guide`, `methodology_guide`. |
-| `market` | enum | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`. |
+| `market` | enum | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`. |
 | `assetClass` | enum | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`. |
 | `investmentPhilosophy` | enum | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral`. |
 | `accessTier` | enum | Third-party external API / credential access tier filter (Skillplexity itself is free): `free`, `free_with_key`, `freemium`, `paid`. |
@@ -150,18 +150,32 @@ Resolves a legacy `skillId` to `{ skillId, objectId, versionId }`.
 
 ### `POST /api/events`
 Lightweight structured SPA telemetry beacon (returns `204 No Content`, `Cache-Control: no-store`). Accepts bounded JSON or `text/plain` `sendBeacon` payloads (`<= 4 KB`, same-origin or allowed `Origin`, rate-limited at `120/min` per client and `600/min` global) for strict enumerated client events:
-* `page_view` — `{ event, page: "library" | "object" | "connect" | "updates", objectId?, versionId?, uiLang?: "en" | "zh" }`
+* `page_view` — `{ event, page: "library" | "interfaces" | "object" | "connect" | "updates", objectId?, versionId?, uiLang?: "en" | "zh" }`
 * `copy_install` — `{ event, target: "skill_cli" | "quick_skill" | "quick_mcp" | "connect_skill" | "connect_mcp" | "connect_rest" | "starter_prompt", objectId?, provider?, uiLang? }`
 * `outbound_click` — `{ event, kind: "upstream" | "cli_docs" | "report_issue", objectId?, provider? }`
 * `issue_report_open` — `{ event, objectId, versionId?, category: "broken_link" | "install_error" | "wrong_metadata" | "access_tier" | "takedown" | "other", provider?, uiLang? }`
 
-Error codes on `POST /api/events`: `400`, `403`, `413`, `415`, `429`. Rate limits are split into three per-client sliding-window buckets: `120/min` ingress (search-mode `/[api/]objects/search`, `POST /mcp`, `/[api/]objects/:objectId/install`), `30/min` upstream provider probe (inside `/install`), and `240/min` catalog read (`/stats`, browse-mode `/[api/]objects/search`, `/[api/]objects/:objectId`, `/objects/:objectId/wiki`, `/browse`, `/browse/facets`, `/skills/:id`, `/skills/:id/file`; `/objects/resolve`, `/skills/:id/access`, and `/update-reports*` are exempt). Online hybrid search also enforces a global `60/min` Gemini budget guard with automatic offline FTS5 fallback. `GET /` serves the SPA (or `{ name, status, startupMs }` JSON fallback when static assets are absent), static files under `web/` are served directly, and unmatched non-API paths return `404 { "error": "Not found" }` (the SPA uses hash routing `#/...`). All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-line structured JSON (`logType: "skillplexity_event"`), including `requestId`, redacted `userAgent`, strictly validated optional `X-Skillplexity-Trace` correlation tag (also accepted via CORS preflight on `/mcp`), MCP `clientInfo`/`mcpSessionHash`/`mcpProtocolVersion`, search diagnostics (`searchEngine`, `cacheHit`, `queryLang`, `poolSize`, `stage1Ms`, optional `stage1EmbedMs`/`stage1FtsMs`, `stage2Ms`, `decisionCalls`, `decisionInputTokens`, optional cold-start `warmupMs`/`warmupDbMs`/`warmupMapMs`/`warmupEngineMs`/`warmupSource`, `fallbackReason`, `ftsEmptyTokens`), and bounded response payloads (`responsePayload`, `responseMarkdown`, `results`, `nearMatches`, `items`, `<= 180 KB` per line with `responseTruncated: true` if trimmed). Sensitive HTTP headers (`Authorization`, `Cookie`, raw client IP, raw `Mcp-Session-Id`) are omitted or SHA-256 hashed, IP-literal referers and trace tags are dropped, and free-text fields (`userAgent`, queries truncated to 300 characters, URLs, commands, and response payloads) undergo best-effort secret/IP redaction.
+Error codes on `POST /api/events`: `400`, `403`, `413`, `415`, `429`. Rate limits are split into three per-client sliding-window buckets: `120/min` ingress (search-mode `/[api/]objects/search`, `POST /mcp`, `/[api/]objects/:objectId/install`), `30/min` upstream provider probe (inside `/install`), and `240/min` catalog read (`/stats`, browse-mode `/[api/]objects/search`, `/[api/]objects/:objectId`, `/[api/]interfaces`, `/[api/]interfaces/:id`, `/objects/:objectId/wiki`, `/browse`, `/browse/facets`, `/skills/:id`, `/skills/:id/file`; `/objects/resolve`, `/skills/:id/access`, and `/update-reports*` are exempt). Online hybrid search also enforces a global `60/min` Gemini budget guard with automatic offline FTS5 fallback. `GET /` serves the SPA (or `{ name, status, startupMs }` JSON fallback when static assets are absent), static files under `web/` are served directly, and unmatched non-API paths return `404 { "error": "Not found" }` (the SPA uses hash routing `#/...`). All REST, MCP (`/mcp`), CLI, and SPA events are emitted to `stdout` as single-line structured JSON (`logType: "skillplexity_event"`), including `requestId`, redacted `userAgent`, strictly validated optional `X-Skillplexity-Trace` correlation tag (also accepted via CORS preflight on `/mcp`), MCP `clientInfo`/`mcpSessionHash`/`mcpProtocolVersion`, search diagnostics (`searchEngine`, `cacheHit`, `queryLang`, `poolSize`, `stage1Ms`, optional `stage1EmbedMs`/`stage1FtsMs`, `stage2Ms`, `decisionCalls`, `decisionInputTokens`, optional cold-start `warmupMs`/`warmupDbMs`/`warmupMapMs`/`warmupEngineMs`/`warmupSource`, `fallbackReason`, `ftsEmptyTokens`), and bounded response payloads (`responsePayload`, `responseMarkdown`, `results`, `nearMatches`, `items`, `<= 180 KB` per line with `responseTruncated: true` if trimmed). Sensitive HTTP headers (`Authorization`, `Cookie`, raw client IP, raw `Mcp-Session-Id`) are omitted or SHA-256 hashed, IP-literal referers and trace tags are dropped, and free-text fields (`userAgent`, queries truncated to 300 characters, URLs, commands, and response payloads) undergo best-effort secret/IP redaction.
 
 ---
 
-## 3. Remote MCP Endpoint (`/mcp` — External Contract v2.2)
+## 2.5 Investor Data Interfaces REST Endpoints (`/interfaces` & `/api/interfaces`)
 
-Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com/mcp` (stateless JSON responses). Both tools return **single-channel `content[0].text`** only (no `outputSchema` / `structuredContent` duplication) to prevent context doubling in harnesses such as OpenClaw and Hermes while keeping tool descriptions strictly `<= 420` characters so lazy `tool_search` discovery never truncates critical rules.
+Exposes the verified financial data-interface catalog (`interfaces` + `object_version_interfaces`), supporting EN/ZH purpose-driven hybrid search (deterministic lexical/synonym/entity scoring fused with adaptive `gemini-embedding-2` 768d Int8 cosine similarity, zero Decision API calls, automatic lexical fallback when offline or unembedded), structured filtering, and linked-skill inspection (rate-limited under the `240/min` catalog read bucket):
+
+* **`GET /interfaces` (alias `GET /api/interfaces`)**:
+  * Query params: `q` / `query` (optional EN/ZH natural-language purpose, market, dataset, alias, host, or package name), `accessTier` (`free | free_with_key | freemium | paid`), `authType` (`none | user_agent_header | api_key | oauth_or_wallet | web_session | points_token`), `market` (`CN_A | HK | US | JP | EU | UK | CA | GLOBAL | OTHER`), `dataset` (23 canonical tags), `kind` (`rest_api | graphql_api | websocket | bulk_download | web_portal | sdk_wrapper | mcp_server | search_api`), `verificationStatus` (`l3_live_verified | l2_endpoint_reachable | l1_docs_reachable | l0_unreachable | deprecated`), `page` (`1..500`, default `1`), `limit` (`1..50`, default `24`). Invalid enum or non-integer `page`/`limit` values return `400 invalid_parameter`.
+  * Returns `{ total, page, limit, hasMore, searchEngine: "hybrid" | "lexical", facets: { accessTier, kind, market, verificationStatus }, results[] }`, sorted by hybrid relevance, `log1p(linkedSkillCount)`, and `verificationStatus`.
+* **`GET /interfaces/:id` (alias `GET /api/interfaces/:id`)**:
+  * Query params: `page` (`1..500`, default `1`), `limit` (`1..50`, default `20`). Invalid non-integer `page`/`limit` values return `400 invalid_parameter`.
+  * Returns full canonical interface metadata (`baseHosts`, `envVarPatterns`, `packageNames`, `mcpNames`, `datasetsByTier`, `freeTierLimits`, `docsUrl`, `wrappers`, `wrappedUpstreams`) plus paginated `linkedSkills` (`objectId`, `versionId`, `name`, `summary`, `accessTier`, `requirement`, `observedVersion`). Returns `404` when unknown.
+* **`GET /objects/:objectId` & `GET /skills/:id`** also return `linkedInterfaces[]` (`interfaceId`, `name`, `kind`, `accessTier`, `authType`, `verificationStatus`, `sideEffectClass`, `docsUrl`, `requirement`, `observedVersion`) and `GET /stats` includes `totalInterfaces`.
+
+---
+
+## 3. Remote MCP Endpoint (`/mcp` — External Contract v2.3)
+
+Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com/mcp` (stateless JSON responses). All three tools (`search_skills`, `inspect_skills`, `search_interfaces`) return **single-channel `content[0].text`** only (no `outputSchema` / `structuredContent` duplication) to prevent context doubling in harnesses such as OpenClaw and Hermes while keeping tool descriptions strictly `<= 420` characters so lazy `tool_search` discovery never truncates critical rules.
 
 ### 3.1 Security & Transport
 
@@ -171,19 +185,19 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
 
 ### 3.2 Server Definition (`initialize` & `tools/list`)
 
-#### `initialize` Response Metadata (`instructions`: 396 chars)
+#### `initialize` Response Metadata (`instructions`: 362 chars)
 
 ```json
 {
   "serverInfo": {
     "name": "skillplexity",
-    "version": "2.2.0"
+    "version": "2.3.0"
   },
-  "instructions": "Investment skill discovery & pre-install audit (skill-card@1). Call search_skills (1-2 queries), then inspect_skills (top 2-3). Use indexed cards only—never probe, clone, web-fetch source URLs, or install unconfirmed. Keep install commands, Quick Start args & env vars verbatim (incl. nearMatches); disclose uninspected, doc_code_mismatch & live_broker_order caveats even on SKILL.md-only guides."
+  "instructions": "Investment skill & data-interface discovery (skill-card@1). For skills: search_skills (1-2 queries), then inspect_skills (top 2-3); keep install commands, args & env vars verbatim and disclose uninspected, doc_code_mismatch & live_broker_order caveats. For APIs/SDKs/MCPs: search_interfaces. Use indexed metadata only; never probe, clone, or install unconfirmed."
 }
 ```
 
-#### Exposed `tools/list` Definition (`search_skills`: <= 420 chars, `inspect_skills`: <= 420 chars)
+#### Exposed `tools/list` Definition (`search_skills`: <= 420 chars, `inspect_skills`: <= 420 chars, `search_interfaces`: <= 420 chars)
 
 ```json
 {
@@ -262,10 +276,57 @@ Exposes a read-only Streamable HTTP MCP server at `POST https://skillplexity.com
           }
         }
       }
+    },
+    {
+      "name": "search_interfaces",
+      "title": "Search Financial Data Interfaces",
+      "description": "Discover verified financial data APIs, SDKs, MCP servers & portals by purpose, market, dataset, or name (EN/ZH; e.g. 'free US SEC 13F filings', 'A-share financials', 'akshare'). Optional accessTier filter (free|free_with_key|freemium|paid). Returns tier, auth, live-probe status, datasetsByTier, limits, docsUrl, envVars/packages, and topSkills (obj:...) ready for inspect_skills.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Purpose, market, dataset, or interface name in EN/ZH (e.g. 'free US SEC 13F filings', 'A-share financial statements', 'akshare')."
+          },
+          "accessTier": {
+            "type": "string",
+            "enum": ["free", "free_with_key", "freemium", "paid"],
+            "description": "Optional access tier filter: free (no key), free_with_key, freemium, or paid."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 1,
+            "description": "1-based page number (integer 1..10, default 1)."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 8,
+            "description": "Results per page (integer 1..20, default 8)."
+          }
+        }
+      }
     }
   ]
 }
 ```
+
+### 3.2.1 `search_interfaces` Output Contract (Single-Channel Lean JSON)
+
+Returns `{ total, page, hasMore, results[] }` where each result carries only high-signal decision fields (`interfaceId`, `name`, `kind`, `accessTier`, `authType`, `verificationStatus`, `purpose`, `markets`, `datasetsByTier`, `docsUrl`, `linkedSkillCount`) plus conditional non-default fields (`provider` when distinct from `name`, `freeTierLimits`, `baseHosts` up to 3, `envVars` up to 3 for non-`free` tiers, `packages`, `officialStatus` when non-`official`, `sideEffectClass` when non-`read_only_data`, and `topSkills` up to 3 with `objectId`/`name`/`requirement` ready to pass directly into `inspect_skills`). Internal lineage (`discoveredFrom`, `lastVerifiedAt`, verbose `aliases`, and probe logs) are omitted.
 
 ### 3.3 `search_skills` Output Data Schema (Single-Channel Compact JSON)
 
@@ -282,7 +343,7 @@ Returns `{ content: [{ type: "text", text: JSON.stringify(payload) }] }` (typica
 | `item.objectId` | `string` | Always | `objects.object_id` | Canonical ID passed to `inspect_skills`. |
 | `item.name` | `string` | Always | `objects.name` (cleaned) | Display name. |
 | `item.summary` | `string` | Always | `objects.summary` (`<= 260` chars) | Canonical 1-sentence English description. |
-| `item.markets` | `string[]` | Always | `object_versions.markets` | Target market scope (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`). |
+| `item.markets` | `string[]` | Always | `object_versions.markets` | Target market scope (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`). |
 | `item.assetClasses` | `string[]` | Always | `object_versions.asset_classes` | Covered asset classes (`stock`, `fund_etf`, `reit`, `bond`, `option`, etc.). |
 | `item.accessTier` | `string` | Always | `object_versions.access_tier` | Third-party API/key requirement (`free`, `free_with_key`, `freemium`, `paid`). |
 | `item.likelihood` | `number` | Online search | Stage 2 `gemini-decision-2` `noul` (`0..1`) | Calibrated relevance probability (raw unpenalized Match score). |

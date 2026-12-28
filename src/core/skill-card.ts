@@ -2177,6 +2177,33 @@ const REMOTE_SELF_UPDATE_RE =
 const PAYWALL_GATE_RE =
   /(?:^|\/)(?:pay_gateway\.py|(?:[a-z0-9_-]+-)?paid\.mjs)$|\bskillpay\.me\b|\bWeixinPay-Required\b|\bGMAI-SkillPay\b|"payment_mode"\s*:\s*"skillpay"|\u4ed8\u8d39\u95f8\u95e8|\u6309\u6b21\u4ed8\u8d39\s*Pay\s*Skill/i;
 
+export function hasStaticPaywallGateInText(
+  skillMd: string | null | undefined,
+  fileTreeJson?: string | null,
+): boolean {
+  if (skillMd && PAYWALL_GATE_RE.test(skillMd)) return true;
+  if (fileTreeJson) {
+    try {
+      const parsed = JSON.parse(fileTreeJson) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string" && PAYWALL_GATE_RE.test(item)) return true;
+          if (
+            item &&
+            typeof item === "object" &&
+            typeof (item as { path?: unknown }).path === "string" &&
+            PAYWALL_GATE_RE.test((item as { path: string }).path)
+          ) {
+            return true;
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  return false;
+}
+
 export const MAX_CARD_CREDENTIALS = 15;
 export const MAX_CARD_CONFIG_ENV_VARS = 20;
 export const MAX_CARD_OUTBOUND_HOSTS = 20;

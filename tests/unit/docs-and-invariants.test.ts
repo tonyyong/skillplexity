@@ -134,6 +134,7 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "test:corpus",
       "test:e2e",
       "export-public-db",
+      "sync-interfaces",
       "takedown",
     ];
     for (const scriptName of requiredDocumentedScripts) {
@@ -175,6 +176,8 @@ describe("repo-wide call-site invariants and docs parity", () => {
       "/api/objects/search",
       "/api/objects/:objectId",
       "/api/objects/:objectId/install",
+      "/api/interfaces",
+      "/api/interfaces/:id",
       "/api/events",
       "/objects/:objectId/wiki",
       "/mcp",
@@ -194,9 +197,12 @@ describe("repo-wide call-site invariants and docs parity", () => {
     expect(readmeZh).not.toContain("Pick your agent");
     expect(readmeEn).toContain("packages/cli/");
     expect(apiMd).toContain("inspect_skills");
+    expect(apiMd).toContain("search_interfaces");
     expect(apiMd).toContain("skill-card@1");
     expect(readmeEn).toContain("inspect_skills");
+    expect(readmeEn).toContain("search_interfaces");
     expect(readmeZh).toContain("inspect_skills");
+    expect(readmeZh).toContain("search_interfaces");
 
     const pipelineMd = fs.readFileSync(path.join(PROJECT_ROOT, "docs/pipeline.md"), "utf8");
     const dailyRefresh = fs.readFileSync(path.join(PROJECT_ROOT, "src/pipeline/daily-refresh.ts"), "utf8");

@@ -283,6 +283,7 @@ const EN_DICT = {
   filteredMatchNote: "{n} matching skills (of {total})",
   title: "Skillplexity — Investor Skill Library",
   navLibrary: "Investor Skill Library",
+  navInterfaces: "Investor Data Interfaces",
   navConnect: "Connect & Install",
   themeTitle: "Toggle theme",
   footerTagline: "Skillplexity — Open-Source Investor Skill Library",
@@ -493,6 +494,7 @@ const EN_DICT = {
     UK: "UK",
     CA: "CA",
     GLOBAL: "Global",
+    OTHER: "Other Market",
   },
   assets: {
     "": "Any asset class",
@@ -579,6 +581,7 @@ const EN_DICT = {
     },
     toolSearchDesc: "Goal-first multilingual investment skill search returning compact JSON triage cards (execution mode, data input, access tier, markets, asset classes, investment philosophy, data providers, and warning flags).",
     toolGetDesc: "Batch-inspect 1-10 skills, returning single-channel Mini Skill Card Markdown with expected input/output, trust & safety audit, runtime/credential requirements, and tailored or universal install commands.",
+    toolInterfacesDesc: "Search verified financial data APIs, SDKs, MCP servers & portals by purpose, market, dataset, or name (EN/ZH, optional accessTier filter), returning tier, auth, live-probe status, datasetsByTier, docsUrl, and topSkills.",
     opt3Step: "Option 3 · Custom Workflows & Evals",
     opt3Title: "Direct REST API",
     opt3Link: "Full API Reference →",
@@ -599,6 +602,62 @@ const EN_DICT = {
         "Every skill shows upfront whether it runs free, needs a free API key, or relies on a paid third-party data plan.",
       ],
     ],
+  },
+  linkedInterfacesTitle: "Verified Data Interfaces",
+  interfaces: {
+    title: "Investor Data Interfaces",
+    subtitleSuffix: "verified upstream APIs, SDKs, MCP servers & data portals for investing",
+    searchPlaceholder: "Search by purpose, market, dataset, or name (e.g. free SEC 13F, A-share financials, akshare)\u2026",
+    samples: [
+      "free US SEC 13F",
+      "A-share financials",
+      "macro FRED",
+      "crypto DeFi TVL",
+    ],
+    unit: "interfaces",
+    loading: "Loading data interfaces\u2026",
+    empty: "No matching data interfaces found.",
+    skillsLinked: "{n} skills",
+    docsLink: "Official Docs \u2197",
+    detailsBtn: "Details",
+    hideBtn: "Hide",
+    limitsLabel: "Access & Limits",
+    envVarsLabel: "Env Vars",
+    packagesLabel: "Packages",
+    hostsLabel: "Hosts",
+    topSkillsLabel: "Linked Skills",
+    noLinkedSkills: "No linked skills yet (curated from open financial interface registries)",
+    allKinds: "Any kind",
+    allVerification: "Any status",
+    kinds: {
+      rest_api: "REST API",
+      graphql_api: "GraphQL API",
+      websocket: "WebSocket",
+      bulk_download: "Bulk Download",
+      web_portal: "Web Portal",
+      sdk_wrapper: "SDK Wrapper",
+      mcp_server: "MCP Server",
+      search_api: "Search API",
+    },
+    authTypes: {
+      none: "No auth",
+      user_agent_header: "User-Agent header",
+      api_key: "API key",
+      oauth_or_wallet: "OAuth / Wallet",
+      web_session: "Login / Cookie",
+      points_token: "Points token",
+    },
+    verificationStatuses: {
+      l3_live_verified: "L3 Live Verified",
+      l2_endpoint_reachable: "L2 Reachable",
+      l1_docs_reachable: "L1 Docs OK",
+      l0_unreachable: "L0 Unreachable",
+      deprecated: "Deprecated",
+    },
+    sideEffects: {
+      order_execution: "Order execution",
+      account_mutation: "Account / On-chain write",
+    },
   },
   metaKeys: {
     id: "ID",
@@ -705,7 +764,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=121`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=122`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -738,7 +797,18 @@ const lib = {
   page: 1,
 };
 
-const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL"];
+const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL", "OTHER"];
+const IFACE_KIND_KEYS = ["", "rest_api", "sdk_wrapper", "mcp_server", "web_portal", "websocket", "graphql_api", "bulk_download", "search_api"];
+const IFACE_STATUS_KEYS = ["", "l3_live_verified", "l2_endpoint_reachable", "l1_docs_reachable", "l0_unreachable"];
+const ifaceState = {
+  q: "",
+  accessTier: "",
+  market: "",
+  kind: "",
+  verificationStatus: "",
+  page: 1,
+};
+let ifaceRequest = 0;
 const LIB_ASSET_KEYS = ["", "stock", "fund_etf", "reit", "bond", "option", "futures", "commodity", "crypto", "fx", "macro"];
 const LIB_TYPE_KEYS = ["", "runnable_script", "api_or_cli_guide", "methodology_guide"];
 const LIB_PHILOSOPHY_KEYS = ["", "value", "growth", "indexing", "quantitative", "arbitrage", "market-timing", "charting", "information", "alternatives", "Neutral"];
@@ -843,6 +913,7 @@ function applyStaticChrome() {
     if (el && txt != null) el.textContent = txt;
   };
   setText("#nav-library", d.navLibrary);
+  setText("#nav-interfaces", d.navInterfaces || EN_DICT.navInterfaces);
   setText("#nav-connect", d.navConnect);
   setText("#footer-tagline", d.footerTagline);
   setText("#footer-connect", d.footerConnect);
@@ -2038,6 +2109,50 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
     </div>`
     : "";
 
+  const linkedInterfacesList = Array.isArray(o?.linkedInterfaces)
+    ? o.linkedInterfaces
+    : Array.isArray(s?.linkedInterfaces)
+      ? s.linkedInterfaces
+      : [];
+  const ifaceDict = d.interfaces || EN_DICT.interfaces;
+  const linkedIfacesHtml = linkedInterfacesList.length
+    ? `<div class="section">
+        <h2>${esc(d.linkedInterfacesTitle || EN_DICT.linkedInterfacesTitle)} (${linkedInterfacesList.length})</h2>
+        <div class="linked-ifaces-list">
+          ${linkedInterfacesList
+            .map((li) => {
+              const statusCls =
+                li.verificationStatus === "l3_live_verified"
+                  ? "b-l3"
+                  : li.verificationStatus === "l2_endpoint_reachable"
+                    ? "b-l2"
+                    : li.verificationStatus === "l0_unreachable"
+                      ? "b-l0"
+                      : "b-l1";
+              const statusLabel =
+                ifaceDict.verificationStatuses?.[li.verificationStatus] ||
+                EN_DICT.interfaces.verificationStatuses[li.verificationStatus] ||
+                li.verificationStatus;
+              const reqLabel = li.requirement === "optional" ? cl.optional : cl.required;
+              const liDocs = safeUrl(li.docsUrl);
+              return `<div class="linked-iface-row">
+                <div class="linked-iface-top">
+                  <a class="linked-iface-name" href="#/interfaces?q=${encodeURIComponent(li.interfaceId)}">${esc(li.name)}</a>
+                  ${liDocs ? `<a class="iface-badge" href="${esc(liDocs)}" target="_blank" rel="noopener noreferrer">${esc(ifaceDict.docsLink || EN_DICT.interfaces.docsLink)}</a>` : ""}
+                </div>
+                <div class="linked-iface-meta">
+                  <span class="iface-badge">${esc(reqLabel)}</span>
+                  <span class="iface-badge">${esc(labelOf("accessTiers", li.accessTier))}</span>
+                  <span class="iface-badge ${statusCls}">${esc(statusLabel)}</span>
+                  ${li.observedVersion ? `<span class="iface-badge">${esc(li.observedVersion)}</span>` : ""}
+                </div>
+              </div>`;
+            })
+            .join("")}
+        </div>
+      </div>`
+    : "";
+
   app.innerHTML = `<div class="detail">
     <div class="detail-top-bar">
       <a class="back" href="#/">${esc(d.backToLibrary)}</a>
@@ -2065,6 +2180,7 @@ function renderEnrichedDetail(s, v, o, allowFiles = false, explicitVersionId = n
       </div>
       <div>
         <div class="section"><h2>${esc(d.metadata)}</h2>${metaRows ? `<table class="meta">${metaRows}</table>` : `<p class="faint">${esc(d.noMetadata)}</p>`}</div>
+        ${linkedIfacesHtml}
       </div>
     </div>
     <div class="section"><h2>${esc(sourcesTitle)}</h2>${activeSourcesCount ? sourcesHtml : `<p class="faint">${esc(d.noSources)}</p>`}</div>
@@ -2588,6 +2704,10 @@ function renderConnect() {
           <code>inspect_skills</code>
           <p>${esc(c.toolGetDesc)}</p>
         </div>
+        <div class="tool-item">
+          <code>search_interfaces</code>
+          <p>${esc(c.toolInterfacesDesc || EN_DICT.connect.toolInterfacesDesc)}</p>
+        </div>
       </div>
     </section>
 
@@ -2675,6 +2795,305 @@ function renderConnect() {
   });
 }
 
+async function renderInterfaces() {
+  syncNav("interfaces");
+  const hashQuery = location.hash.split("?")[1] || "";
+  if (hashQuery) {
+    const sp = new URLSearchParams(hashQuery);
+    if (sp.has("q")) {
+      ifaceState.q = sp.get("q") || "";
+      ifaceState.accessTier = "";
+      ifaceState.market = "";
+      ifaceState.kind = "";
+      ifaceState.verificationStatus = "";
+      ifaceState.page = 1;
+    }
+  }
+  trackEvent("page_view", { page: "interfaces", uiLang });
+  const d = L();
+  const idict = d.interfaces || EN_DICT.interfaces;
+  const samples = idict.samples || EN_DICT.interfaces.samples;
+
+  const optsHtml = (keys, labelFn, selected) =>
+    keys
+      .map((k) => `<option value="${esc(k)}" ${k === selected ? "selected" : ""}>${esc(labelFn(k))}</option>`)
+      .join("");
+
+  app.innerHTML = `<div class="wrap">
+    <section class="lib-hero">
+      <h1 class="hero-title">${esc(idict.title || EN_DICT.interfaces.title)}</h1>
+      <div class="hero-meta"><span id="iface-total-count">\u2014</span> ${esc(idict.subtitleSuffix || EN_DICT.interfaces.subtitleSuffix)}</div>
+      <form id="iface-search-form" class="lib-search-box" role="search">
+        <input id="iface-q" type="search" value="${esc(ifaceState.q)}" placeholder="${esc(idict.searchPlaceholder || EN_DICT.interfaces.searchPlaceholder)}" autocomplete="off" />
+        ${ifaceState.q ? `<button type="button" id="iface-clear" class="clear-btn" aria-label="${esc(d.clearSearch)}">\u2715</button>` : ""}
+        <button type="submit">${esc(d.searchBtn)}</button>
+      </form>
+      <div class="hero-samples">
+        <span class="try-label">${esc(d.tryLabel)}</span>
+        ${samples.map((s) => `<button type="button" class="sample-chip" data-iface-sample="${esc(s)}">${esc(s)}</button>`).join("")}
+      </div>
+    </section>
+    <div class="iface-filters">
+      <select id="iface-tier" class="sort" aria-label="${esc(labelOf("accessTiers", ""))}">${optsHtml(LIB_ACCESS_TIER_KEYS, (k) => labelOf("accessTiers", k), ifaceState.accessTier)}</select>
+      <select id="iface-market" class="sort" aria-label="${esc(labelOf("markets", ""))}">${optsHtml(LIB_MARKET_KEYS, (k) => labelOf("markets", k), ifaceState.market)}</select>
+      <select id="iface-kind" class="sort" aria-label="${esc(idict.allKinds || EN_DICT.interfaces.allKinds)}">${optsHtml(IFACE_KIND_KEYS, (k) => (k ? idict.kinds?.[k] || EN_DICT.interfaces.kinds[k] || k : idict.allKinds || EN_DICT.interfaces.allKinds), ifaceState.kind)}</select>
+      <select id="iface-status" class="sort" aria-label="${esc(idict.allVerification || EN_DICT.interfaces.allVerification)}">${optsHtml(IFACE_STATUS_KEYS, (k) => (k ? idict.verificationStatuses?.[k] || EN_DICT.interfaces.verificationStatuses[k] || k : idict.allVerification || EN_DICT.interfaces.allVerification), ifaceState.verificationStatus)}</select>
+    </div>
+    <div class="lib-meta-row"><span id="iface-meta">${esc(idict.loading || EN_DICT.interfaces.loading)}</span></div>
+    <div id="iface-grid" class="grid"></div>
+    <div id="iface-pager" class="pager"></div>
+  </div>`;
+
+  const loadList = async () => {
+    const req = ++ifaceRequest;
+    const qs = new URLSearchParams();
+    if (ifaceState.q.trim()) qs.set("q", ifaceState.q.trim());
+    if (ifaceState.accessTier) qs.set("accessTier", ifaceState.accessTier);
+    if (ifaceState.market) qs.set("market", ifaceState.market);
+    if (ifaceState.kind) qs.set("kind", ifaceState.kind);
+    if (ifaceState.verificationStatus) qs.set("verificationStatus", ifaceState.verificationStatus);
+    qs.set("page", String(ifaceState.page));
+    qs.set("limit", "24");
+
+    const gridEl = $("#iface-grid");
+    const metaEl = $("#iface-meta");
+    const pagerEl = $("#iface-pager");
+    if (metaEl) metaEl.textContent = idict.loading || EN_DICT.interfaces.loading;
+    const data = await getJSON(`${API}/api/interfaces?${qs.toString()}`);
+    if (req !== ifaceRequest) return;
+    if (!data) {
+      if (metaEl) metaEl.textContent = d.searchUnavailable;
+      if (gridEl) gridEl.innerHTML = "";
+      return;
+    }
+
+    if (typeof data.page === "number" && data.page >= 1) {
+      ifaceState.page = data.page;
+    }
+    const totalEl = $("#iface-total-count");
+    if (totalEl && (!ifaceState.q && !ifaceState.accessTier && !ifaceState.market && !ifaceState.kind && !ifaceState.verificationStatus)) {
+      totalEl.textContent = fmt(data.total);
+    } else if (totalEl && totalEl.textContent === "\u2014") {
+      getJSON(`${API}/stats`).then((st) => {
+        if (st?.totalInterfaces && totalEl) totalEl.textContent = fmt(st.totalInterfaces);
+      });
+    }
+
+    if (metaEl) {
+      metaEl.textContent = `${fmt(data.total)} ${idict.unit || EN_DICT.interfaces.unit}`;
+    }
+
+    const items = data.results || [];
+    if (!items.length) {
+      if (gridEl) gridEl.innerHTML = `<p class="faint">${esc(idict.empty || EN_DICT.interfaces.empty)}</p>`;
+      if (pagerEl) pagerEl.innerHTML = "";
+      return;
+    }
+
+    if (gridEl) {
+      gridEl.innerHTML = items
+        .map((it) => {
+          const statusCls =
+            it.verificationStatus === "l3_live_verified"
+              ? "b-l3"
+              : it.verificationStatus === "l2_endpoint_reachable"
+                ? "b-l2"
+                : it.verificationStatus === "l0_unreachable"
+                  ? "b-l0"
+                  : "b-l1";
+          const statusLabel =
+            idict.verificationStatuses?.[it.verificationStatus] ||
+            EN_DICT.interfaces.verificationStatuses[it.verificationStatus] ||
+            it.verificationStatus;
+          const kindLabel = idict.kinds?.[it.kind] || EN_DICT.interfaces.kinds[it.kind] || it.kind;
+          const authLabel = idict.authTypes?.[it.authType] || EN_DICT.interfaces.authTypes[it.authType] || it.authType;
+          const sideLabel =
+            it.sideEffectClass && it.sideEffectClass !== "read_only_data"
+              ? idict.sideEffects?.[it.sideEffectClass] || EN_DICT.interfaces.sideEffects[it.sideEffectClass] || ""
+              : "";
+          const dsTags = Object.values(it.datasetsByTier || {}).flat().slice(0, 4);
+          const docsHref = safeUrl(it.docsUrl);
+          const skillsText = (idict.skillsLinked || EN_DICT.interfaces.skillsLinked).replace("{n}", String(it.linkedSkillCount || 0));
+          return `<article class="card iface-card" data-iface-id="${esc(it.interfaceId)}">
+            <div class="iface-card-head">
+              <div>
+                <h2 class="iface-card-title">${esc(it.name)}</h2>
+                <div class="iface-card-id">${esc(it.interfaceId)}</div>
+              </div>
+              <span class="iface-badge ${statusCls}">${esc(statusLabel)}</span>
+            </div>
+            <div class="iface-badges">
+              <span class="iface-badge">${esc(labelOf("accessTiers", it.accessTier))}</span>
+              <span class="iface-badge">${esc(authLabel)}</span>
+              <span class="iface-badge">${esc(kindLabel)}</span>
+              ${sideLabel ? `<span class="iface-badge b-exec">${esc(sideLabel)}</span>` : ""}
+            </div>
+            <p class="iface-card-purpose">${esc(it.purpose)}</p>
+            <div class="iface-card-tags">
+              ${(it.markets || []).map((m) => `<span class="iface-tag">${esc(labelOf("markets", m))}</span>`).join("")}
+              ${dsTags.map((t) => `<span class="iface-tag">${esc(t)}</span>`).join("")}
+            </div>
+            <div class="iface-card-foot">
+              <span>${esc(skillsText)}</span>
+              <span>
+                ${docsHref ? `<a href="${esc(docsHref)}" target="_blank" rel="noopener noreferrer" data-stop-card="1">${esc(idict.docsLink || EN_DICT.interfaces.docsLink)}</a> \u00b7 ` : ""}
+                <button type="button" class="copy-btn" data-toggle-iface="${esc(it.interfaceId)}">${esc(idict.detailsBtn || EN_DICT.interfaces.detailsBtn)}</button>
+              </span>
+            </div>
+            <div class="iface-drawer" id="drawer-${esc(it.interfaceId)}" hidden></div>
+          </article>`;
+        })
+        .join("");
+
+      gridEl.querySelectorAll("[data-stop-card]").forEach((a) => {
+        a.addEventListener("click", (e) => e.stopPropagation());
+      });
+      const toggleDrawer = async (ifaceId, btn) => {
+        const drawer = $(`#drawer-${CSS.escape(ifaceId)}`);
+        if (!drawer) return;
+        const willOpen = drawer.hidden;
+        drawer.hidden = !willOpen;
+        if (btn) {
+          btn.textContent = willOpen
+            ? idict.hideBtn || EN_DICT.interfaces.hideBtn
+            : idict.detailsBtn || EN_DICT.interfaces.detailsBtn;
+        }
+        if (willOpen && !drawer.dataset.loaded) {
+          drawer.textContent = d.loading;
+          const det = await getJSON(`${API}/api/interfaces/${encodeURIComponent(ifaceId)}?limit=8`);
+          if (!det) {
+            drawer.textContent = d.searchUnavailable;
+            return;
+          }
+          drawer.dataset.loaded = "1";
+          const pkgs = [
+            ...(det.packageNames?.pip || []).map((p) => `pip:${p}`),
+            ...(det.packageNames?.npm || []).map((p) => `npm:${p}`),
+          ];
+          const skillsHtml =
+            det.linkedSkills?.items?.length > 0
+              ? `<div class="iface-drawer-skills">${det.linkedSkills.items
+                  .map(
+                    (sk) =>
+                      `<a class="iface-skill-link" href="${objectHref(sk.objectId)}" data-stop-card="1">${esc(sk.name)}</a>`,
+                  )
+                  .join("")}</div>`
+              : `<span class="faint">${esc(idict.noLinkedSkills || EN_DICT.interfaces.noLinkedSkills)}</span>`;
+          drawer.innerHTML = [
+            det.freeTierLimits
+              ? `<div class="iface-drawer-row"><strong>${esc(idict.limitsLabel || EN_DICT.interfaces.limitsLabel)}:</strong>${esc(det.freeTierLimits)}</div>`
+              : "",
+            det.envVarPatterns?.length
+              ? `<div class="iface-drawer-row"><strong>${esc(idict.envVarsLabel || EN_DICT.interfaces.envVarsLabel)}:</strong><code>${esc(det.envVarPatterns.join(", "))}</code></div>`
+              : "",
+            pkgs.length
+              ? `<div class="iface-drawer-row"><strong>${esc(idict.packagesLabel || EN_DICT.interfaces.packagesLabel)}:</strong><code>${esc(pkgs.join(", "))}</code></div>`
+              : "",
+            det.baseHosts?.length
+              ? `<div class="iface-drawer-row"><strong>${esc(idict.hostsLabel || EN_DICT.interfaces.hostsLabel)}:</strong><code>${esc(det.baseHosts.slice(0, 5).join(", "))}</code></div>`
+              : "",
+            `<div class="iface-drawer-row"><strong>${esc(idict.topSkillsLabel || EN_DICT.interfaces.topSkillsLabel)} (${det.linkedSkillCount || 0}):</strong>${skillsHtml}</div>`,
+          ]
+            .filter(Boolean)
+            .join("");
+          drawer.querySelectorAll("[data-stop-card]").forEach((a) => {
+            a.addEventListener("click", (e) => e.stopPropagation());
+          });
+        }
+      };
+      gridEl.querySelectorAll("[data-toggle-iface]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void toggleDrawer(btn.dataset.toggleIface, btn);
+        });
+      });
+      gridEl.querySelectorAll(".iface-card").forEach((card) => {
+        card.addEventListener("click", () => {
+          const id = card.dataset.ifaceId;
+          const btn = card.querySelector("[data-toggle-iface]");
+          if (id) void toggleDrawer(id, btn);
+        });
+      });
+    }
+
+    if (pagerEl) {
+      const totalPages = Math.max(1, Math.ceil((data.total || 0) / (data.limit || 24)));
+      if (totalPages <= 1) {
+        pagerEl.innerHTML = "";
+      } else {
+        pagerEl.innerHTML = `<button type="button" id="iface-prev" ${ifaceState.page <= 1 ? "disabled" : ""}>${esc(d.prevPage)}</button>
+          <span class="pager-info">${esc(d.pageLabel)} ${ifaceState.page} ${esc(d.ofLabel)} ${totalPages} ${esc(d.pagesUnit)}</span>
+          <button type="button" id="iface-next" ${!data.hasMore ? "disabled" : ""}>${esc(d.nextPage)}</button>`;
+        $("#iface-prev")?.addEventListener("click", () => {
+          if (ifaceState.page > 1) {
+            ifaceState.page -= 1;
+            void loadList();
+            window.scrollTo(0, 0);
+          }
+        });
+        $("#iface-next")?.addEventListener("click", () => {
+          if (data.hasMore) {
+            ifaceState.page += 1;
+            void loadList();
+            window.scrollTo(0, 0);
+          }
+        });
+      }
+    }
+  };
+
+  const clearHashQuery = () => {
+    if (location.hash.includes("?")) {
+      history.replaceState(null, "", "#/interfaces");
+    }
+  };
+  $("#iface-search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    clearHashQuery();
+    ifaceState.q = ($("#iface-q")?.value || "").trim();
+    ifaceState.page = 1;
+    void loadList();
+  });
+  $("#iface-clear")?.addEventListener("click", () => {
+    clearHashQuery();
+    ifaceState.q = "";
+    ifaceState.page = 1;
+    void renderInterfaces();
+  });
+  document.querySelectorAll("[data-iface-sample]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      clearHashQuery();
+      ifaceState.q = btn.dataset.ifaceSample || "";
+      ifaceState.page = 1;
+      const inp = $("#iface-q");
+      if (inp) inp.value = ifaceState.q;
+      void loadList();
+    });
+  });
+  $("#iface-tier")?.addEventListener("change", (e) => {
+    ifaceState.accessTier = e.target.value;
+    ifaceState.page = 1;
+    void loadList();
+  });
+  $("#iface-market")?.addEventListener("change", (e) => {
+    ifaceState.market = e.target.value;
+    ifaceState.page = 1;
+    void loadList();
+  });
+  $("#iface-kind")?.addEventListener("change", (e) => {
+    ifaceState.kind = e.target.value;
+    ifaceState.page = 1;
+    void loadList();
+  });
+  $("#iface-status")?.addEventListener("change", (e) => {
+    ifaceState.verificationStatus = e.target.value;
+    ifaceState.page = 1;
+    void loadList();
+  });
+
+  await loadList();
+}
+
 function route() {
   const h = location.hash.replace(/^#/, "").split("?")[0] || "/";
   const m = h.match(/^\/skill\/(.+)$/);
@@ -2691,6 +3110,8 @@ function route() {
   } else if (om) {
     syncNav("library");
     renderObject(safeDecode(om[1]), om[2] ? safeDecode(om[2]) : "");
+  } else if (h === "/interfaces") {
+    void renderInterfaces();
   } else if (h === "/connect" || h === "/install") {
     renderConnect();
   } else if (h === "/updates") {

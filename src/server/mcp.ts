@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { SearchFilters } from "../core/search-engine.js";
+import { searchInterfacesForMcp, type InterfaceMcpItem } from "../core/interface-catalog.js";
 import {
   computeObjectStars,
   parseStringArray,
@@ -87,6 +88,31 @@ const INSPECT_SKILLS_INPUT_SCHEMA = z
   })
   .strict();
 
+const SEARCH_INTERFACES_INPUT_SCHEMA = z
+  .object({
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .describe(
+        "Purpose, market, dataset, or interface name in EN/ZH (e.g. 'free US SEC 13F filings', 'A-share financial statements', 'akshare').",
+      ),
+    accessTier: z
+      .enum(["free", "free_with_key", "freemium", "paid"])
+      .optional()
+      .describe("Optional access tier filter: free (no key), free_with_key, freemium, or paid."),
+    page: z.number().int().min(1).max(10).default(1).describe("1-based page number (integer 1..10, default 1)."),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .default(8)
+      .describe("Results per page (integer 1..20, default 8)."),
+  })
+  .strict();
+
 export interface SearchSkillItem {
   objectId: string;
   versionId: string;
@@ -137,6 +163,16 @@ export interface McpDependencies {
     limit: number,
     signal?: AbortSignal,
   ) => Promise<SearchExecutionResult>;
+  executeInterfaceSearch?: (
+    params: { query: string; accessTier?: string; page: number; limit: number },
+    signal?: AbortSignal,
+  ) => Promise<{
+    total: number;
+    page: number;
+    hasMore: boolean;
+    searchEngine?: "hybrid" | "lexical";
+    results: InterfaceMcpItem[];
+  }>;
   extraAllowedOrigins?: readonly string[];
   telemetry?: TelemetryLogger;
 }
@@ -285,6 +321,9 @@ function buildSafeArgSummary(rawArgs: unknown): Record<string, unknown> | undefi
     const q = sanitizeLogString(obj.query, 300);
     if (q) summary.query = q;
   }
+  if (typeof obj.accessTier === "string" && ["free", "free_with_key", "freemium", "paid"].includes(obj.accessTier)) {
+    summary.accessTier = obj.accessTier;
+  }
   if (typeof obj.page === "number" && Number.isFinite(obj.page)) summary.page = Math.trunc(obj.page);
   if (typeof obj.limit === "number" && Number.isFinite(obj.limit)) summary.limit = Math.trunc(obj.limit);
   if (Array.isArray(obj.objectIds)) summary.objectIdsCount = obj.objectIds.length;
@@ -304,11 +343,11 @@ function createPerRequestServer(
   const server = new McpServer(
     {
       name: "skillplexity",
-      version: "2.2.0",
+      version: "2.3.0",
     },
     {
       instructions:
-        "Investment skill discovery & pre-install audit (skill-card@1). Call search_skills (1-2 queries), then inspect_skills (top 2-3). Use indexed cards only—never probe, clone, web-fetch source URLs, or install unconfirmed. Keep install commands, Quick Start args & env vars verbatim (incl. nearMatches); disclose uninspected, doc_code_mismatch & live_broker_order caveats even on SKILL.md-only guides.",
+        "Investment skill & data-interface discovery (skill-card@1). For skills: search_skills (1-2 queries), then inspect_skills (top 2-3); keep install commands, args & env vars verbatim and disclose uninspected, doc_code_mismatch & live_broker_order caveats. For APIs/SDKs/MCPs: search_interfaces. Use indexed metadata only; never probe, clone, or install unconfirmed.",
     },
   );
 
@@ -689,6 +728,67 @@ function createPerRequestServer(
 
       return {
         content: [{ type: "text", text: responseText }],
+      };
+    },
+  );
+
+  server.registerTool(
+    "search_interfaces",
+    {
+      title: "Search Financial Data Interfaces",
+      description:
+        "Discover verified financial data APIs, SDKs, MCP servers & portals by purpose, market, dataset, or name (EN/ZH; e.g. 'free US SEC 13F filings', 'A-share financials', 'akshare'). Optional accessTier filter (free|free_with_key|freemium|paid). Returns tier, auth, live-probe status, datasetsByTier, limits, docsUrl, envVars/packages, and topSkills (obj:...) ready for inspect_skills.",
+      inputSchema: SEARCH_INTERFACES_INPUT_SCHEMA,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      const t0 = Date.now();
+      const out = deps.executeInterfaceSearch
+        ? await deps.executeInterfaceSearch(
+            {
+              query: args.query,
+              accessTier: args.accessTier,
+              page: args.page,
+              limit: args.limit,
+            },
+            reqSignal,
+          )
+        : searchInterfacesForMcp(deps.db, {
+            query: args.query,
+            accessTier: args.accessTier,
+            page: args.page,
+            limit: args.limit,
+          });
+      onToolEmitted();
+      const payload = {
+        total: out.total,
+        page: out.page,
+        hasMore: out.hasMore,
+        results: out.results,
+      };
+      deps.telemetry?.emitFromHeaders(
+        "mcp_search_interfaces",
+        reqHeaders,
+        {
+          query: args.query,
+          ...(args.accessTier ? { accessTier: args.accessTier } : {}),
+          page: out.page,
+          limit: args.limit,
+          resultCount: out.results.length,
+          total: out.total,
+          hasMore: out.hasMore,
+          zeroResults: out.results.length === 0,
+          ...("searchEngine" in out && out.searchEngine ? { searchEngine: out.searchEngine } : {}),
+        },
+        { channel: "mcp", status: 200, latencyMs: Date.now() - t0 },
+      );
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload) }],
       };
     },
   );

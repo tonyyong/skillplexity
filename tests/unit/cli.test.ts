@@ -45,6 +45,10 @@ describe("skillplexity CLI unit tests", () => {
     expect(parseCliArgs([])).toEqual({ command: "help", subcommand: null });
     expect(parseCliArgs(["--help"])).toEqual({ command: "help", subcommand: null });
     expect(parseCliArgs(["help", "search"])).toEqual({ command: "help", subcommand: "search" });
+    expect(parseCliArgs(["search", "--market", "OTHER"])).toMatchObject({
+      command: "search",
+      opts: { market: "OTHER" },
+    });
     expect(parseCliArgs(["info", "-h"])).toEqual({ command: "help", subcommand: "info" });
     expect(parseCliArgs(["--version"])).toEqual({ command: "version" });
 

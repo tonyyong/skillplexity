@@ -9,7 +9,7 @@ export const DEFAULT_API_BASE = "https://skillplexity.com";
 export const REQUEST_TIMEOUT_MS = 15000;
 const MAX_REDIRECTS = 3;
 
-const VALID_MARKETS = new Set(["CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL"]);
+const VALID_MARKETS = new Set(["CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL", "OTHER"]);
 const VALID_ASSETS = new Set([
   "stock",
   "fund_etf",
@@ -484,7 +484,7 @@ export function helpText(subcommand) {
       "Search or browse verified investment AI agent skills on Skillplexity.",
       "",
       "Options:",
-      "  --market <value>      CN_A | HK | US | JP | EU | UK | CA | GLOBAL",
+      "  --market <value>      CN_A | HK | US | JP | EU | UK | CA | GLOBAL | OTHER",
       "  --asset <value>       stock | fund_etf | reit | bond | option | futures | commodity | crypto | fx | macro",
       "  --execution-mode <v>  runnable_script | api_or_cli_guide | methodology_guide",
       "  --philosophy <value>  value | growth | indexing | quantitative | arbitrage | market-timing | charting | information | alternatives | Neutral (alias: --investment-philosophy)",

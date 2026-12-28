@@ -9,9 +9,9 @@
 [![Languages](https://img.shields.io/badge/Languages-6-2dd4bf?style=flat-square)](https://skillplexity.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=flat-square)](./LICENSE)
 
-**The open-source Investor Skill Library and discovery engine for investment-domain AI agent skills.**
+**The open-source Investor Skill Library, Investor Data Interfaces catalog, and discovery engine for investment-domain AI agents.**
 
-**10,000+ curated investment skills** · **6 active crawlers (7 indexed platforms)** · **6-language discovery** · **7 structured investing dimensions** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)** · Setup guide at **[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
+**10,000+ curated investment skills** · **880+ verified financial data interfaces** · **6 active crawlers (7 indexed platforms)** · **6-language discovery** · **Updated daily** · Live at **[skillplexity.com](https://skillplexity.com)** · Data Interfaces at **[skillplexity.com/#/interfaces](https://skillplexity.com/#/interfaces)** · Setup guide at **[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
 
 ![Skillplexity — Investor Skill Library](./docs/assets/homepage.png)
 
@@ -36,7 +36,7 @@ Then ask your agent naturally:
 
 ### 2. Connect Remote MCP (`https://skillplexity.com/mcp`)
 
-Read-only Streamable HTTP MCP server exposing `search_skills` (compact triage JSON) and `inspect_skills` (single-channel 4-section Mini Skill Card Markdown projected live from `skill-card@1`):
+Read-only Streamable HTTP MCP server exposing `search_skills` (compact triage JSON), `inspect_skills` (single-channel 4-section Mini Skill Card Markdown projected live from `skill-card@1`), and `search_interfaces` (EN/ZH purpose-driven discovery over 880+ verified financial data APIs, SDKs, MCP servers & portals with optional `accessTier` filter and linked skill handoff):
 
 ```bash
 # Claude Code (one-liner)
@@ -58,7 +58,7 @@ For **Cursor** (`.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_conf
 }
 ```
 
-For **Gemini CLI** (`~/.gemini/settings.json`), use `httpUrl` with `"trust": true` (both Skillplexity MCP tools are strictly read-only; run outside `--approval-mode plan`, as Gemini CLI Plan Mode currently hides MCP tools):
+For **Gemini CLI** (`~/.gemini/settings.json`), use `httpUrl` with `"trust": true` (all three Skillplexity MCP tools are strictly read-only; run outside `--approval-mode plan`, as Gemini CLI Plan Mode currently hides MCP tools):
 
 ```json
 {
@@ -105,6 +105,11 @@ curl -fsSG https://skillplexity.com/api/objects/search \
 
 # Resolve a verified upstream install command (supports 11 agents: codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi)
 curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
+
+# Search verified upstream financial data interfaces (REST + MCP search_interfaces)
+curl -fsSG https://skillplexity.com/api/interfaces \
+  --data-urlencode "q=free US SEC 13F filings" \
+  --data "accessTier=free&limit=5"
 ```
 
 ---

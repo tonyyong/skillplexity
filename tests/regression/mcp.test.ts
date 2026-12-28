@@ -194,7 +194,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
       };
     };
     const names = listJson.result?.tools.map((t) => t.name) ?? [];
-    expect(names).toEqual(["search_skills", "inspect_skills"]);
+    expect(names).toEqual(["search_skills", "inspect_skills", "search_interfaces"]);
     expect(listJson.result?.tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
     for (const tool of listJson.result?.tools ?? []) {
       const props = tool.inputSchema?.properties ?? {};
@@ -210,6 +210,15 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     const inspectTool = listJson.result?.tools.find((t) => t.name === "inspect_skills");
     expect((inspectTool?.description ?? "").length).toBeLessThanOrEqual(420);
     expect(inspectTool?.description).toContain("never install unconfirmed");
+    const ifaceTool = listJson.result?.tools.find((t) => t.name === "search_interfaces");
+    expect((ifaceTool?.description ?? "").length).toBeLessThanOrEqual(420);
+    expect(ifaceTool?.inputSchema?.properties?.limit?.maximum).toBe(20);
+    expect(Object.keys(ifaceTool?.inputSchema?.properties ?? {}).sort()).toEqual([
+      "accessTier",
+      "limit",
+      "page",
+      "query",
+    ]);
   });
 
   it("accepts search_skills limit up to 20 and rejects limit above 20 or legacy filter keys", async () => {

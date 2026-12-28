@@ -20,10 +20,13 @@ export type TelemetryEventName =
   | "page_view"
   | "api_search"
   | "api_browse"
+  | "api_interfaces"
+  | "interface_view"
   | "skill_view"
   | "install_resolve"
   | "mcp_search"
   | "mcp_inspect_skills"
+  | "mcp_search_interfaces"
   | "mcp_rpc"
   | "catalog_meta"
   | "copy_install"
@@ -406,7 +409,7 @@ const ALLOWED_CLIENT_EVENTS = new Set([
   "outbound_click",
   "issue_report_open",
 ]);
-const ALLOWED_PAGES = new Set(["library", "object", "connect", "updates"]);
+const ALLOWED_PAGES = new Set(["library", "interfaces", "object", "connect", "updates"]);
 const ALLOWED_UI_LANGS = new Set(["en", "zh"]);
 const ALLOWED_COPY_TARGETS = new Set([
   "skill_cli",

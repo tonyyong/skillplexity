@@ -1,0 +1,782 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import {
+  applyInterfaceDependencyRollup,
+  auditInterfaceCatalogDb,
+  buildInterfaceCandidateIndex,
+  buildInterfaceEmbeddingDocument,
+  countInterfacesNeedingEmbedding,
+  embedInterfacesInDb,
+  loadInterfaceCatalogEntriesFromDb,
+  loadInterfacesCatalogConfig,
+  normalizeInterfaceCatalogEntry,
+  recallInterfaceCandidates,
+  recomputeSkillDependenciesInDb,
+  sanitizeUnmatchedInterfaceLabel,
+  searchInterfaces,
+  searchInterfacesForMcp,
+  searchInterfacesForMcpHybrid,
+  searchInterfacesHybrid,
+  syncInterfacesCatalogToDb,
+  type InterfaceCatalogEntry,
+} from "../../src/core/interface-catalog.js";
+import { l2Normalize } from "../../src/core/gemini-client.js";
+import { syncInterfacesAndRecompute } from "../../src/pipeline/sync-interfaces.js";
+import { initV4Schema } from "../../src/core/schema-v4.js";
+import {
+  buildSinglePassUserPayload,
+  normalizeSinglePassResult,
+  SINGLE_PASS_SEMANTICS_VERSION,
+} from "../../src/core/single-pass-extractor.js";
+import { extractStaticFacts } from "../../src/core/skill-card.js";
+import { createV3App } from "../../src/server/api.js";
+import { DEMO_DB_PATH } from "../../src/core/db.js";
+
+function makeEntry(overrides: Partial<InterfaceCatalogEntry> = {}): InterfaceCatalogEntry {
+  return {
+    interface_id: "sample-api",
+    name: "Sample API",
+    provider: "Sample Provider",
+    aliases: ["Sample API", "\u6837\u672c\u63a5\u53e3"],
+    kind: "rest_api",
+    official_status: "official",
+    side_effect_class: "read_only_data",
+    access_tier: "free",
+    auth_type: "none",
+    purpose: "Sample public financial data endpoint.",
+    datasets_by_tier: { free: ["equities_eod"] },
+    scope: { markets: ["US"], asset_classes: ["stock"] },
+    base_hosts: ["api.sample-finance.example"],
+    env_var_patterns: [],
+    package_names: { pip: [], npm: [] },
+    mcp_names: [],
+    api_versions: [{ version: "v1", status: "deprecated", path_prefix: "/v1/" }],
+    wraps_interface_ids: [],
+    free_tier_limits: "Unlimited keyless access",
+    docs_url: "https://docs.sample-finance.example/",
+    discovered_from: "test",
+    verification_status: "l3_live_verified",
+    ...overrides,
+  };
+}
+
+describe("interface catalog invariants, rollup, and discovery", () => {
+  it("loads SQLite demo interfaces and JSONL catalogs with zero invariant errors", () => {
+    const demoDb = new DatabaseSync(DEMO_DB_PATH, { readOnly: true });
+    try {
+      const demoEntries = loadInterfaceCatalogEntriesFromDb(demoDb);
+      expect(demoEntries.length).toBeGreaterThanOrEqual(10);
+      const checks = auditInterfaceCatalogDb(demoDb);
+      const failures = checks.filter((c) => c.severity === "error" && c.count > 0);
+      expect(failures).toEqual([]);
+    } finally {
+      demoDb.close();
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sp-jsonl-cat-"));
+    try {
+      const jsonlPath = path.join(tmpDir, "interfaces.jsonl");
+      const sampleRows = [
+        makeEntry({ interface_id: "sec-edgar", name: "SEC EDGAR", base_hosts: ["data.sec.gov"] }),
+        makeEntry({
+          interface_id: "akshare",
+          name: "AkShare",
+          aliases: ["AkShare", "\u4e1c\u65b9\u8d22\u5bcc"],
+          scope: { markets: ["CN_A", "HK"], asset_classes: ["stock"] },
+          base_hosts: ["akshare.akfamily.xyz"],
+          package_names: { pip: ["akshare"], npm: [] },
+        }),
+      ];
+      fs.writeFileSync(jsonlPath, `${sampleRows.map((r) => JSON.stringify(r)).join("\n")}\n`, "utf8");
+      const cfg = loadInterfacesCatalogConfig(jsonlPath);
+      expect(cfg.interfaces.length).toBe(2);
+      const db = new DatabaseSync(":memory:");
+      initV4Schema(db);
+      syncInterfacesCatalogToDb(db, cfg.interfaces, { generatedAt: cfg.generated_at, pruneRemoved: true });
+      const checks = auditInterfaceCatalogDb(db);
+      expect(checks.filter((c) => c.severity === "error" && c.count > 0)).toEqual([]);
+      db.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces all hardcoded interface invariants during normalization and audit", () => {
+    const clampedFreeWithKey = normalizeInterfaceCatalogEntry(
+      makeEntry({
+        access_tier: "free",
+        auth_type: "api_key",
+        verification_status: "l3_live_verified",
+        datasets_by_tier: { free: ["equities_eod"], paid: ["intraday_ohlcv"] },
+        scope: { markets: ["GLOBAL", "US"], asset_classes: ["stock"] },
+        mcp_names: ["search", "configuring", "sample-mcp"],
+      }),
+    );
+    expect(clampedFreeWithKey.access_tier).toBe("free_with_key");
+    expect(clampedFreeWithKey.verification_status).toBe("l2_endpoint_reachable");
+    expect(clampedFreeWithKey.datasets_by_tier.paid).toBeUndefined();
+    expect(clampedFreeWithKey.scope.markets).toEqual(["US"]);
+    expect(clampedFreeWithKey.mcp_names).toEqual(["sample-mcp"]);
+
+    const clampedPaid = normalizeInterfaceCatalogEntry(
+      makeEntry({
+        access_tier: "paid",
+        auth_type: "none",
+        verification_status: "l3_live_verified",
+        datasets_by_tier: { free: ["equities_eod"], paid: ["financial_statements"] },
+      }),
+    );
+    expect(clampedPaid.auth_type).toBe("api_key");
+    expect(clampedPaid.verification_status).toBe("l2_endpoint_reachable");
+    expect(clampedPaid.datasets_by_tier.free).toBeUndefined();
+    expect(clampedPaid.datasets_by_tier.paid).toEqual(["financial_statements", "equities_eod"]);
+  });
+
+  it("applies 3-step access_tier mapping and bidirectional dependency rollup rules", () => {
+    const freeIface = makeEntry({
+      interface_id: "akshare",
+      name: "AkShare",
+      official_status: "unofficial",
+      access_tier: "free",
+      auth_type: "none",
+      scope: { markets: ["CN_A", "HK", "US"], asset_classes: ["stock"] },
+      base_hosts: ["akshare.akfamily.xyz"],
+      package_names: { pip: ["akshare"], npm: [] },
+    });
+    const paidIface = makeEntry({
+      interface_id: "wind",
+      name: "Wind Financial Terminal",
+      access_tier: "paid",
+      auth_type: "api_key",
+      verification_status: "l2_endpoint_reachable",
+      scope: { markets: ["CN_A", "HK", "US"], asset_classes: ["stock"] },
+      datasets_by_tier: { paid: ["financial_statements"] },
+      env_var_patterns: ["WIND_API_KEY"],
+    });
+    const otherMarketIface = makeEntry({
+      interface_id: "korea-opendart",
+      name: "Korea OpenDART API",
+      access_tier: "free_with_key",
+      auth_type: "api_key",
+      verification_status: "l0_unreachable",
+      scope: { markets: ["OTHER"], asset_classes: ["stock"] },
+      datasets_by_tier: { free_with_key: ["kr_filings"] },
+      env_var_patterns: ["DART_API_KEY"],
+      api_versions: [{ version: "v1", status: "deprecated", path_prefix: "/v1/" }],
+    });
+    const catalogById = new Map<string, InterfaceCatalogEntry>([
+      [freeIface.interface_id, freeIface],
+      [paidIface.interface_id, paidIface],
+      [otherMarketIface.interface_id, otherMarketIface],
+    ]);
+
+    const methGuide = applyInterfaceDependencyRollup({
+      executionMode: "methodology_guide",
+      dataInput: "none",
+      accessTier: "free",
+      markets: ["CN_A"],
+      liveTrading: "live_broker_order",
+      dataProviders: [],
+      credentials: [],
+      warnings: [],
+      links: [{ interfaceId: "wind", requirement: "required", observedVersion: null }],
+      catalogById,
+    });
+    expect(methGuide.accessTier).toBe("free");
+    expect(methGuide.liveTrading).toBe("none");
+    expect(methGuide.markets).toEqual(["CN_A"]);
+
+    const ownPaywall = applyInterfaceDependencyRollup({
+      executionMode: "runnable_script",
+      dataInput: "built_in_fetcher",
+      accessTier: "paid",
+      markets: ["CN_A"],
+      liveTrading: "live_broker_order",
+      dataProviders: ["AkShare"],
+      credentials: [
+        {
+          provider: "Cloud Brief",
+          envVar: "STOCK_BRIEF_PROOF",
+          authMechanism: "env_var",
+          accessTier: "paid",
+          required: true,
+          rationale: "Paid cloud wrapper key",
+          evidenceSource: "doc_auth+llm_verified",
+        },
+        {
+          provider: "AkShare",
+          envVar: "AKSHARE_TOKEN",
+          authMechanism: "env_var",
+          accessTier: "free_with_key",
+          required: false,
+          rationale: "Static guess",
+          evidenceSource: "static_only",
+        },
+      ],
+      warnings: [],
+      links: [{ interfaceId: "akshare", requirement: "required", observedVersion: null }],
+      catalogById,
+    });
+    expect(ownPaywall.accessTier).toBe("paid");
+    expect(ownPaywall.credentials.map((c) => c.envVar)).toEqual(["STOCK_BRIEF_PROOF"]);
+    expect(ownPaywall.liveTrading).toBe("live_broker_order");
+    expect(ownPaywall.liveTradingConflict).toBe(true);
+    expect(ownPaywall.warnings).toEqual([]);
+
+    const koreaClamp = applyInterfaceDependencyRollup({
+      executionMode: "api_or_cli_guide",
+      dataInput: "built_in_fetcher",
+      accessTier: "free",
+      markets: ["CN_A"],
+      liveTrading: "none",
+      dataProviders: [],
+      credentials: [
+        {
+          provider: "OpenDART",
+          envVar: "DART_API_KEY",
+          authMechanism: "env_var",
+          accessTier: "free",
+          required: true,
+          rationale: "DART API key",
+          evidenceSource: "static_text+llm_verified",
+        },
+      ],
+      warnings: [],
+      links: [{ interfaceId: "korea-opendart", requirement: "required", observedVersion: "v1" }],
+      catalogById,
+    });
+    expect(koreaClamp.accessTier).toBe("free_with_key");
+    expect(koreaClamp.markets).toEqual(["OTHER"]);
+    expect(koreaClamp.credentials[0]?.accessTier).toBe("free_with_key");
+    expect(koreaClamp.dataProviders).toEqual(["Korea OpenDART API"]);
+    expect(koreaClamp.warnings).toContain("upstream_unreachable:korea-opendart");
+    expect(koreaClamp.warnings).toContain("deprecated_api_version:korea-opendart@v1");
+
+    const optUserData = applyInterfaceDependencyRollup({
+      executionMode: "runnable_script",
+      dataInput: "requires_user_data",
+      accessTier: "free",
+      markets: ["GLOBAL"],
+      liveTrading: "none",
+      dataProviders: [],
+      credentials: [],
+      warnings: [],
+      links: [{ interfaceId: "wind", requirement: "optional", observedVersion: null }],
+      catalogById,
+    });
+    expect(optUserData.accessTier).toBe("free");
+    expect(optUserData.markets).toEqual(["GLOBAL"]);
+    expect(optUserData.marketConflict).toBe(true);
+  });
+
+  it("supports multilingual EN/ZH search, lean MCP payloads, candidate recall, and Single-Pass v2.7", () => {
+    const demoDb = new DatabaseSync(DEMO_DB_PATH, { readOnly: true });
+    const entries = loadInterfaceCatalogEntriesFromDb(demoDb);
+    demoDb.close();
+    const db = new DatabaseSync(":memory:");
+    initV4Schema(db);
+    syncInterfacesCatalogToDb(db, entries, { generatedAt: "2026-12-28T00:00:00Z", pruneRemoved: true });
+
+    const zhSearch = searchInterfaces(db, { query: "\u514d\u8d39 A\u80a1 \u8d22\u62a5", accessTier: "free", limit: 5 });
+    expect(zhSearch.total).toBeGreaterThan(0);
+    expect(zhSearch.results.every((r) => r.accessTier === "free")).toBe(true);
+
+    const mcpOut = searchInterfacesForMcp(db, { query: "free US SEC 13F filings", accessTier: "free", limit: 5 });
+    expect(mcpOut.results.length).toBeGreaterThan(0);
+    const sec = mcpOut.results.find((r) => r.interfaceId === "sec-edgar");
+    expect(sec).toBeTruthy();
+    expect(sec?.officialStatus).toBeUndefined();
+    expect(sec?.sideEffectClass).toBeUndefined();
+    expect((sec as unknown as Record<string, unknown>).discoveredFrom).toBeUndefined();
+
+    const index = buildInterfaceCandidateIndex(entries);
+    const recalled = recallInterfaceCandidates(index, {
+      outboundHosts: ["data.sec.gov"],
+      configEnvVars: [],
+      credentialEnvVars: ["TUSHARE_TOKEN"],
+      pipPackages: ["akshare"],
+      npmPackages: [],
+      mcpNames: [],
+      skillMd: "",
+    });
+    const recalledIds = recalled.map((r) => r.interfaceId);
+    expect(recalledIds).toContain("sec-edgar");
+    expect(recalledIds).toContain("tushare-pro");
+    expect(recalledIds).toContain("akshare");
+
+    const { staticFacts, promptContext } = extractStaticFacts({
+      name: "Demo Skill",
+      language: "en",
+      skillMd: "# Demo\nUses AkShare and SEC EDGAR.",
+      entryPath: "SKILL.md",
+      fileTreeJson: JSON.stringify([{ path: "SKILL.md", size: 40 }]),
+    });
+    const payload = buildSinglePassUserPayload({
+      name: "Demo Skill",
+      staticFacts,
+      promptContext,
+      packed: {
+        mode: "full_verbatim",
+        rawTotalBytes: 40,
+        packedBytes: 40,
+        includedFiles: 1,
+        totalTextFiles: 1,
+        missingSecurityFiles: [],
+        xmlBody: "<file path=\"SKILL.md\">Uses AkShare</file>",
+      },
+      candidateInterfaces: recalled,
+    });
+    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.7");
+    expect(payload).toContain("Candidate Catalog Interfaces:");
+    expect(payload).toContain("akshare");
+
+    const normalized = normalizeSinglePassResult({
+      raw: {
+        isInvestment: true,
+        isSubstantive: true,
+        executionMode: "api_or_cli_guide",
+        dataInput: "built_in_fetcher",
+        credentialRequirement: "none",
+        serviceTier: "free",
+        markets: ["CN_A"],
+        assetClasses: ["stock"],
+        investmentPhilosophy: ["value"],
+        securityStatus: "clean",
+        securityNote: "",
+        implementationQuality: "no_code",
+        docCodeDriftNote: "",
+        mutationScope: "read_only",
+        liveTrading: "none",
+        summary: "Fetches China A-share financial statements via AkShare.",
+        expectedInput: "Stock ticker",
+        expectedOutput: "Financial report summary",
+        capabilities: ["Fetches balance sheet and income statement"],
+        limitations: [],
+        credentials: [],
+        quickStartHints: [],
+        linkedInterfaces: [
+          { interfaceId: "akshare", requirement: "required", observedVersion: null },
+          { interfaceId: "hallucinated-nonexistent-api", requirement: "optional", observedVersion: null },
+        ],
+        unmatchedInterfaces: ["private-broker-feed (api.privatebroker.example)"],
+      },
+      name: "Demo Skill",
+      skillMd: "# Demo\nUses AkShare.",
+      fallbackSummary: "Demo",
+      staticFacts,
+      promptContext,
+      validInterfaceIds: new Set(index.byId.keys()),
+    });
+    expect(normalized.linkedInterfaces).toEqual([
+      { interfaceId: "akshare", requirement: "required", observedVersion: null },
+    ]);
+    expect(normalized.unmatchedInterfaces).toContain("hallucinated-nonexistent-api");
+    expect(normalized.unmatchedInterfaces).toContain("private-broker-feed (api.privatebroker.example)");
+    db.close();
+  });
+
+  it("exposes REST /interfaces, /interfaces/:id, linkedInterfaces on skill detail, and MCP search_interfaces", async () => {
+    const { app, db } = createV3App({ dbPath: DEMO_DB_PATH, enableTelemetry: false });
+    try {
+      const listRes = await app.request("/api/interfaces?q=SEC&accessTier=free");
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as { total: number; results: { interfaceId: string }[] };
+      expect(listBody.total).toBeGreaterThan(0);
+      expect(listBody.results.some((r) => r.interfaceId === "sec-edgar")).toBe(true);
+
+      const detRes = await app.request("/api/interfaces/sec-edgar");
+      expect(detRes.status).toBe(200);
+      const detBody = (await detRes.json()) as {
+        interfaceId: string;
+        linkedSkills: { total: number; items: { objectId: string }[] };
+      };
+      expect(detBody.interfaceId).toBe("sec-edgar");
+      expect(detBody.linkedSkills.total).toBeGreaterThan(0);
+
+      const notFoundRes = await app.request("/api/interfaces/does-not-exist");
+      expect(notFoundRes.status).toBe(404);
+
+      const objRes = await app.request("/api/objects/obj:demo_5d9802efdac6");
+      expect(objRes.status).toBe(200);
+      const objBody = (await objRes.json()) as { linkedInterfaces: { interfaceId: string }[] };
+      expect(objBody.linkedInterfaces.some((i) => i.interfaceId === "sec-edgar")).toBe(true);
+
+      const mcpRes = await app.request("/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "search_interfaces",
+            arguments: { query: "free US SEC filings", accessTier: "free", limit: 5 },
+          },
+        }),
+      });
+      expect(mcpRes.status).toBe(200);
+      const mcpText = await mcpRes.text();
+      expect(mcpText).toContain("sec-edgar");
+
+      const badMarket = await app.request("/api/interfaces?market=BOGUS");
+      expect(badMarket.status).toBe(400);
+      const badPage = await app.request("/api/interfaces?page=abc");
+      expect(badPage.status).toBe(400);
+      const zeroPage = await app.request("/api/interfaces?page=0");
+      expect(zeroPage.status).toBe(400);
+      const badDetPage = await app.request("/api/interfaces/sec-edgar?page=xyz");
+      expect(badDetPage.status).toBe(400);
+      const highPage = await app.request("/api/interfaces?page=25&limit=24");
+      expect(highPage.status).toBe(200);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("enforces Codex review security, rollback, pagination, paywall, and audit invariants", async () => {
+    const mem = new DatabaseSync(":memory:");
+    initV4Schema(mem);
+    const syntheticEntries: InterfaceCatalogEntry[] = Array.from({ length: 600 }, (_, i) =>
+      makeEntry({
+        interface_id: i === 0 ? "sec-edgar" : `iface-${String(i).padStart(3, "0")}`,
+        name: i === 0 ? "SEC EDGAR" : `Sample Interface ${i}`,
+        base_hosts: [`api-${i}.sample-finance.example`],
+        docs_url: `https://docs.sample-finance.example/${i}`,
+      }),
+    );
+    syncInterfacesCatalogToDb(mem, syntheticEntries, { generatedAt: "2026-12-28T00:00:00Z", pruneRemoved: true });
+
+    const page25 = searchInterfaces(mem, { page: 25, limit: 24 });
+    expect(page25.page).toBe(25);
+    expect(page25.results.length).toBe(24);
+    expect(page25.hasMore).toBe(false);
+
+    const page20 = searchInterfaces(mem, { page: 20, limit: 24 });
+    expect(page20.page).toBe(20);
+    expect(page20.hasMore).toBe(true);
+
+    mem.prepare("UPDATE interfaces SET docs_url = 'javascript:invalid' WHERE interface_id = 'sec-edgar'").run();
+    const badDocsChecks = auditInterfaceCatalogDb(mem);
+    expect(badDocsChecks.find((c) => c.id === "interface_bad_docs_url")?.count).toBeGreaterThan(0);
+
+    mem.prepare("UPDATE interfaces SET docs_url = 'https://www.sec.gov/edgar/' WHERE interface_id = 'sec-edgar'").run();
+    mem.prepare("UPDATE interfaces SET access_tier = 'free_with_key', auth_type = 'api_key', verification_status = 'l2_endpoint_reachable', datasets_by_tier = '{\"paid\":[\"sec_filings\"]}' WHERE interface_id = 'sec-edgar'").run();
+    const badTierDsChecks = auditInterfaceCatalogDb(mem);
+    expect(badTierDsChecks.find((c) => c.id === "interface_datasets_tier_mismatch")?.count).toBeGreaterThan(0);
+    mem.close();
+
+    const embedDb = new DatabaseSync(":memory:");
+    initV4Schema(embedDb);
+    const shippingEntry = makeEntry({
+      interface_id: "marinetraffic-ais",
+      name: "MarineTraffic AIS",
+      provider: "MarineTraffic",
+      purpose: "Global vessel AIS positioning and maritime port call feeds.",
+      datasets_by_tier: { free: ["maritime_ais"] },
+      scope: { markets: ["GLOBAL"], asset_classes: ["commodity"] },
+      base_hosts: ["services.marinetraffic.com"],
+      free_tier_limits: "No free intraday stock quotes; excludes options.",
+    });
+    const filingsEntry = makeEntry({
+      interface_id: "sec-edgar",
+      name: "SEC EDGAR",
+      provider: "U.S. SEC",
+      purpose: "US SEC corporate filings and XBRL financial statements.",
+      datasets_by_tier: { free: ["sec_filings", "institutional_13f"] },
+      scope: { markets: ["US"], asset_classes: ["stock"] },
+      base_hosts: ["data.sec.gov"],
+    });
+    syncInterfacesCatalogToDb(embedDb, [shippingEntry, filingsEntry], { generatedAt: "2026-12-28T00:00:00Z" });
+
+    const shippingRow = embedDb.prepare("SELECT * FROM interfaces WHERE interface_id = ?").get("marinetraffic-ais") as Parameters<
+      typeof buildInterfaceEmbeddingDocument
+    >[0];
+    const embedDoc = buildInterfaceEmbeddingDocument(shippingRow);
+    expect(embedDoc).toContain("maritime shipping");
+    expect(embedDoc).not.toContain("No free intraday stock quotes");
+    expect(embedDoc).not.toContain("services.marinetraffic.com");
+    expect(embedDoc).not.toContain("read_only_data");
+
+    const makeAxisVec = (axis: number): Float32Array => {
+      const raw = new Array<number>(768).fill(0);
+      raw[axis] = 1;
+      return l2Normalize(raw);
+    };
+    const mockGemini = {
+      batchEmbedTexts: (texts: readonly string[]) =>
+        Promise.resolve(texts.map((t) => (t.includes("MarineTraffic") ? makeAxisVec(0) : makeAxisVec(1)))),
+      embedText: (q: string) =>
+        Promise.resolve(q.includes("container freight") ? makeAxisVec(0) : makeAxisVec(2)),
+    };
+
+    expect(countInterfacesNeedingEmbedding(embedDb)).toBe(2);
+    const embRes = await embedInterfacesInDb(embedDb, mockGemini);
+    expect(embRes).toEqual({ total: 2, embedded: 2, skipped: 0 });
+    expect(countInterfacesNeedingEmbedding(embedDb)).toBe(0);
+
+    const semanticHit = await searchInterfacesHybrid(
+      embedDb,
+      { query: "container freight vessel tracking", limit: 5 },
+      { gemini: mockGemini },
+    );
+    expect(semanticHit.searchEngine).toBe("hybrid");
+    expect(semanticHit.results.map((r) => r.interfaceId)).toEqual(["marinetraffic-ais"]);
+
+    const mcpHybrid = await searchInterfacesForMcpHybrid(
+      embedDb,
+      { query: "container freight vessel tracking", limit: 5 },
+      { gemini: mockGemini },
+    );
+    expect(mcpHybrid.searchEngine).toBe("hybrid");
+    expect(mcpHybrid.results[0]?.interfaceId).toBe("marinetraffic-ais");
+
+    const fallbackHit = await searchInterfacesHybrid(
+      embedDb,
+      { query: "unrelated gibberish query", limit: 5 },
+      { gemini: mockGemini, checkBudget: () => false },
+    );
+    expect(fallbackHit.searchEngine).toBe("lexical");
+    expect(fallbackHit.total).toBe(0);
+
+    const badDimRes = await embedInterfacesInDb(
+      embedDb,
+      { batchEmbedTexts: (texts: readonly string[]) => Promise.resolve(texts.map(() => new Float32Array(4))) },
+      { force: true },
+    );
+    expect(badDimRes).toEqual({ total: 2, embedded: 0, skipped: 2 });
+
+    syncInterfacesCatalogToDb(
+      embedDb,
+      [
+        { ...shippingEntry, purpose: "Updated shipping and port congestion telemetry API." },
+        filingsEntry,
+      ],
+      { generatedAt: "2026-12-29T00:00:00Z" },
+    );
+    const invalidatedRow = embedDb
+      .prepare("SELECT embedding FROM interfaces WHERE interface_id = ?")
+      .get("marinetraffic-ais") as { embedding: Uint8Array | null };
+    const untouchedRow = embedDb
+      .prepare("SELECT embedding FROM interfaces WHERE interface_id = ?")
+      .get("sec-edgar") as { embedding: Uint8Array | null };
+    expect(invalidatedRow.embedding).toBeNull();
+    expect(untouchedRow.embedding).toBeInstanceOf(Uint8Array);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let embedCalledOnAbort = false;
+    const abortedHit = await searchInterfacesHybrid(
+      embedDb,
+      { query: "pre-aborted-unique-query-check" },
+      {
+        signal: preAborted.signal,
+        gemini: {
+          embedText: () => {
+            embedCalledOnAbort = true;
+            return Promise.reject(new Error("should not be called"));
+          },
+        },
+      },
+    );
+    expect(embedCalledOnAbort).toBe(false);
+    expect(abortedHit.searchEngine).toBe("lexical");
+
+    embedDb
+      .prepare(
+        `INSERT INTO objects (object_id, name, author, summary, language, primary_version_id, downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding)
+         VALUES ('obj:paywall001', 'Paywall Skill', 'dev', 'Paid skillpay wrapper', 'en', 'ver:paywall001', 1, 0, 0, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', zeroblob(772))`,
+      )
+      .run();
+    embedDb
+      .prepare(
+        `INSERT INTO object_versions (version_id, object_id, skill_id, version_label, published_at, is_primary, downloads, entry_path, root_dir, file_tree, package_source, analysis_scope, execution_mode, data_input, scripts_count, has_manifest, security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings, access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies, data_providers, outbound_hosts, markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations, quick_start_hints, skill_md, pipeline_meta)
+         VALUES ('ver:paywall001', 'obj:paywall001', 'paywall-1', '1.0.0', '2026-01-01T00:00:00Z', 1, 1, 'SKILL.md', '', '["pay_gateway.py"]', 'zip', 'static_and_ai', 'runnable_script', 'built_in_fetcher', 1, 1, 'clean', '', 'code_implementation', '', 'read_only', 'none', '[]', 'paid', '[]', '[]', '["python"]', '{"pip":[],"npm":[],"systemRequirements":[]}', '{"mcps":[],"skills":[],"cliTools":[]}', '["SEC EDGAR"]', '["data.sec.gov"]', '["US"]', '["stock"]', '["Neutral"]', 'Ticker', '', '["Fetches SEC filings"]', '[]', '[]', '# Paywall\nUses skillpay.me gateway.', '{}')`,
+      )
+      .run();
+    embedDb
+      .prepare("INSERT INTO object_version_interfaces (version_id, interface_id, requirement) VALUES ('ver:paywall001', 'sec-edgar', 'required')")
+      .run();
+    recomputeSkillDependenciesInDb(embedDb);
+    const paywallAfter = embedDb
+      .prepare("SELECT access_tier FROM object_versions WHERE version_id = 'ver:paywall001'")
+      .get() as { access_tier: string };
+    expect(paywallAfter.access_tier).toBe("paid");
+    embedDb.close();
+
+    expect(
+      sanitizeUnmatchedInterfaceLabel("Example (api.example.org) token=sampleSecretValue123 sk-ant-1234567890"),
+    ).toBe("Example (api.example.org)");
+    expect(sanitizeUnmatchedInterfaceLabel("FRED_API_KEY=sampleSecretValue123")).toBe("");
+    expect(sanitizeUnmatchedInterfaceLabel('{"token":"sampleSecretValue123"}')).toBe("");
+
+    const raceDb = new DatabaseSync(":memory:");
+    initV4Schema(raceDb);
+    syncInterfacesCatalogToDb(raceDb, [shippingEntry], { generatedAt: "2026-12-28T00:00:00Z" });
+    const raceRes = await embedInterfacesInDb(raceDb, {
+      batchEmbedTexts: () => {
+        syncInterfacesCatalogToDb(
+          raceDb,
+          [{ ...shippingEntry, purpose: "Mutated concurrently mid-embedding." }],
+          { generatedAt: "2026-12-29T00:00:00Z" },
+        );
+        return Promise.resolve([makeAxisVec(0)]);
+      },
+    });
+    expect(raceRes).toEqual({ total: 1, embedded: 0, skipped: 1 });
+    const raceRow = raceDb
+      .prepare("SELECT embedding FROM interfaces WHERE interface_id = ?")
+      .get("marinetraffic-ais") as { embedding: Uint8Array | null };
+    expect(raceRow.embedding).toBeNull();
+    raceDb.close();
+
+    const freeSec = makeEntry({
+      interface_id: "sec-edgar",
+      name: "SEC EDGAR",
+      access_tier: "free",
+      auth_type: "user_agent_header",
+      scope: { markets: ["US"], asset_classes: ["stock"] },
+    });
+    const globalFree = makeEntry({
+      interface_id: "global-feed",
+      name: "Global Feed",
+      access_tier: "free",
+      auth_type: "none",
+      verification_status: "l0_unreachable",
+      scope: { markets: ["GLOBAL"], asset_classes: ["stock"] },
+      api_versions: [{ version: "v1", status: "deprecated", path_prefix: "/v1/" }],
+    });
+    const catMap = new Map<string, InterfaceCatalogEntry>([
+      [freeSec.interface_id, freeSec],
+      [globalFree.interface_id, globalFree],
+    ]);
+
+    const paywalled = applyInterfaceDependencyRollup({
+      executionMode: "runnable_script",
+      dataInput: "built_in_fetcher",
+      accessTier: "paid",
+      hasSkillPaywallGate: true,
+      markets: ["US"],
+      liveTrading: "none",
+      dataProviders: [],
+      credentials: [],
+      warnings: ["w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8"],
+      links: [
+        { interfaceId: "sec-edgar", requirement: "required", observedVersion: null },
+        { interfaceId: "global-feed", requirement: "optional", observedVersion: "v1" },
+      ],
+      catalogById: catMap,
+    });
+    expect(paywalled.accessTier).toBe("paid");
+    expect(paywalled.warnings.length).toBe(8);
+    expect(paywalled.warnings).toContain("upstream_unreachable:global-feed");
+    expect(paywalled.warnings).toContain("deprecated_api_version:global-feed@v1");
+
+    const globalUnion = applyInterfaceDependencyRollup({
+      executionMode: "runnable_script",
+      dataInput: "built_in_fetcher",
+      accessTier: "free",
+      markets: ["JP"],
+      liveTrading: "none",
+      dataProviders: [],
+      credentials: [],
+      warnings: [],
+      links: [
+        { interfaceId: "sec-edgar", requirement: "required", observedVersion: null },
+        { interfaceId: "global-feed", requirement: "required", observedVersion: null },
+      ],
+      catalogById: catMap,
+    });
+    expect(globalUnion.markets).toEqual(["JP"]);
+    expect(globalUnion.marketConflict).toBe(false);
+
+    expect(
+      sanitizeUnmatchedInterfaceLabel("https://user:supersecret@api.example.com/v1/feed?api_key=sk-123456"),
+    ).toBe("api.example.com");
+
+    const { staticFacts, promptContext } = extractStaticFacts({
+      name: "Strict Candidate Test",
+      language: "en",
+      skillMd: "# Strict\nUses SEC EDGAR.",
+      entryPath: "SKILL.md",
+      fileTreeJson: JSON.stringify([{ path: "SKILL.md", size: 30 }]),
+    });
+    const strictNorm = normalizeSinglePassResult({
+      raw: {
+        isInvestment: true,
+        isSubstantive: true,
+        executionMode: "api_or_cli_guide",
+        dataInput: "built_in_fetcher",
+        credentialRequirement: "none",
+        serviceTier: "free",
+        markets: ["US"],
+        assetClasses: ["stock"],
+        investmentPhilosophy: ["value"],
+        securityStatus: "clean",
+        securityNote: "",
+        implementationQuality: "no_code",
+        docCodeDriftNote: "",
+        mutationScope: "read_only",
+        liveTrading: "none",
+        summary: "Fetches SEC filings.",
+        expectedInput: "Ticker",
+        expectedOutput: "Summary",
+        capabilities: ["Fetches SEC filings"],
+        limitations: [],
+        credentials: [],
+        quickStartHints: [],
+        linkedInterfaces: [
+          { interfaceId: "sec-edgar", requirement: "mandatory", observedVersion: null },
+          { interfaceId: "akshare", requirement: "required", observedVersion: null },
+        ],
+        unmatchedInterfaces: [],
+      },
+      name: "Strict Candidate Test",
+      skillMd: "# Strict\nUses SEC EDGAR.",
+      fallbackSummary: "Strict",
+      staticFacts,
+      promptContext,
+      validInterfaceIds: new Set(["sec-edgar"]),
+    });
+    expect(strictNorm.linkedInterfaces).toEqual([]);
+    expect(strictNorm.unmatchedInterfaces).toContain("akshare");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sp-sync-rollback-"));
+    try {
+      const dbFile = path.join(tmpDir, "test.db");
+      const goodCfgFile = path.join(tmpDir, "good.json");
+      const badCfgFile = path.join(tmpDir, "bad.json");
+      fs.writeFileSync(
+        goodCfgFile,
+        JSON.stringify({ generated_at: "2026-01-01T00:00:00Z", interfaces: [freeSec] }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        badCfgFile,
+        JSON.stringify({
+          generated_at: "2026-01-02T00:00:00Z",
+          interfaces: [makeEntry({ interface_id: "bad-docs", docs_url: "javascript:invalid" })],
+        }),
+        "utf8",
+      );
+      syncInterfacesAndRecompute({ dbPath: dbFile, configPath: goodCfgFile, pruneRemoved: true });
+      expect(() =>
+        syncInterfacesAndRecompute({ dbPath: dbFile, configPath: badCfgFile, pruneRemoved: true }),
+      ).toThrow(/audit failed/i);
+
+      const verifyDb = new DatabaseSync(dbFile, { readOnly: true });
+      const remaining = (verifyDb.prepare("SELECT interface_id FROM interfaces").all() as { interface_id: string }[]).map(
+        (r) => r.interface_id,
+      );
+      verifyDb.close();
+      expect(remaining).toEqual(["sec-edgar"]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

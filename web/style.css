@@ -301,6 +301,38 @@ select.sort { background: var(--bg-elev); border: 1px solid var(--border); color
 .risk-banner.warning { background: rgba(210, 153, 34, 0.12); border-color: rgba(210, 153, 34, 0.55); color: #e3b341; }
 .copy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
+.iface-filters { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 0 0 14px; }
+.iface-card { cursor: pointer; display: flex; flex-direction: column; gap: 8px; }
+.iface-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.iface-card-title { font-size: 15px; font-weight: 650; color: var(--text); line-height: 1.3; margin: 0; }
+.iface-card-id { font-family: var(--mono); font-size: 11.5px; color: var(--text-faint); }
+.iface-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.iface-badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); background: var(--bg); white-space: nowrap; }
+.iface-badge.b-l3 { color: var(--green); border-color: rgba(63, 185, 80, 0.45); background: rgba(63, 185, 80, 0.1); }
+.iface-badge.b-l2 { color: var(--accent); border-color: rgba(88, 166, 255, 0.4); background: var(--accent-soft); }
+.iface-badge.b-l1 { color: var(--text-dim); }
+.iface-badge.b-l0 { color: #e3b341; border-color: rgba(210, 153, 34, 0.45); background: rgba(210, 153, 34, 0.1); }
+.iface-badge.b-exec { color: #e3b341; border-color: rgba(210, 153, 34, 0.45); }
+.iface-card-purpose { font-size: 13px; color: var(--text-dim); line-height: 1.48; margin: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.iface-card-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.iface-tag { font-size: 11px; color: var(--text-faint); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; font-family: var(--mono); }
+.iface-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-faint); }
+.iface-card-foot a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.iface-card-foot a:hover { text-decoration: underline; }
+.iface-drawer { margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--border); font-size: 12.5px; color: var(--text-dim); display: flex; flex-direction: column; gap: 6px; }
+.iface-drawer[hidden] { display: none; }
+.iface-drawer-row { line-height: 1.45; }
+.iface-drawer-row strong { color: var(--text); font-weight: 600; margin-right: 4px; }
+.iface-drawer-skills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.iface-skill-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 3px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); color: var(--accent); text-decoration: none; }
+.iface-skill-link:hover { border-color: var(--accent); }
+.linked-ifaces-list { display: flex; flex-direction: column; gap: 8px; }
+.linked-iface-row { display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); }
+.linked-iface-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.linked-iface-name { font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; }
+.linked-iface-name:hover { text-decoration: underline; }
+.linked-iface-meta { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: var(--text-faint); }
+
 @media (max-width: 640px) {
   .nav { padding: 9px 14px; gap: 6px 8px; flex-wrap: wrap; }
   .nav-links { order: 3; width: 100%; gap: 6px; flex-wrap: wrap; }

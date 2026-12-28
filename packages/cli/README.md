@@ -30,7 +30,7 @@ skillplexity search "DCF valuation" --json
 
 Options:
 
-- `--market <CN_A|HK|US|JP|EU|UK|CA|GLOBAL>`
+- `--market <CN_A|HK|US|JP|EU|UK|CA|GLOBAL|OTHER>`
 - `--asset` / `--asset-class <stock|fund_etf|reit|bond|option|futures|commodity|crypto|fx|macro>`
 - `--execution-mode <runnable_script|api_or_cli_guide|methodology_guide>`
 - `--philosophy` / `--investment-philosophy <value|growth|indexing|quantitative|arbitrage|market-timing|charting|information|alternatives|Neutral>`

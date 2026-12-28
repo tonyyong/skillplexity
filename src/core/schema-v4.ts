@@ -47,7 +47,7 @@ import {
 
 export const SCHEMA_V4_VERSION = "v4-clean";
 
-export const V4_MARKETS = ["CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL"] as const;
+export const V4_MARKETS = ["CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL", "OTHER"] as const;
 export type V4Market = (typeof V4_MARKETS)[number];
 
 export const V4_ASSET_CLASSES = [
@@ -280,7 +280,7 @@ const tableColumnsCache = new WeakMap<DatabaseSync, Map<string, Set<string>>>();
 
 export function getV4TableColumns(
   db: DatabaseSync,
-  tableName: "objects" | "object_versions" | "object_sources",
+  tableName: "objects" | "object_versions" | "object_sources" | "interfaces",
 ): Set<string> {
   let dbMap = tableColumnsCache.get(db);
   if (!dbMap) {
@@ -431,12 +431,61 @@ export function initV4Schema(db: DatabaseSync): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS interfaces (
+      interface_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      aliases TEXT NOT NULL DEFAULT '[]',
+      kind TEXT NOT NULL,
+      official_status TEXT NOT NULL,
+      side_effect_class TEXT NOT NULL,
+      access_tier TEXT NOT NULL,
+      auth_type TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      datasets_by_tier TEXT NOT NULL DEFAULT '{}',
+      scope TEXT NOT NULL DEFAULT '{}',
+      base_hosts TEXT NOT NULL DEFAULT '[]',
+      env_var_patterns TEXT NOT NULL DEFAULT '[]',
+      package_names TEXT NOT NULL DEFAULT '{}',
+      mcp_names TEXT NOT NULL DEFAULT '[]',
+      api_versions TEXT NOT NULL DEFAULT '[]',
+      wraps_interface_ids TEXT NOT NULL DEFAULT '[]',
+      free_tier_limits TEXT NOT NULL DEFAULT '',
+      docs_url TEXT NOT NULL DEFAULT '',
+      discovered_from TEXT NOT NULL DEFAULT '',
+      linked_skill_count INTEGER NOT NULL DEFAULT 0,
+      verification_status TEXT NOT NULL DEFAULT 'l1_docs_reachable',
+      last_verified_at TEXT NOT NULL DEFAULT '',
+      embedding BLOB,
+      embedding_hash TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_interfaces_linked_cnt ON interfaces(linked_skill_count DESC);
+    CREATE INDEX IF NOT EXISTS idx_interfaces_tier ON interfaces(access_tier, verification_status);
+
+    CREATE TABLE IF NOT EXISTS object_version_interfaces (
+      version_id TEXT NOT NULL,
+      interface_id TEXT NOT NULL,
+      requirement TEXT NOT NULL DEFAULT 'required',
+      observed_version TEXT,
+      PRIMARY KEY (version_id, interface_id),
+      FOREIGN KEY (version_id) REFERENCES object_versions(version_id) ON DELETE CASCADE,
+      FOREIGN KEY (interface_id) REFERENCES interfaces(interface_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_ovi_iface ON object_version_interfaces(interface_id, version_id);
   `);
 
   invalidateTableColumnsCache(db);
   const objCols = getV4TableColumns(db, "objects");
   if (!objCols.has("stars")) {
     db.exec("ALTER TABLE objects ADD COLUMN stars INTEGER NOT NULL DEFAULT 0;");
+  }
+  const ifaceCols = getV4TableColumns(db, "interfaces");
+  if (!ifaceCols.has("embedding")) {
+    db.exec("ALTER TABLE interfaces ADD COLUMN embedding BLOB;");
+  }
+  if (!ifaceCols.has("embedding_hash")) {
+    db.exec("ALTER TABLE interfaces ADD COLUMN embedding_hash TEXT NOT NULL DEFAULT '';");
   }
   const objSchemaRow = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'objects'")
@@ -1274,6 +1323,7 @@ const EMBED_MARKET_LABELS: Record<string, string> = {
   UK: "United Kingdom (UK)",
   CA: "Canada (CA)",
   GLOBAL: "Global multi-market",
+  OTHER: "Other regional market (OTHER)",
 };
 
 const EMBED_ASSET_LABELS: Record<string, string> = {

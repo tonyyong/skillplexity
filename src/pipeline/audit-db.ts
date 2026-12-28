@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveV3DbPath } from "../core/db.js";
+import { auditInterfaceCatalogDb } from "../core/interface-catalog.js";
 import { hasTable } from "../core/schema-v4.js";
 import {
   canonicalGithubTargetKey,
@@ -447,6 +448,10 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
         ),
       );
     }
+  }
+
+  for (const ifaceCheck of auditInterfaceCatalogDb(db)) {
+    checks.push(ifaceCheck);
   }
 
   const errorCount = checks.filter((c) => c.severity === "error" && c.count > 0).length;

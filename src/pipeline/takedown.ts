@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveV3DbPath } from "../core/db.js";
+import { recomputeLinkedSkillCounts } from "../core/interface-catalog.js";
 import { packagesDirPath } from "../crawlers/package-store.js";
 import { hasTable, openV4Db } from "../core/schema-v4.js";
 import {
@@ -245,6 +246,7 @@ export function executeTakedown(opts: {
       });
     }
 
+    recomputeLinkedSkillCounts(db);
     try {
       db.prepare("DELETE FROM meta WHERE key = ?").run(SEARCH_WARMUP_META_KEY);
     } catch {

@@ -663,7 +663,7 @@ describe("packFullPackageForLlm and normalizeSinglePassResult", () => {
   });
 
   it("includes Archive File Tree in <static_audit>, hardens admission exclusions, and reconciles paired/optional credentials", () => {
-    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.6");
+    expect(SINGLE_PASS_SEMANTICS_VERSION).toBe("v4-singlepass@2.7");
     expect(SINGLE_PASS_SYSTEM_PROMPT).toContain("EOD-only");
 
     const tlsStatic = extractStaticFacts({

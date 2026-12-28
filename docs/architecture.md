@@ -161,7 +161,7 @@ Skillplexity itself is completely free; `accessTier` describes only what **exter
 | :--- | :--- | :--- | :--- |
 | **Execution Mode** (`execution_mode`) | Single | `runnable_script`, `api_or_cli_guide`, `methodology_guide` | Always present |
 | **Data Input** (`data_input`) | Single | `built_in_fetcher`, `requires_user_data`, `hybrid`, `none` | Always present |
-| **Market** (`markets`) | Multi-label | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL` | `GLOBAL` is mutually exclusive with 1–3 regional hits; `4+` regions collapse to `["GLOBAL"]`; `[]` is preserved for unlisted single domestic markets |
+| **Market** (`markets`) | Multi-label | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER` | `GLOBAL` is mutually exclusive with 1–3 regional hits; `4+` regions collapse to `["GLOBAL"]`; `OTHER` represents concrete single-country/regional markets outside the 7 major regions (never coerced to `GLOBAL`) |
 | **Asset Class** (`asset_classes`) | Multi-label | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro` | Multi-label; Crypto lives strictly here, not in Market |
 | **Investment Philosophy** (`investment_philosophy`) | Multi-label | `value`, `growth`, `indexing`, `quantitative`, `arbitrage`, `market-timing`, `charting`, `information`, `alternatives`, `Neutral` | Extensible single-source taxonomy (`INVESTMENT_PHILOSOPHY_TAXONOMY`); defaults to `["Neutral"]` when empty |
 | **Access Tier** (`access_tier`) | Single | `free`, `free_with_key`, `freemium`, `paid` | Locked 4-tier external API/key model (static paywall guard enforces `paid`) |
@@ -209,6 +209,8 @@ erDiagram
   objects ||--o{ object_sources : listed_on
   objects ||--o{ skill_aliases : resolves
   objects ||--|| objects_fts : indexed_in
+  object_versions ||--o{ object_version_interfaces : uses
+  interfaces ||--o{ object_version_interfaces : referenced_by
 
   objects {
     TEXT object_id PK
@@ -292,6 +294,32 @@ erDiagram
     TEXT key PK
     TEXT value
   }
+
+  interfaces {
+    TEXT interface_id PK
+    TEXT name
+    TEXT provider
+    TEXT kind
+    TEXT official_status
+    TEXT side_effect_class
+    TEXT access_tier
+    TEXT auth_type
+    TEXT purpose
+    TEXT datasets_by_tier
+    TEXT scope
+    TEXT docs_url
+    INTEGER linked_skill_count
+    TEXT verification_status
+    BLOB embedding
+    TEXT embedding_hash
+  }
+
+  object_version_interfaces {
+    TEXT version_id PK
+    TEXT interface_id PK
+    TEXT requirement
+    TEXT observed_version
+  }
 ```
 
 ---
@@ -344,4 +372,4 @@ sequenceDiagram
 | **Canonical resolution & takedown checks** | `src/server/install.ts` queries `objects` + `object_versions` directly without legacy fallbacks, queries `object_sources` strictly by `(object_id, version_id)`, and rechecks `excluded_fingerprints` + `data/opt-out-sources.json` before serving cached evidence. | Distinguishes `unknown_object` vs `unknown_version` (`404`). Never substitutes another version or falls back across versions. |
 | **SSRF-safe provider verification** | Fixed HTTPS origins (`api.github.com`, `clawhub.ai`), `redirect: "manual"`, 64 KB response cap, max 2 probes per request, 3 s deadline, strict argument validation (no `-` option injection, traversal, globs, or credentials). Only triggered on REST `/install`; MCP `inspect_skills` performs zero upstream HTTP calls. | Bounded 5-minute positive-only in-memory cache (512 entries, never persisted to read-only SQLite); probe timeouts/429/5xx downgrade to `check_failed` without marking permanent removal. |
 | **Shared ingress & probe quotas** | `src/server/rate-limit.ts` applies a shared `120/min` ingress bucket across search-mode `/objects/search`, `/api/objects/search`, `/mcp`, and `/[api/]objects/:objectId/install`, a separate `30/min` provider-probe bucket, and a `240/min` catalog-read bucket (`429` + `Retry-After`). | In-process per container instance; complement with reverse-proxy or edge rate rules on `/api/*` and `/mcp`. |
-| **MCP transport & HTTP bridge** | `src/server/mcp.ts` uses `@modelcontextprotocol/sdk` Streamable HTTP in stateless JSON mode; `src/server/api.ts` excludes `/mcp` from wildcard `cors()` and enforces Origin allowlists + `Mcp-Session-Id` exposure; `src/server/index.ts` forwards `x-forwarded-proto`, multi-value headers, and client disconnect `AbortSignal`. | Both `search_skills` (compact triage JSON omitting routine `installReadiness` & `liveTrading: "unverified"`) and `inspect_skills` (de-noised 4-section Mini Skill Card Markdown projected live from canonical v4 columns with `downloads` + `stars`, `expectedInput`/`expectedOutput`, `investmentPhilosophy`, primary-only install commands) return single-channel `content[0].text` only (no `structuredContent` duplication) and strip file manifests, `zip_key`, internal scanner evidence, and raw `SKILL.md`. |
+| **MCP transport & HTTP bridge** | `src/server/mcp.ts` uses `@modelcontextprotocol/sdk` Streamable HTTP in stateless JSON mode; `src/server/api.ts` excludes `/mcp` from wildcard `cors()` and enforces Origin allowlists + `Mcp-Session-Id` exposure; `src/server/index.ts` forwards `x-forwarded-proto`, multi-value headers, and client disconnect `AbortSignal`. | All three tools — `search_skills` (compact triage JSON omitting routine `installReadiness` & `liveTrading: "unverified"`), `inspect_skills` (de-noised 4-section Mini Skill Card Markdown projected live from canonical v4 columns), and `search_interfaces` (lean verified financial data-interface discovery powered by hybrid deterministic rules + `gemini-embedding-2` semantic search with automatic lexical fallback, optional `accessTier` filter, and `topSkills` handoff) — return single-channel `content[0].text` only (no `structuredContent` duplication) and strip file manifests, `zip_key`, internal scanner evidence, and raw `SKILL.md`. |

@@ -9,9 +9,9 @@
 [![Languages](https://img.shields.io/badge/Languages-6-2dd4bf?style=flat-square)](https://skillplexity.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=flat-square)](./LICENSE)
 
-**面向投资与金融研究领域的开源 Investor Skill Library 与 AI Agent Skill 搜索引擎。**
+**面向投资与金融研究领域的开源 Investor Skill Library、投资数据接口库（Investor Data Interfaces）与 AI Agent 搜索引擎。**
 
-**10,000+ 精选投资 Skill** · **6 大活跃抓取源（覆盖 7 平台）** · **6 语言跨语种发现** · **7 维投资结构化分类** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)** · 接入指南：**[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
+**10,000+ 精选投资 Skill** · **880+ 源站核验金融数据接口** · **6 大活跃抓取源（覆盖 7 平台）** · **6 语言跨语种发现** · **每日自动增量更新** · 在线体验：**[skillplexity.com](https://skillplexity.com)** · 投资数据接口：**[skillplexity.com/#/interfaces](https://skillplexity.com/#/interfaces)** · 接入指南：**[skillplexity.com/#/connect](https://skillplexity.com/#/connect)**
 
 ![Skillplexity — Investor Skill Library](./docs/assets/homepage.png)
 
@@ -36,7 +36,7 @@ npx skills add tonyyong/skillplexity --skill find-investment-skills
 
 ### 2. 直连远端 Remote MCP（`https://skillplexity.com/mcp`）
 
-只读 Streamable HTTP MCP 服务端点，提供 `search_skills`（精简初筛 JSON）与 `inspect_skills`（基于 `skill-card@1` 实时动态投影的单通道四段式 Mini Skill Card Markdown）两个工具，开箱即用：
+只读 Streamable HTTP MCP 服务端点，提供 `search_skills`（精简初筛 JSON）、`inspect_skills`（基于 `skill-card@1` 实时动态投影的单通道四段式 Mini Skill Card Markdown）与 `search_interfaces`（支持中英文按目的、市场、数据集或名称检索 880+ 已验证金融数据 API/SDK/MCP，可选 `accessTier` 过滤并返回关联 Skill）三个工具，开箱即用：
 
 ```bash
 # Claude Code（一行命令接入）
@@ -58,7 +58,7 @@ codex mcp add skillplexity --url https://skillplexity.com/mcp
 }
 ```
 
-**Gemini CLI**（`~/.gemini/settings.json`）使用 `httpUrl` 并建议配置 `"trust": true`（Skillplexity 的两个 MCP 工具均为严格只读；注意不要在 `--approval-mode plan` 下运行，Gemini CLI 的 Plan Mode 目前会隐藏 MCP 工具）：
+**Gemini CLI**（`~/.gemini/settings.json`）使用 `httpUrl` 并建议配置 `"trust": true`（Skillplexity 的三个 MCP 工具均为严格只读；注意不要在 `--approval-mode plan` 下运行，Gemini CLI 的 Plan Mode 目前会隐藏 MCP 工具）：
 
 ```json
 {
@@ -105,6 +105,11 @@ curl -fsSG https://skillplexity.com/api/objects/search \
 
 # 解析可验证的上游安装命令（支持 11 个 Agent：codex, claude-code, gemini-cli, openclaw, antigravity, cursor, windsurf, opencode, github-copilot, hermes-agent, pi）
 curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
+
+# 检索已验证上游投资数据接口（REST + MCP search_interfaces）
+curl -fsSG https://skillplexity.com/api/interfaces \
+  --data-urlencode "q=免费 A股 财报" \
+  --data "accessTier=free&limit=5"
 ```
 
 ---

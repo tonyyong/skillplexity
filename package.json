@@ -19,6 +19,7 @@
     "crawl": "tsx src/pipeline/daily-crawl.ts",
     "download-db": "tsx src/pipeline/download-db.ts",
     "export-public-db": "tsx src/pipeline/export-public-db.ts",
+    "sync-interfaces": "tsx src/pipeline/sync-interfaces.ts",
     "audit-db": "tsx src/pipeline/audit-db.ts",
     "bench:search": "tsx src/pipeline/bench-search.ts",
     "canary-links": "tsx src/pipeline/canary-links.ts",

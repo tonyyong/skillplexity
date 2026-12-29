@@ -73,13 +73,16 @@ import {
   auditInterfaceCatalogDb,
   buildInterfaceCandidateIndex,
   countInterfacesNeedingEmbedding,
+  diffInterfacesState,
   embedInterfacesInDb,
+  formatInterfaceDeltaLogLine,
   loadCachedInterfacesBundle,
   loadInterfaceCatalogEntriesFromDb,
   recallInterfaceCandidates,
   recomputeLinkedSkillCounts,
   recomputeSkillDependenciesInDb,
   sanitizeUnmatchedInterfaceLabel,
+  snapshotInterfacesState,
   syncInterfacesCatalogToDb,
   type InterfaceCandidateIndex,
 } from "../core/interface-catalog.js";
@@ -1891,6 +1894,7 @@ export async function syncIncrementalObjects(opts: {
     }
   }
 
+  const interfacesBeforeSnapshot = snapshotInterfacesState(db);
   let ifaceIndex: InterfaceCandidateIndex | null = null;
   let interfaceCatalogCount = 0;
   let interfaceCatalogChanged = false;
@@ -2003,6 +2007,8 @@ export async function syncIncrementalObjects(opts: {
     const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
     if (staticReconcile.updated > 0) db.exec("ANALYZE");
     const integrityAudit = auditV3Db(db);
+    const interfacesDelta = diffInterfacesState(interfacesBeforeSnapshot, snapshotInterfacesState(db));
+    console.log(formatInterfaceDeltaLogLine(interfacesDelta));
     const corpusAfter = countVisibleV4Objects(db);
     const rawCorpusAfter = (db.prepare("SELECT count(*) as c FROM objects").get() as { c: number }).c;
     const hiddenCount = Math.max(0, rawCorpusAfter - corpusAfter);
@@ -2028,6 +2034,14 @@ export async function syncIncrementalObjects(opts: {
           warnCount: integrityAudit.warnCount,
           repaired: integrityRepair,
           staticReconcile,
+        },
+        interfaces: {
+          catalogCount: interfacesDelta.afterCount,
+          linkedThisRun: 0,
+          liveTradingConflicts: 0,
+          marketConflicts: 0,
+          delta: interfacesDelta,
+          unmatchedTop: [],
         },
         classifiedNew: 0,
         newCount: 0,
@@ -3441,6 +3455,8 @@ export async function syncIncrementalObjects(opts: {
   const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
   if (staticReconcile.updated > 0) db.exec("ANALYZE");
   const integrityAudit = auditV3Db(db);
+  const interfacesDelta = diffInterfacesState(interfacesBeforeSnapshot, snapshotInterfacesState(db));
+  console.log(formatInterfaceDeltaLogLine(interfacesDelta));
   if (!integrityAudit.ok) {
     console.warn(
       "[daily-v4] Post-refresh DB audit errors:",
@@ -3493,10 +3509,11 @@ export async function syncIncrementalObjects(opts: {
       staticReconcile,
     },
     interfaces: {
-      catalogCount: interfaceCatalogCount,
+      catalogCount: interfacesDelta.afterCount,
       linkedThisRun: linkedInterfacesThisRun,
       liveTradingConflicts: liveTradingConflictsThisRun,
       marketConflicts: marketConflictsThisRun,
+      delta: interfacesDelta,
       unmatchedTop: [...unmatchedInterfaceCounts.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, 20)

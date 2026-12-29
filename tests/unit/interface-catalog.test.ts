@@ -310,6 +310,41 @@ describe("interface catalog invariants, rollup, and discovery", () => {
     );
     const hkOpt = searchInterfaces(multiIntentDb, { query: "\u6e2f\u80a1 \u671f\u6743", limit: 10 });
     expect(hkOpt.results.map((r) => r.interfaceId)).toEqual(["hk-options-feed"]);
+
+    syncInterfacesCatalogToDb(
+      multiIntentDb,
+      [
+        makeEntry({
+          interface_id: "global-futures-feed",
+          name: "Global Futures Feed",
+          purpose: "Futures status and custom business telemetry.",
+          scope: { markets: ["GLOBAL"], asset_classes: ["futures"] },
+          datasets_by_tier: { free: ["futures_commodities"] },
+          base_hosts: ["global-futures.example"],
+        }),
+        makeEntry({
+          interface_id: "nse-india-feed",
+          name: "NSE India",
+          purpose: "National Stock Exchange of India equities.",
+          scope: { markets: ["OTHER"], asset_classes: ["stock"] },
+          datasets_by_tier: { free: ["equities_eod"] },
+          base_hosts: ["nse-india.example"],
+        }),
+        makeEntry({
+          interface_id: "korea-filings-feed",
+          name: "Korea Filings",
+          purpose: "South Korea corporate filings.",
+          scope: { markets: ["OTHER"], asset_classes: ["stock"] },
+          datasets_by_tier: { free: ["kr_filings"] },
+          base_hosts: ["korea-filings.example"],
+        }),
+      ],
+      { generatedAt: "2026-12-28T00:00:00Z" },
+    );
+    expect(searchInterfaces(multiIntentDb, { query: "free us", limit: 10 }).total).toBe(0);
+    expect(searchInterfaces(multiIntentDb, { query: "nse-india", limit: 10 }).results.map((r) => r.interfaceId)).toEqual([
+      "nse-india-feed",
+    ]);
     multiIntentDb.close();
 
     const mcpOut = searchInterfacesForMcp(db, { query: "free US SEC 13F filings", accessTier: "free", limit: 5 });
@@ -580,6 +615,94 @@ describe("interface catalog invariants, rollup, and discovery", () => {
     );
     expect(mcpHybrid.searchEngine).toBe("hybrid");
     expect(mcpHybrid.results[0]?.interfaceId).toBe("marinetraffic-ais");
+
+    const adaptiveDb = new DatabaseSync(":memory:");
+    initV4Schema(adaptiveDb);
+    const adaptiveEntries: InterfaceCatalogEntry[] = Array.from({ length: 24 }, (_, idx) =>
+      makeEntry({
+        interface_id: idx === 0 ? "target-13f" : idx === 1 ? "exact-slug" : `noise-${String(idx).padStart(2, "0")}`,
+        name: idx === 0 ? "Target 13F Feed" : idx === 1 ? "Exact Slug API" : `Noise Futures ${idx}`,
+        purpose:
+          idx === 0
+            ? "Institutional holdings and 13F filings."
+            : idx === 1
+              ? "Niche registry endpoint."
+              : "Global futures status with free dataset JSON key.",
+        scope: { markets: [idx === 0 ? "US" : "GLOBAL"], asset_classes: ["stock"] },
+        datasets_by_tier: { free: [idx === 0 ? "institutional_13f" : "futures_commodities"] },
+        base_hosts: [`adaptive-${idx}.example`],
+      }),
+    );
+    syncInterfacesCatalogToDb(adaptiveDb, adaptiveEntries, { generatedAt: "2026-12-28T00:00:00Z" });
+    const makeBlendedVec = (axis0Weight: number, axis1Weight: number): Float32Array => {
+      const raw = new Array<number>(768).fill(0);
+      raw[0] = axis0Weight;
+      raw[1] = axis1Weight;
+      return l2Normalize(raw);
+    };
+    const adaptiveMock = {
+      batchEmbedTexts: (texts: readonly string[]) =>
+        Promise.resolve(
+          texts.map((t) => {
+            if (t.includes("Target 13F Feed")) return makeBlendedVec(0.95, 0.31);
+            return makeBlendedVec(0.5, 0.866);
+          }),
+        ),
+      embedText: (q: string) => {
+        if (q.includes("free US SEC 13F")) return Promise.resolve(makeBlendedVec(0.95, 0.31));
+        if (q.includes("exact-slug")) return Promise.resolve(makeBlendedVec(0.5, 0.866));
+        return Promise.resolve(makeBlendedVec(0.5, 0.866));
+      },
+    };
+    await embedInterfacesInDb(adaptiveDb, adaptiveMock);
+
+    const focusedSemantic = await searchInterfacesHybrid(
+      adaptiveDb,
+      { query: "free US SEC 13F", limit: 10 },
+      { gemini: adaptiveMock },
+    );
+    expect(focusedSemantic.searchEngine).toBe("hybrid");
+    expect(focusedSemantic.results.map((r) => r.interfaceId)).toEqual(["target-13f"]);
+
+    const exactEntityOnly = await searchInterfacesHybrid(
+      adaptiveDb,
+      { query: "exact-slug", limit: 10 },
+      { gemini: adaptiveMock },
+    );
+    expect(exactEntityOnly.results.map((r) => r.interfaceId)).toEqual(["exact-slug"]);
+
+    const honestZero = await searchInterfacesHybrid(
+      adaptiveDb,
+      { query: "brazil equities", limit: 10 },
+      { gemini: adaptiveMock },
+    );
+    expect(honestZero.total).toBe(0);
+    expect(honestZero.results).toEqual([]);
+
+    const phraseBoundaryZero = await searchInterfacesHybrid(
+      adaptiveDb,
+      { query: "data api", limit: 10 },
+      { gemini: adaptiveMock },
+    );
+    expect(phraseBoundaryZero.total).toBe(0);
+
+    const securityEntry = makeEntry({
+      interface_id: "goplus-security",
+      name: "GoPlus Security API",
+      purpose: "Token security checks.",
+      scope: { markets: ["GLOBAL"], asset_classes: ["crypto"] },
+      datasets_by_tier: { free: ["token_unlocks_flows"] },
+      base_hosts: ["api.goplus.example"],
+    });
+    syncInterfacesCatalogToDb(adaptiveDb, [...adaptiveEntries, securityEntry], { generatedAt: "2026-12-28T00:00:00Z" });
+    await embedInterfacesInDb(adaptiveDb, adaptiveMock);
+    const noMidWordPhraseHit = await searchInterfacesHybrid(
+      adaptiveDb,
+      { query: "US SEC", limit: 10 },
+      { gemini: adaptiveMock },
+    );
+    expect(noMidWordPhraseHit.results.some((r) => r.interfaceId === "goplus-security")).toBe(false);
+    adaptiveDb.close();
 
     const fallbackHit = await searchInterfacesHybrid(
       embedDb,

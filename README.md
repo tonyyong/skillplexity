@@ -84,7 +84,7 @@ codex mcp add skillplexity --url https://skillplexity.com/mcp
 **Three read-only MCP tools included:**
 * `search_skills` — Multilingual hybrid search over 10,000+ audited investment skills returning compact triage cards.
 * `inspect_skills` — Batch pre-install audit of 1–10 skills returning a 4-section Mini Skill Card (`skill-card@1`) with expected I/O, security review, required env vars, and native upstream install commands.
-* `search_interfaces` — Multilingual hybrid search (rules + `gemini-embedding-2` semantic embeddings) over 880+ verified financial data APIs, SDKs & MCP servers with optional `accessTier` filter and `topSkills` handoff to `inspect_skills`.
+* `search_interfaces` — Multilingual embedding-first search (`gemini-embedding-2` semantic embeddings + exact entity match) over 880+ verified financial data APIs, SDKs & MCP servers with optional `accessTier` filter and `topSkills` handoff to `inspect_skills`.
 
 **Try asking your agent right away:**
 * *"Find free, no-API-key data interfaces for US SEC 13F filings or China A-share financials, and show me the top verified skills that use them."*

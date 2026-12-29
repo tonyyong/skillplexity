@@ -84,7 +84,7 @@ codex mcp add skillplexity --url https://skillplexity.com/mcp
 **内置三大只读 MCP 工具：**
 * `search_skills` — 跨 6 语种混合检索 10,000+ 投资 Skill，返回紧凑分流卡。
 * `inspect_skills` — 安装前批量预检 1–10 个 Skill，返回四段式 Mini Skill Card（预期 I/O、安全审计、所需环境变量与精确上游安装命令）。
-* `search_interfaces` — 规则 + `gemini-embedding-2` 语义混合检索 880+ 源站核验金融数据 API/SDK/MCP（中英文均可，支持 `accessTier` 过滤），并返回关联 `topSkills` 直通 `inspect_skills`。
+* `search_interfaces` — 基于 `gemini-embedding-2` 语义向量优先 + 精确实体匹配，中英文检索 880+ 源站核验金融数据 API/SDK/MCP（支持 `accessTier` 过滤），并返回关联 `topSkills` 直通 `inspect_skills`。
 
 **接好后，马上这样问你的 Agent：**
 * *“帮我找免费免 API Key 的美股 SEC 13F 或 A 股财报数据接口，并列出直接调用它们的高分投资 Skill。”*

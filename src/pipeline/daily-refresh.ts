@@ -86,6 +86,7 @@ import {
   syncInterfacesCatalogToDb,
   type InterfaceCandidateIndex,
 } from "../core/interface-catalog.js";
+import { discoverUnmatchedInterfaces, type AutoDiscoveryReport } from "../core/interface-discovery.js";
 import type { PreStripSecurityEvidence } from "../crawlers/package.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
@@ -2041,6 +2042,8 @@ export async function syncIncrementalObjects(opts: {
           liveTradingConflicts: 0,
           marketConflicts: 0,
           delta: interfacesDelta,
+          autoDiscovered: [],
+          autoRejected: [],
           unmatchedTop: [],
         },
         classifiedNew: 0,
@@ -3450,6 +3453,43 @@ export async function syncIncrementalObjects(opts: {
     );
   }
 
+  let autoDiscovery: AutoDiscoveryReport = {
+    attempted: 0,
+    discovered: [],
+    rejected: [],
+    embedded: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+  };
+  if (unmatchedInterfaceCounts.size > 0 && interfaceCatalogCount > 0) {
+    try {
+      autoDiscovery = await discoverUnmatchedInterfaces(db, unmatchedInterfaceCounts, {
+        runDate: nowIso.slice(0, 10),
+        maxCandidates: 10,
+        provider: llmCfg.provider,
+        llmBaseUrl: llmCfg.glmBaseUrl,
+        llmApiKey: llmCfg.glmApiKey,
+        llmModel: llmCfg.model,
+        geminiClient: client,
+      });
+      totalInputTokens += autoDiscovery.inputTokens;
+      totalOutputTokens += autoDiscovery.outputTokens;
+      console.log(
+        `[daily-v4] Auto-discovery: attempted=${autoDiscovery.attempted}, discovered=${autoDiscovery.discovered.length}, rejected=${autoDiscovery.rejected.length}, embedded=${autoDiscovery.embedded}` +
+          (autoDiscovery.discovered.length > 0
+            ? ` added=[${autoDiscovery.discovered.map((d) => d.interfaceId).join(",")}]`
+            : "") +
+          (autoDiscovery.rejected.length > 0
+            ? ` rejected=[${autoDiscovery.rejected.map((r) => `${r.label}:${r.reason}`).join("; ")}]`
+            : ""),
+      );
+    } catch (err) {
+      console.warn(
+        `[daily-v4] Auto-discovery skipped due to error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   recomputeLinkedSkillCounts(db);
   const integrityRepair = repairV3Sources(db);
   const staticReconcile = reconcileV4StaticFacts(db, { packagesDir: pkgDir });
@@ -3514,6 +3554,8 @@ export async function syncIncrementalObjects(opts: {
       liveTradingConflicts: liveTradingConflictsThisRun,
       marketConflicts: marketConflictsThisRun,
       delta: interfacesDelta,
+      autoDiscovered: autoDiscovery.discovered,
+      autoRejected: autoDiscovery.rejected,
       unmatchedTop: [...unmatchedInterfaceCounts.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, 20)

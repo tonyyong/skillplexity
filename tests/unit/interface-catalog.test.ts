@@ -9,7 +9,9 @@ import {
   buildInterfaceCandidateIndex,
   buildInterfaceEmbeddingDocument,
   countInterfacesNeedingEmbedding,
+  diffInterfacesState,
   embedInterfacesInDb,
+  formatInterfaceDeltaLogLine,
   loadInterfaceCatalogEntriesFromDb,
   loadInterfacesCatalogConfig,
   normalizeInterfaceCatalogEntry,
@@ -20,6 +22,7 @@ import {
   searchInterfacesForMcp,
   searchInterfacesForMcpHybrid,
   searchInterfacesHybrid,
+  snapshotInterfacesState,
   syncInterfacesCatalogToDb,
   type InterfaceCatalogEntry,
 } from "../../src/core/interface-catalog.js";
@@ -946,5 +949,46 @@ describe("interface catalog invariants, rollup, and discovery", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("snapshots and diffs interface catalog additions, removals, status changes, and link deltas", () => {
+    const db = new DatabaseSync(":memory:");
+    initV4Schema(db);
+    syncInterfacesCatalogToDb(
+      db,
+      [
+        makeEntry({ interface_id: "alpha-api", name: "Alpha API", base_hosts: ["alpha.example"] }),
+        makeEntry({ interface_id: "beta-api", name: "Beta API", base_hosts: ["beta.example"] }),
+      ],
+      { generatedAt: "2026-12-28T00:00:00Z", pruneRemoved: true },
+    );
+    db.prepare("UPDATE interfaces SET linked_skill_count = 5 WHERE interface_id = 'alpha-api'").run();
+    const before = snapshotInterfacesState(db);
+
+    db.prepare("DELETE FROM interfaces WHERE interface_id = 'beta-api'").run();
+    syncInterfacesCatalogToDb(
+      db,
+      [makeEntry({ interface_id: "dramexchange", name: "DRAMeXchange", base_hosts: ["www.dramexchange.com"] })],
+      { generatedAt: "2026-12-29T00:00:00Z", pruneRemoved: false },
+    );
+    db.prepare("UPDATE interfaces SET verification_status = 'l0_unreachable', access_tier = 'free_with_key', auth_type = 'api_key', linked_skill_count = 9 WHERE interface_id = 'alpha-api'").run();
+    const after = snapshotInterfacesState(db);
+    const delta = diffInterfacesState(before, after);
+
+    expect(delta.beforeCount).toBe(2);
+    expect(delta.afterCount).toBe(2);
+    expect(delta.addedCount).toBe(1);
+    expect(delta.addedIds).toEqual(["dramexchange"]);
+    expect(delta.removedCount).toBe(1);
+    expect(delta.removedIds).toEqual(["beta-api"]);
+    expect(delta.statusChangedCount).toBe(2);
+    expect(delta.statusChanges).toEqual([
+      { interfaceId: "alpha-api", field: "accessTier", before: "free", after: "free_with_key" },
+      { interfaceId: "alpha-api", field: "verificationStatus", before: "l3_live_verified", after: "l0_unreachable" },
+    ]);
+    expect(delta.linkedSkillChangesCount).toBe(1);
+    expect(delta.netLinkedSkillDelta).toBe(4);
+    expect(formatInterfaceDeltaLogLine(delta)).toContain("+1 added, -1 removed, 2 status changes, 1 skill-link changes, +4 net links");
+    db.close();
   });
 });

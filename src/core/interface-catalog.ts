@@ -3273,3 +3273,171 @@ export function auditInterfaceCatalogDb(db: DatabaseSync): InterfaceAuditCheck[]
     { id: "interface_linked_count_drift", severity: "error", count: linkedCountDrift.length, samples: linkedCountDrift.slice(0, 5) },
   ];
 }
+
+export interface InterfaceStateSnapshotEntry {
+  verificationStatus: string;
+  accessTier: string;
+  officialStatus: string;
+  linkedSkillCount: number;
+}
+
+export interface InterfaceStatusChangeEntry {
+  interfaceId: string;
+  field: "verificationStatus" | "accessTier" | "officialStatus";
+  before: string;
+  after: string;
+}
+
+export interface InterfaceLinkedSkillDeltaEntry {
+  interfaceId: string;
+  before: number;
+  after: number;
+  delta: number;
+}
+
+export interface InterfaceStateDelta {
+  beforeCount: number;
+  afterCount: number;
+  addedCount: number;
+  removedCount: number;
+  addedIds: string[];
+  removedIds: string[];
+  statusChangedCount: number;
+  statusChanges: InterfaceStatusChangeEntry[];
+  linkedSkillChangesCount: number;
+  netLinkedSkillDelta: number;
+  topLinkedSkillDeltas: InterfaceLinkedSkillDeltaEntry[];
+}
+
+export function snapshotInterfacesState(db: DatabaseSync): Map<string, InterfaceStateSnapshotEntry> {
+  const out = new Map<string, InterfaceStateSnapshotEntry>();
+  if (!hasTable(db, "interfaces")) return out;
+  const rows = db
+    .prepare(
+      "SELECT interface_id, verification_status, access_tier, official_status, linked_skill_count FROM interfaces",
+    )
+    .all() as {
+    interface_id: string;
+    verification_status: string;
+    access_tier: string;
+    official_status: string;
+    linked_skill_count: number;
+  }[];
+  for (const r of rows) {
+    out.set(r.interface_id, {
+      verificationStatus: r.verification_status,
+      accessTier: r.access_tier,
+      officialStatus: r.official_status,
+      linkedSkillCount: r.linked_skill_count,
+    });
+  }
+  return out;
+}
+
+export function diffInterfacesState(
+  before: ReadonlyMap<string, InterfaceStateSnapshotEntry>,
+  after: ReadonlyMap<string, InterfaceStateSnapshotEntry>,
+): InterfaceStateDelta {
+  const addedIds: string[] = [];
+  const removedIds: string[] = [];
+  const statusChanges: InterfaceStatusChangeEntry[] = [];
+  const linkedDeltas: InterfaceLinkedSkillDeltaEntry[] = [];
+  let netLinkedSkillDelta = 0;
+
+  for (const [id, cur] of after) {
+    const prev = before.get(id);
+    if (!prev) {
+      addedIds.push(id);
+      if (cur.linkedSkillCount !== 0) {
+        netLinkedSkillDelta += cur.linkedSkillCount;
+        linkedDeltas.push({ interfaceId: id, before: 0, after: cur.linkedSkillCount, delta: cur.linkedSkillCount });
+      }
+      continue;
+    }
+    if (prev.verificationStatus !== cur.verificationStatus) {
+      statusChanges.push({
+        interfaceId: id,
+        field: "verificationStatus",
+        before: prev.verificationStatus,
+        after: cur.verificationStatus,
+      });
+    }
+    if (prev.accessTier !== cur.accessTier) {
+      statusChanges.push({
+        interfaceId: id,
+        field: "accessTier",
+        before: prev.accessTier,
+        after: cur.accessTier,
+      });
+    }
+    if (prev.officialStatus !== cur.officialStatus) {
+      statusChanges.push({
+        interfaceId: id,
+        field: "officialStatus",
+        before: prev.officialStatus,
+        after: cur.officialStatus,
+      });
+    }
+    const d = cur.linkedSkillCount - prev.linkedSkillCount;
+    if (d !== 0) {
+      netLinkedSkillDelta += d;
+      linkedDeltas.push({ interfaceId: id, before: prev.linkedSkillCount, after: cur.linkedSkillCount, delta: d });
+    }
+  }
+
+  for (const [id, prev] of before) {
+    if (!after.has(id)) {
+      removedIds.push(id);
+      if (prev.linkedSkillCount !== 0) {
+        netLinkedSkillDelta -= prev.linkedSkillCount;
+        linkedDeltas.push({ interfaceId: id, before: prev.linkedSkillCount, after: 0, delta: -prev.linkedSkillCount });
+      }
+    }
+  }
+
+  addedIds.sort();
+  removedIds.sort();
+  statusChanges.sort((a, b) => a.interfaceId.localeCompare(b.interfaceId) || a.field.localeCompare(b.field));
+  linkedDeltas.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || a.interfaceId.localeCompare(b.interfaceId));
+
+  return {
+    beforeCount: before.size,
+    afterCount: after.size,
+    addedCount: addedIds.length,
+    removedCount: removedIds.length,
+    addedIds: addedIds.slice(0, 20),
+    removedIds: removedIds.slice(0, 20),
+    statusChangedCount: statusChanges.length,
+    statusChanges: statusChanges.slice(0, 30),
+    linkedSkillChangesCount: linkedDeltas.length,
+    netLinkedSkillDelta,
+    topLinkedSkillDeltas: linkedDeltas.slice(0, 15),
+  };
+}
+
+export function formatInterfaceDeltaLogLine(delta: InterfaceStateDelta): string {
+  const netSign = delta.netLinkedSkillDelta >= 0 ? "+" : "";
+  const parts = [
+    `[daily-v4] Interfaces delta: ${delta.beforeCount} -> ${delta.afterCount}`,
+    `(+${delta.addedCount} added, -${delta.removedCount} removed, ${delta.statusChangedCount} status changes, ${delta.linkedSkillChangesCount} skill-link changes, ${netSign}${delta.netLinkedSkillDelta} net links)`,
+  ];
+  if (delta.addedIds.length > 0) parts.push(`added=[${delta.addedIds.join(",")}]`);
+  if (delta.removedIds.length > 0) parts.push(`removed=[${delta.removedIds.join(",")}]`);
+  if (delta.statusChanges.length > 0) {
+    parts.push(
+      `status=[${delta.statusChanges
+        .slice(0, 10)
+        .map((s) => `${s.interfaceId}:${s.field}:${s.before}->${s.after}`)
+        .join(",")}]`,
+    );
+  }
+  if (delta.topLinkedSkillDeltas.length > 0) {
+    parts.push(
+      `topLinks=[${delta.topLinkedSkillDeltas
+        .slice(0, 8)
+        .map((l) => `${l.interfaceId}:${l.delta >= 0 ? "+" : ""}${l.delta}`)
+        .join(",")}]`,
+    );
+  }
+  return parts.join(" ");
+}

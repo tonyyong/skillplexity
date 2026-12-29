@@ -263,7 +263,7 @@ const INTERFACE_QUERY_SYNONYMS: readonly {
   { re: /(?:\u514d\s*key|\u65e0\u9700\s*key|\u4e0d\u8981\s*key|\u514d\u8d39|no\s*(?:api\s*)?key|keyless|\bfree\b)/i, freeIntent: true },
 ];
 
-const EXCLUDED_ROOT_DOMAINS = new Set([
+export const EXCLUDED_ROOT_DOMAINS = new Set([
   "github.com",
   "githubusercontent.com",
   "pypi.org",

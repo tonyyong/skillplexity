@@ -232,29 +232,29 @@ const INTERFACE_QUERY_SYNONYMS: readonly {
 }[] = [
   { re: /(?:a\u80a1|a-?share|\u4e2d\u56fd\u80a1\u5e02|\u6caa\u6df1|cn_a|china\s+stock|china\s+equit)/i, markets: ["CN_A"] },
   { re: /(?:\u6e2f\u80a1|\u9999\u6e2f|hk\s+stock|hong\s*kong)/i, markets: ["HK"] },
-  { re: /(?:\u7f8e\u80a1|\u7f8e\u56fd|us\s+stock|us\s+equit|sec\b|edgar|13f)/i, markets: ["US"] },
+  { re: /(?:\u7f8e\u80a1|\u7f8e\u56fd|us\s+stock|us\s+equit|\bsec\b|\bedgar\b|\b13f\b)/i, markets: ["US"] },
   { re: /(?:\u65e5\u80a1|\u65e5\u672c|japan|nikkei|tdnet|edinet)/i, markets: ["JP"] },
   { re: /(?:\u6b27\u80a1|\u6b27\u6d32|europe)/i, markets: ["EU"] },
   { re: /(?:\u82f1\u80a1|\u82f1\u56fd|uk\s+stock|london)/i, markets: ["UK"] },
-  { re: /(?:\u52a0\u62ff\u5927|canada|tsx)/i, markets: ["CA"] },
+  { re: /(?:\u52a0\u62ff\u5927|canada|\btsx\b)/i, markets: ["CA"] },
   { re: /(?:\u97e9\u56fd|\u5370\u5ea6|\u8d8a\u5357|\u4f0a\u6717|\u5df4\u897f|\u53f0\u6e7e|korea|india|vietnam|brazil|taiwan)/i, markets: ["OTHER"] },
-  { re: /(?:\u5168\u7403|global|worldwide|crypto|\u52a0\u5bc6|\u5e01|\u5916\u6c47|forex|fx\b)/i, markets: ["GLOBAL"] },
+  { re: /(?:\u5168\u7403|global|worldwide)/i, markets: ["GLOBAL"] },
   { re: /(?:\u8d22\u62a5|\u8d22\u52a1\u62a5\u8868|\u5229\u6da6\u8868|\u8d44\u4ea7\u8d1f\u503a|\u73b0\u91d1\u6d41|financial\s*statement|fundamental|balance\s*sheet|income\s*statement)/i, datasets: ["financial_statements"] },
-  { re: /(?:13f|\u673a\u6784\u6301\u4ed3|institutional\s*holding)/i, datasets: ["institutional_13f"] },
-  { re: /(?:sec\s*filing|10-?k|10-?q|8-?k|\u7f8e\u80a1\u516c\u544a)/i, datasets: ["sec_filings"] },
-  { re: /(?:\u516c\u544a|\u5de8\u6f6e|cninfo|\u6e2f\u80a1\u516c\u544a|a\u80a1\u516c\u544a|hkex)/i, datasets: ["cn_hk_filings"] },
-  { re: /(?:dart|\u97e9\u56fd\u516c\u544a|kr_filings)/i, datasets: ["kr_filings"] },
-  { re: /(?:\u884c\u60c5|k\u7ebf|\u65e5\u7ebf|\u80a1\u4ef7|equities|stock\s*price|ohlcv|eod)/i, datasets: ["equities_eod", "intraday_ohlcv"] },
-  { re: /(?:\u5206\u949f|\u5b9e\u65f6|\u76d8\u53e3|intraday|tick|realtime|real-time|websocket)/i, datasets: ["intraday_ohlcv"] },
-  { re: /(?:\u5b8f\u89c2|\u7ecf\u6d4e|gdp|cpi|\u5229\u7387|\u901a\u80c0|macro|fred|central\s*bank)/i, datasets: ["macro_indicators"] },
-  { re: /(?:\u671f\u6743|\u884d\u751f\u54c1|option|greeks|iv\b)/i, datasets: ["options_derivatives"] },
+  { re: /(?:\b13f\b|\u673a\u6784\u6301\u4ed3|institutional\s*holding)/i, datasets: ["institutional_13f"] },
+  { re: /(?:sec\s*filing|\bedgar\b|10-?k|10-?q|8-?k|\u7f8e\u80a1\u516c\u544a)/i, datasets: ["sec_filings"] },
+  { re: /(?:\u516c\u544a|\u5de8\u6f6e|cninfo|\u6e2f\u80a1\u516c\u544a|a\u80a1\u516c\u544a|\bhkex\b)/i, datasets: ["cn_hk_filings"] },
+  { re: /(?:\bdart\b|\u97e9\u56fd\u516c\u544a|kr_filings)/i, datasets: ["kr_filings"] },
+  { re: /(?:\u884c\u60c5|k\u7ebf|\u65e5\u7ebf|\u80a1\u4ef7|equities|stock\s*price|\bohlcv\b|\beod\b)/i, datasets: ["equities_eod", "intraday_ohlcv"] },
+  { re: /(?:\u5206\u949f|\u5b9e\u65f6|\u76d8\u53e3|intraday|\btick\b|realtime|real-time|websocket)/i, datasets: ["intraday_ohlcv"] },
+  { re: /(?:\u5b8f\u89c2|\u7ecf\u6d4e|\bgdp\b|\bcpi\b|\u5229\u7387|\u901a\u80c0|\bmacro\b|\bfred\b|central\s*bank)/i, datasets: ["macro_indicators"] },
+  { re: /(?:\u671f\u6743|\u884d\u751f\u54c1|option|greeks|\biv\b)/i, datasets: ["options_derivatives"] },
   { re: /(?:\u671f\u8d27|\u5927\u5b97\u5546\u54c1|futures|commodit)/i, datasets: ["futures_commodities"] },
-  { re: /(?:\u80fd\u6e90|\u539f\u6cb9|\u7535\u529b|energy|oil|gas|eia\b)/i, datasets: ["energy_commodities"] },
-  { re: /(?:\u822a\u8fd0|\u8239\u8236|\u6d77\u8fd0|ais\b|maritime|shipping|vessel)/i, datasets: ["maritime_ais"] },
-  { re: /(?:\u503a\u5238|\u56fd\u503a|\u53ef\u8f6c\u503a|bond|yield|fixed\s*income)/i, datasets: ["fixed_income_bonds"] },
-  { re: /(?:\u6c47\u7387|\u5916\u6c47|fx\b|forex|currency|exchange\s*rate)/i, datasets: ["fx_rates"] },
-  { re: /(?:\u94fe\u4e0a|tvl|defi|yield|\u8d28\u62bc|\u6d41\u52a8\u6027)/i, datasets: ["defi_tvl_yields"] },
-  { re: /(?:\u52a0\u5bc6|\u6570\u5b57\u8d27\u5e01|\u6bd4\u7279\u5e01|btc|eth|solana|crypto|token)/i, datasets: ["crypto_spot_ohlcv"] },
+  { re: /(?:\u80fd\u6e90|\u539f\u6cb9|\u7535\u529b|energy|\boil\b|\bgas\b|\beia\b)/i, datasets: ["energy_commodities"] },
+  { re: /(?:\u822a\u8fd0|\u8239\u8236|\u6d77\u8fd0|\bais\b|maritime|shipping|vessel)/i, datasets: ["maritime_ais"] },
+  { re: /(?:\u503a\u5238|\u56fd\u503a|\u53ef\u8f6c\u503a|\bbond\b|\byield\b|fixed\s*income)/i, datasets: ["fixed_income_bonds"] },
+  { re: /(?:\u6c47\u7387|\u5916\u6c47|\bfx\b|forex|currency|exchange\s*rate)/i, datasets: ["fx_rates"] },
+  { re: /(?:\u94fe\u4e0a|\btvl\b|\bdefi\b|\byield\b|\u8d28\u62bc|\u6d41\u52a8\u6027)/i, datasets: ["defi_tvl_yields"] },
+  { re: /(?:\u52a0\u5bc6|\u6570\u5b57\u8d27\u5e01|\u6bd4\u7279\u5e01|\bbtc\b|\beth\b|solana|crypto|token)/i, datasets: ["crypto_spot_ohlcv"] },
   { re: /(?:\u9884\u6d4b\u5e02\u573a|polymarket|kalshi|prediction\s*market)/i, datasets: ["prediction_markets"] },
   { re: /(?:\u4e1a\u7ee9\u4f1a|\u7535\u8bdd\u4f1a|transcript|earnings\s*call)/i, datasets: ["earnings_transcripts"] },
   { re: /(?:\u8bae\u5458\u4ea4\u6613|\u56fd\u4f1a|congress)/i, datasets: ["congressional_trades"] },
@@ -1349,6 +1349,126 @@ function extractQueryIntents(query: string): {
   return { markets, datasets, freeIntent };
 }
 
+const LEXICAL_INTENT_STOP_TOKENS = new Set([
+  "free",
+  "keyless",
+  "api",
+  "apis",
+  "data",
+  "the",
+  "and",
+  "for",
+  "with",
+]);
+
+const GENERIC_SUBSTRING_ENTITY_TERMS = new Set([
+  "free",
+  "paid",
+  "freemium",
+  "data",
+  "news",
+  "api",
+  "apis",
+  "mcp",
+  "sdk",
+  "stock",
+  "stocks",
+  "market",
+  "markets",
+  "price",
+  "prices",
+  "index",
+  "indices",
+  "bond",
+  "bonds",
+  "fund",
+  "funds",
+  "crypto",
+  "defi",
+  "finance",
+  "financial",
+  "trading",
+  "global",
+  "real",
+  "realtime",
+  "live",
+  "open",
+  "public",
+  "search",
+  "feed",
+  "feeds",
+  "india",
+  "china",
+  "hong",
+  "kong",
+  "japan",
+  "korea",
+  "europe",
+]);
+
+function normalizeEntityText(val: string): string {
+  return (val || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+    .trim();
+}
+
+function escapeRegExp(val: string): string {
+  return val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasWordBoundaryMatch(text: string, token: string): boolean {
+  if (!text || !token) return false;
+  if (/[\u4e00-\u9fff]/.test(token)) return text.includes(token);
+  if (/^[a-z0-9]/i.test(token) && /[a-z0-9]$/i.test(token)) {
+    return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(token)}(?:$|[^a-z0-9])`, "i").test(text);
+  }
+  return text.includes(token);
+}
+
+function scoreExactInterfaceEntity(row: InterfaceDbRow, queryLower: string): number {
+  const qNorm = normalizeEntityText(queryLower);
+  if (!qNorm || qNorm.length < 2) return 0;
+  const id = row.interface_id.toLowerCase();
+  const idNorm = normalizeEntityText(id);
+  const nameNorm = normalizeEntityText(row.name);
+  const providerNorm = normalizeEntityText(row.provider);
+  const aliases = parseStringArray(row.aliases).map((a) => normalizeEntityText(a)).filter(Boolean);
+  const hosts = parseStringArray(row.base_hosts).map((h) => h.toLowerCase()).filter(Boolean);
+  const pkgsRaw = parseJsonObject<InterfacePackageNames>(row.package_names, { pip: [], npm: [] });
+  const pkgs = [...pkgsRaw.pip, ...pkgsRaw.npm].map((p) => normalizeEntityText(p)).filter(Boolean);
+  const mcps = parseStringArray(row.mcp_names).map((m) => normalizeEntityText(m)).filter(Boolean);
+
+  if (
+    id === queryLower ||
+    idNorm === qNorm ||
+    nameNorm === qNorm ||
+    providerNorm === qNorm ||
+    aliases.includes(qNorm) ||
+    hosts.includes(queryLower) ||
+    pkgs.includes(qNorm) ||
+    mcps.includes(qNorm)
+  ) {
+    return 40;
+  }
+
+  const qTokens = qNorm.split(" ").filter(Boolean);
+  const hasSpecificToken = qTokens.some((t) => !GENERIC_SUBSTRING_ENTITY_TERMS.has(t));
+  if (qNorm.length >= 4 && hasSpecificToken) {
+    const isSingleToken = qTokens.length === 1;
+    if (
+      (isSingleToken &&
+        (hasWordBoundaryMatch(idNorm, qNorm) ||
+          aliases.some((a) => hasWordBoundaryMatch(a, qNorm)) ||
+          pkgs.some((p) => hasWordBoundaryMatch(p, qNorm)))) ||
+      (!isSingleToken && (hasWordBoundaryMatch(idNorm, qNorm) || hasWordBoundaryMatch(nameNorm, qNorm)))
+    ) {
+      return 22;
+    }
+  }
+  return 0;
+}
+
 function scoreInterfaceQueryMatch(
   row: InterfaceDbRow,
   queryLower: string,
@@ -1365,42 +1485,53 @@ function scoreInterfaceQueryMatch(
   const mcps = parseStringArray(row.mcp_names).map((m) => m.toLowerCase());
   const purpose = row.purpose.toLowerCase();
   const dtObj = parseJsonObject<Record<string, string[]>>(row.datasets_by_tier, {});
-  const allDs = Object.values(dtObj).flat();
-  const datasetsText = row.datasets_by_tier.toLowerCase();
+  const allDs = [...new Set(Object.values(dtObj).flat())];
+  const datasetValuesText = allDs.join(" ").toLowerCase();
   const scopeObj = parseJsonObject<InterfaceScope>(row.scope, { markets: [], asset_classes: [] });
   const rowMarkets = normalizeV4Markets(scopeObj.markets);
-  const scopeText = row.scope.toLowerCase();
+  const assetValuesText = Array.isArray(scopeObj.asset_classes)
+    ? scopeObj.asset_classes.join(" ").toLowerCase()
+    : "";
+  const scopeValuesText = `${rowMarkets.join(" ").toLowerCase()} ${assetValuesText}`;
 
   let score = 0;
   if (id === queryLower || name === queryLower || aliases.includes(queryLower) || allPkgs.includes(queryLower)) {
     score += 120;
-  } else if (id.includes(queryLower) || name.includes(queryLower) || provider.includes(queryLower)) {
+  } else if (
+    hasWordBoundaryMatch(id, queryLower) ||
+    hasWordBoundaryMatch(name, queryLower) ||
+    hasWordBoundaryMatch(provider, queryLower)
+  ) {
     score += 65;
   } else if (
-    aliases.some((a) => a.includes(queryLower)) ||
-    hosts.some((h) => h.includes(queryLower)) ||
-    allPkgs.some((p) => p.includes(queryLower)) ||
-    mcps.some((m) => m.includes(queryLower))
+    aliases.some((a) => hasWordBoundaryMatch(a, queryLower)) ||
+    hosts.some((h) => hasWordBoundaryMatch(h, queryLower)) ||
+    allPkgs.some((p) => hasWordBoundaryMatch(p, queryLower)) ||
+    mcps.some((m) => hasWordBoundaryMatch(m, queryLower))
   ) {
     score += 55;
-  } else if (purpose.includes(queryLower) || datasetsText.includes(queryLower)) {
+  } else if (hasWordBoundaryMatch(purpose, queryLower) || hasWordBoundaryMatch(datasetValuesText, queryLower)) {
     score += 30;
   }
 
   let matchedTokens = 0;
   for (const t of tokens) {
     if (
-      id.includes(t) ||
-      name.includes(t) ||
-      provider.includes(t) ||
-      aliases.some((a) => a.includes(t)) ||
-      hosts.some((h) => h.includes(t)) ||
-      allPkgs.some((p) => p.includes(t)) ||
-      mcps.some((m) => m.includes(t))
+      hasWordBoundaryMatch(id, t) ||
+      hasWordBoundaryMatch(name, t) ||
+      hasWordBoundaryMatch(provider, t) ||
+      aliases.some((a) => hasWordBoundaryMatch(a, t)) ||
+      hosts.some((h) => hasWordBoundaryMatch(h, t)) ||
+      allPkgs.some((p) => hasWordBoundaryMatch(p, t)) ||
+      mcps.some((m) => hasWordBoundaryMatch(m, t))
     ) {
       score += 18;
       matchedTokens += 1;
-    } else if (purpose.includes(t) || datasetsText.includes(t) || scopeText.includes(t)) {
+    } else if (
+      hasWordBoundaryMatch(purpose, t) ||
+      hasWordBoundaryMatch(datasetValuesText, t) ||
+      hasWordBoundaryMatch(scopeValuesText, t)
+    ) {
       score += 8;
       matchedTokens += 1;
     }
@@ -1414,7 +1545,9 @@ function scoreInterfaceQueryMatch(
     for (const m of intents.markets) {
       if (rowMarkets.includes(m)) marketHits += 1;
     }
-    if (marketHits > 0) score += 26;
+    if (marketHits > 0 && !(intents.markets.has("OTHER") && directTextScore === 0 && intents.datasets.size === 0)) {
+      score += 26;
+    }
   }
 
   let datasetHits = 0;
@@ -1425,16 +1558,35 @@ function scoreInterfaceQueryMatch(
     if (datasetHits > 0) score += 30 * Math.min(2, datasetHits);
   }
 
-  if (intents.markets.size > 0 && marketHits === 0 && rowMarkets.includes("GLOBAL")) {
-    if (intents.datasets.size === 0 || datasetHits > 0) {
-      score += 8;
-    }
+  if (
+    intents.markets.size > 0 &&
+    !intents.markets.has("OTHER") &&
+    marketHits === 0 &&
+    rowMarkets.includes("GLOBAL") &&
+    intents.datasets.size > 0 &&
+    datasetHits > 0
+  ) {
+    score += 8;
   }
 
   if (intents.markets.size > 0 && intents.datasets.size > 0) {
-    if (marketHits > 0 && datasetHits > 0) {
+    const hasAllMarkets = marketHits > 0;
+    const isOtherOnly = intents.markets.has("OTHER") && intents.markets.size === 1;
+    const hasRequiredDatasets =
+      intents.datasets.size >= 2 && !intents.datasets.has("equities_eod")
+        ? datasetHits >= 2
+        : datasetHits > 0;
+    if (hasAllMarkets && hasRequiredDatasets) {
       score += 24;
-    } else if (directTextScore === 0 && datasetHits === 0) {
+    } else if (isOtherOnly && directTextScore < 18) {
+      score = 0;
+    } else if (directTextScore < 18 && !hasRequiredDatasets) {
+      score = 0;
+    } else if (directTextScore < 18 && !hasAllMarkets && !rowMarkets.includes("GLOBAL")) {
+      score = 0;
+    }
+  } else if (intents.datasets.size >= 2 && !intents.datasets.has("equities_eod")) {
+    if (datasetHits < 2 && directTextScore < 18) {
       score = 0;
     }
   }
@@ -1464,7 +1616,7 @@ export function searchInterfaces(db: DatabaseSync, params: SearchInterfacesParam
   const tokens = queryLower
     .split(/[\s,;/]+/)
     .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
+    .filter((t) => t.length >= 2 && !LEXICAL_INTENT_STOP_TOKENS.has(t));
   const intents = queryTrim ? extractQueryIntents(queryTrim) : { markets: new Set<string>(), datasets: new Set<string>(), freeIntent: false };
 
   const filterTier = params.accessTier?.trim().toLowerCase() || "";
@@ -1891,11 +2043,6 @@ export async function searchInterfacesHybrid(
   }
 
   const queryLower = queryTrim.toLowerCase();
-  const tokens = queryLower
-    .split(/[\s,;/]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
-  const intents = extractQueryIntents(queryTrim);
   const minCosine = opts.minSemanticCosine ?? HYBRID_INTERFACE_SEMANTIC_MIN_COSINE;
   const allCosines: number[] = [];
   const cosByRow = new Map<string, number>();
@@ -1920,10 +2067,9 @@ export async function searchInterfacesHybrid(
   const candidateRows: {
     row: InterfaceDbRow;
     markets: string[];
-    ruleScore: number;
+    entityScore: number;
     semCos: number;
   }[] = [];
-  let hasExactRuleHit = false;
   let filteredTopCos = 0;
 
   for (const row of rows) {
@@ -1942,22 +2088,18 @@ export async function searchInterfacesHybrid(
       if (!allTags.includes(filterDataset)) continue;
     }
 
-    const ruleScore = scoreInterfaceQueryMatch(row, queryLower, tokens, intents);
+    const entityScore = scoreExactInterfaceEntity(row, queryLower);
     const semCos = cosByRow.get(row.interface_id) ?? 0;
     if (semCos > filteredTopCos) filteredTopCos = semCos;
-    if (ruleScore >= 70) hasExactRuleHit = true;
-    candidateRows.push({ row, markets, ruleScore, semCos });
+    candidateRows.push({ row, markets, entityScore, semCos });
   }
 
   const hasSemanticSignal = useAdaptiveGate
     ? filteredTopCos - medianCos >= 0.08 && filteredTopCos >= 0.58
     : filteredTopCos >= minCosine;
   const semanticAdmitFloor = useAdaptiveGate
-    ? Math.max(medianCos + 0.08, filteredTopCos - 0.085)
+    ? Math.max(medianCos + 0.07, filteredTopCos - 0.075)
     : minCosine;
-  const pureSemanticFloor = hasExactRuleHit && useAdaptiveGate
-    ? Math.max(medianCos + 0.1, filteredTopCos - 0.06)
-    : semanticAdmitFloor;
 
   const scored: { row: InterfaceDbRow; score: number }[] = [];
   const facets = {
@@ -1968,23 +2110,17 @@ export async function searchInterfacesHybrid(
   };
 
   for (const cand of candidateRows) {
-    const { row, markets, ruleScore, semCos } = cand;
-    const semanticMatch = hasSemanticSignal && semCos >= pureSemanticFloor;
-    if (ruleScore <= 0 && !semanticMatch) continue;
+    const { row, markets, entityScore, semCos } = cand;
+    const semanticMatch = hasSemanticSignal && semCos >= semanticAdmitFloor;
+    if (entityScore <= 0 && !semanticMatch) continue;
 
-    let combined = ruleScore;
+    let combined = entityScore;
     if (useAdaptiveGate) {
       if (semCos > medianCos) {
         combined += (semCos - medianCos) * 260;
       }
     } else if (semCos > 0.45) {
       combined += (semCos - 0.45) * 95;
-    }
-    if (ruleScore > 0 && hasSemanticSignal && semCos >= semanticAdmitFloor) {
-      combined += 10;
-    }
-    if (ruleScore === 0 && intents.freeIntent && row.access_tier === "free") {
-      combined += 12;
     }
 
     facets.accessTier[row.access_tier] = (facets.accessTier[row.access_tier] ?? 0) + 1;
@@ -2001,12 +2137,12 @@ export async function searchInterfacesHybrid(
   scored.sort((a, b) => {
     const rankA =
       a.score +
-      Math.log1p(Math.max(0, a.row.linked_skill_count)) * 3 +
-      (VERIFICATION_RANK[a.row.verification_status] ?? 0) * 1.5;
+      Math.log1p(Math.max(0, a.row.linked_skill_count)) +
+      (VERIFICATION_RANK[a.row.verification_status] ?? 0) * 0.75;
     const rankB =
       b.score +
-      Math.log1p(Math.max(0, b.row.linked_skill_count)) * 3 +
-      (VERIFICATION_RANK[b.row.verification_status] ?? 0) * 1.5;
+      Math.log1p(Math.max(0, b.row.linked_skill_count)) +
+      (VERIFICATION_RANK[b.row.verification_status] ?? 0) * 0.75;
     if (Math.abs(rankB - rankA) > 0.001) return rankB - rankA;
     if (a.row.linked_skill_count !== b.row.linked_skill_count) {
       return b.row.linked_skill_count - a.row.linked_skill_count;

@@ -128,6 +128,7 @@ export function exportPublicIndexDb(
       }
     }
     db.exec("DELETE FROM excluded_fingerprints");
+    db.exec("DROP TABLE IF EXISTS interface_check_logs");
     db.exec("DELETE FROM objects_fts");
 
     const objs = db

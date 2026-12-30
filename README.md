@@ -181,6 +181,7 @@ npm run audit-db          # Full-corpus SQLite integrity invariant gate
 npm run bench:search      # Search quality & latency benchmark
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix
 npm run sync-interfaces   # Recompute SQLite interfaces + dependency rollup (--config, --embed)
+npm run verify-interfaces # Re-verify interface reachability with hysteresis & check logs (--dry-run, --stale-days)
 ```
 
 ```text

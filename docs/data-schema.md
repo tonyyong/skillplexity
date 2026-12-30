@@ -122,7 +122,7 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 | `license` | `TEXT` | `<= 40` chars (or `NULL`) | SPDX or declared license identifier when available; placeholder values (`NOASSERTION`, `None`, `Unknown`, `Other`, etc.) are normalized to `NULL` via `normalizeLicense()`. | `"MIT"` |
 | `fetched_at` | `TEXT NOT NULL` | ISO-8601 (`<= 30` chars) | Timestamp when metadata was last fetched. | `"2026-12-18T00:00:00Z"` |
 
-### 2.4 Financial Data Interface Catalog Tables (2 Tables)
+### 2.4 Financial Data Interface Catalog Tables (3 Tables)
 
 - **`interfaces`**: Canonical verified catalog of upstream financial/investment data APIs, SDK wrappers, MCP servers, WebSockets, and portals (`interface_id PRIMARY KEY`, `name`, `provider`, `aliases`, `kind`, `official_status`, `side_effect_class`, `access_tier`, `auth_type`, `purpose`, `datasets_by_tier`, `scope`, `base_hosts`, `env_var_patterns`, `package_names`, `mcp_names`, `api_versions`, `wraps_interface_ids`, `free_tier_limits`, `docs_url`, `discovered_from`, `linked_skill_count`, `verification_status`, `last_verified_at`, `embedding BLOB`, `embedding_hash`). SQLite is the single source of truth (distributed via `skills-public-index.db.gz`, with a lightweight synthetic subset in `data/demo/skills-demo.db`, and optional local JSON/JSONL bulk import via `npm run sync-interfaces -- --config <path> --embed`). `embedding` stores an L2-normalized 768-dim Int8 `gemini-embedding-2` vector (`772` bytes) computed over positive natural-language semantics only (`name`/`provider`, `purpose`, readable `datasets_by_tier`, `scope.markets` excluding `OTHER`, `scope.asset_classes`, readable `kind`/`access_tier` + non-default `side_effect_class`, and deduplicated `aliases`/`packages`/`mcp_names`, strictly excluding `free_tier_limits`, `base_hosts`, `env_var_patterns`, `docs_url`, and operational metadata). Enforces 4 hardcoded invariants in `normalizeInterfaceCatalogEntry` and `auditInterfaceCatalogDb`:
   1. `access_tier = 'free'` strictly requires `auth_type IN ('none', 'user_agent_header')`; non-`free` tiers forbid `none`/`user_agent_header`.
@@ -136,6 +136,7 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
   - `markets`: backfills empty `[]` from required interfaces and enforces the upper-bound subset clamp (`skill.markets ⊆ ⋃ Interfaces`) on pure `built_in_fetcher` skills without extra unlinked providers.
   - `live_trading`: clamps pure `methodology_guide + none` skills with zero `order_execution`/`account_mutation` interfaces to `none`, while preserving `live_broker_order` on executable skills (safety-first) and logging `liveTradingConflict` diagnostics.
   - `warnings`: appends `deprecated_api_version` and `l0_unreachable` warnings only.
+- **`interface_check_logs`**: Operational periodic reachability check history created on demand by `ensureInterfaceCheckLogsTable` / `npm run verify-interfaces` (`id`, `interface_id`, `checked_at`, `probe_url`, `probe_key`, `prev_status`, `http_code`, `latency_ms`, `error_class`, `applied_status`, `note`). Tracks `probe_key`-scoped distinct-day failure and strong-dead streaks for hysteresis upgrades, downgrades, and `deprecated` marking without storing raw query strings or credentials; dropped from public metadata-only snapshots (`skills-public-index.db.gz`).
 
 ### 2.5 Auxiliary Tables (5 Tables)
 
@@ -145,8 +146,8 @@ Each upstream platform exposes a different subset of metrics. Skillplexity store
 - **`update_reports`**: Daily incremental refresh JSON reports (`run_date`, `generated_at`, `report_json`).
 - **`meta`**: Catalog-level metadata (`schema_version = "v4-clean"`, `distribution_mode`, etc.).
 
-#### Indexes (16 SQLite Indexes)
-`idx_v4_objects_dl`, `idx_v4_objects_browse_dl`, `idx_v4_objects_lang`, `idx_v4_objects_updated`, `idx_v4_versions_obj`, `idx_v4_versions_skill`, `idx_v4_versions_exec_mode`, `idx_v4_versions_clean_sha`, `idx_v4_versions_browse_cover`, `idx_v4_versions_search_lean`, `idx_v4_sources_obj`, `idx_v4_excluded_url`, `idx_skill_aliases_object`, `idx_interfaces_tier`, `idx_interfaces_linked_cnt`, `idx_ovi_iface`. `initV4Schema`, `repairV3Sources`, and `exportPublicIndexDb` also populate `sqlite_stat1` via `ANALYZE` so cold-start browse, visibility counts, and facet aggregation stay index-only (`USING COVERING INDEX idx_v4_versions_browse_cover`) and Stage-1 lean search warmup stays index-only (`USING COVERING INDEX idx_v4_versions_search_lean`) without scanning inline `skill_md` or `file_tree` overflow pages.
+#### Indexes (17 SQLite Indexes)
+`idx_v4_objects_dl`, `idx_v4_objects_browse_dl`, `idx_v4_objects_lang`, `idx_v4_objects_updated`, `idx_v4_versions_obj`, `idx_v4_versions_skill`, `idx_v4_versions_exec_mode`, `idx_v4_versions_clean_sha`, `idx_v4_versions_browse_cover`, `idx_v4_versions_search_lean`, `idx_v4_sources_obj`, `idx_v4_excluded_url`, `idx_skill_aliases_object`, `idx_interfaces_tier`, `idx_interfaces_linked_cnt`, `idx_ovi_iface`, `idx_interface_check_logs_iface_time` (on private `interface_check_logs` only). `initV4Schema`, `repairV3Sources`, and `exportPublicIndexDb` also populate `sqlite_stat1` via `ANALYZE` so cold-start browse, visibility counts, and facet aggregation stay index-only (`USING COVERING INDEX idx_v4_versions_browse_cover`) and Stage-1 lean search warmup stays index-only (`USING COVERING INDEX idx_v4_versions_search_lean`) without scanning inline `skill_md` or `file_tree` overflow pages.
 
 ### 2.6 Admission & Exclusion Reason Reference (`excluded_fingerprints.reason`)
 

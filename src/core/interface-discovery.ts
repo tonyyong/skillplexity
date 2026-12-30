@@ -274,41 +274,65 @@ export function isPublicIpAddress(rawIp: string): boolean {
   return false;
 }
 
-interface ResolvedSafeTarget {
+export interface ResolvedSafeTarget {
   url: URL;
   address: string;
   family: 4 | 6;
 }
 
-async function resolveSafePublicTarget(rawUrl: string): Promise<ResolvedSafeTarget | null> {
+export type SafeTargetResolution =
+  | { ok: true; target: ResolvedSafeTarget }
+  | { ok: false; reason: "invalid_url" | "ssrf_blocked" | "nxdomain" | "dns_temp_err" };
+
+export async function resolveSafePublicTargetResult(rawUrl: string): Promise<SafeTargetResolution> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return null;
+    return { ok: false, reason: "invalid_url" };
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-  if (parsed.username || parsed.password) return null;
-  if (parsed.port && parsed.port !== "80" && parsed.port !== "443") return null;
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, reason: "ssrf_blocked" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "ssrf_blocked" };
+  }
+  if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
+    return { ok: false, reason: "ssrf_blocked" };
+  }
   const host = parsed.hostname.toLowerCase();
-  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return null;
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    return { ok: false, reason: "ssrf_blocked" };
+  }
   const ipVer = net.isIP(host.replace(/^\[|\]$/g, ""));
   if (ipVer !== 0) {
     const cleanIp = host.replace(/^\[|\]$/g, "");
-    if (!isPublicIpAddress(cleanIp)) return null;
-    return { url: parsed, address: cleanIp, family: ipVer as 4 | 6 };
+    if (!isPublicIpAddress(cleanIp)) return { ok: false, reason: "ssrf_blocked" };
+    return { ok: true, target: { url: parsed, address: cleanIp, family: ipVer as 4 | 6 } };
   }
   try {
     const records = await dns.lookup(host, { all: true, order: "verbatim" });
-    if (records.length === 0) return null;
+    if (records.length === 0) return { ok: false, reason: "nxdomain" };
     for (const rec of records) {
-      if (!isPublicIpAddress(rec.address)) return null;
+      if (!isPublicIpAddress(rec.address)) return { ok: false, reason: "ssrf_blocked" };
     }
     const [first] = records;
-    return { url: parsed, address: first.address, family: first.family === 6 ? 6 : 4 };
-  } catch {
-    return null;
+    return {
+      ok: true,
+      target: { url: parsed, address: first.address, family: first.family === 6 ? 6 : 4 },
+    };
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code ?? "";
+    if (code === "ENOTFOUND" || code === "ENODATA") {
+      return { ok: false, reason: "nxdomain" };
+    }
+    return { ok: false, reason: "dns_temp_err" };
   }
+}
+
+export async function resolveSafePublicTarget(rawUrl: string): Promise<ResolvedSafeTarget | null> {
+  const res = await resolveSafePublicTargetResult(rawUrl);
+  return res.ok ? res.target : null;
 }
 
 function stripHtmlToReadableText(raw: string, contentType: string): { title: string; text: string } {
@@ -340,12 +364,18 @@ function stripHtmlToReadableText(raw: string, contentType: string): { title: str
   return { title, text: cleaned };
 }
 
-function pinnedGetRequest(target: ResolvedSafeTarget): Promise<{
+export function pinnedGetRequest(
+  target: ResolvedSafeTarget,
+  opts: { timeoutMs?: number; maxBodyBytes?: number } = {},
+): Promise<{
   status: number;
   location: string | null;
   contentType: string;
   body: string;
+  truncated?: boolean;
 }> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   return new Promise((resolve, reject) => {
     const clientMod = target.url.protocol === "https:" ? https : http;
     let settled = false;
@@ -358,9 +388,11 @@ function pinnedGetRequest(target: ResolvedSafeTarget): Promise<{
       target.url,
       {
         method: "GET",
+        agent: false,
         headers: {
           "User-Agent": FETCH_USER_AGENT,
-          Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.8",
+          Accept: "text/html,application/xhtml+xml,text/plain,text/csv,application/json;q=0.8",
+          Connection: "close",
         },
         lookup: (_hostname, lookupOpts, cb) => {
           if (typeof lookupOpts === "object" && lookupOpts.all) {
@@ -369,7 +401,7 @@ function pinnedGetRequest(target: ResolvedSafeTarget): Promise<{
           }
           cb(null, target.address, target.family);
         },
-        timeout: DEFAULT_FETCH_TIMEOUT_MS,
+        timeout: timeoutMs,
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -378,7 +410,7 @@ function pinnedGetRequest(target: ResolvedSafeTarget): Promise<{
         const ctHeader = res.headers["content-type"];
         const contentType = typeof ctHeader === "string" ? ctHeader : "";
         if (status >= 300 && status < 400) {
-          res.resume();
+          res.destroy();
           if (!settled) {
             settled = true;
             resolve({ status, location, contentType, body: "" });
@@ -388,9 +420,9 @@ function pinnedGetRequest(target: ResolvedSafeTarget): Promise<{
         if (
           status < 200 ||
           status >= 300 ||
-          !/(?:text\/html|text\/plain|application\/json|application\/xml|xhtml)/i.test(contentType)
+          !/(?:text\/html|text\/plain|text\/csv|application\/json|application\/xml|xhtml)/i.test(contentType)
         ) {
-          res.resume();
+          res.destroy();
           if (!settled) {
             settled = true;
             resolve({ status, location: null, contentType, body: "" });
@@ -399,24 +431,41 @@ function pinnedGetRequest(target: ResolvedSafeTarget): Promise<{
         }
         const chunks: Buffer[] = [];
         let total = 0;
+        let truncated = false;
         let ended = false;
         const doneBody = () => {
           if (ended || settled) return;
           ended = true;
           settled = true;
-          resolve({ status, location: null, contentType, body: Buffer.concat(chunks).toString("utf8") });
+          resolve({
+            status,
+            location: null,
+            contentType,
+            body: Buffer.concat(chunks).toString("utf8"),
+            truncated,
+          });
         };
         res.on("data", (chunk: Buffer) => {
           if (ended) return;
-          const remain = DEFAULT_MAX_BODY_BYTES - total;
+          const remain = maxBodyBytes - total;
           if (remain <= 0) {
+            truncated = true;
             res.destroy();
             doneBody();
             return;
           }
-          chunks.push(chunk.byteLength > remain ? chunk.subarray(0, remain) : chunk);
-          total += Math.min(chunk.byteLength, remain);
-          if (total >= DEFAULT_MAX_BODY_BYTES) {
+          if (chunk.byteLength > remain) {
+            truncated = true;
+            chunks.push(chunk.subarray(0, remain));
+            total += remain;
+            res.destroy();
+            doneBody();
+            return;
+          }
+          chunks.push(chunk);
+          total += chunk.byteLength;
+          if (total >= maxBodyBytes) {
+            truncated = true;
             res.destroy();
             doneBody();
           }

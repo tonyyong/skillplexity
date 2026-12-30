@@ -23,6 +23,7 @@
     "audit-db": "tsx src/pipeline/audit-db.ts",
     "bench:search": "tsx src/pipeline/bench-search.ts",
     "canary-links": "tsx src/pipeline/canary-links.ts",
+    "verify-interfaces": "tsx src/pipeline/verify-interfaces.ts",
     "test:corpus": "tsx src/pipeline/verify-corpus.ts",
     "test:e2e": "tsx src/pipeline/e2e-browser.ts",
     "takedown": "tsx src/pipeline/takedown.ts",

@@ -181,6 +181,7 @@ npm run audit-db          # 全库 SQLite 完整性不变量门禁
 npm run bench:search      # 搜索质量与延迟基准测试
 npm run test:corpus       # 真实库分层 REST + MCP + CLI 回归矩阵
 npm run sync-interfaces   # 重算 SQLite 接口表与依赖 Rollup（支持 --config、--embed）
+npm run verify-interfaces # 定期复核接口可达性与升降级状态机（支持 --dry-run、--stale-days）
 ```
 
 ```text

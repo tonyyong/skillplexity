@@ -2,6 +2,9 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   discoverUnmatchedInterfaces,
+  extractSameRootJsonDocsUrl,
+  fetchSafeOfficialDoc,
+  isAllowedJsonDocsHost,
   isPublicIpAddress,
   selectDiscoveryCandidates,
 } from "../../src/core/interface-discovery.js";
@@ -304,5 +307,240 @@ describe("daily unmatched interface auto-discovery", () => {
     expect(report.discovered.map((d) => d.interfaceId)).toEqual(["agentii"]);
     expect(report.rejected).toEqual([]);
     db.close();
+  });
+
+  it("extracts safe exact-host or explicitly allowed JSON greeting docs links and rejects unsafe payloads", () => {
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ message: "Agentii Data API", docs: "https://agentii.ai/docs", health: "/v1/health" }),
+        "application/json; charset=utf-8",
+        "https://api.agentii.ai/",
+        new Set(["agentii.ai"]),
+      ),
+    ).toBe("https://agentii.ai/docs");
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ message: "Agentii Data API", docs: "https://agentii.ai/docs" }),
+        "application/json; charset=utf-8",
+        "https://api.agentii.ai/",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ documentation_url: "/api-docs" }),
+        "application/json",
+        "https://api.example.io/",
+      ),
+    ).toBe("https://api.example.io/api-docs");
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ docs: "https://evil.example.org/docs" }),
+        "application/json",
+        "https://api.agentii.ai/",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ docs: "https://user:pass@api.agentii.ai/docs" }),
+        "application/json",
+        "https://api.agentii.ai/",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ docs: "https://api.agentii.ai:8443/docs" }),
+        "application/json",
+        "https://api.agentii.ai/",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ docs: "javascript:alert(1)" }),
+        "application/json",
+        "https://api.agentii.ai/",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ docs: "https://api.agentii.ai/docs" }),
+        "text/html",
+        "https://api.agentii.ai/",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractSameRootJsonDocsUrl(
+        JSON.stringify({ docs: "https://api.agentii.ai/docs", pad: "x".repeat(4200) }),
+        "application/json",
+        "https://api.agentii.ai/",
+      ),
+    ).toBeNull();
+
+    expect(isAllowedJsonDocsHost("api.agentii.ai", "api.agentii.ai")).toBe(true);
+    expect(isAllowedJsonDocsHost("docs.agentii.ai", "api.agentii.ai")).toBe(false);
+    expect(isAllowedJsonDocsHost("docs.agentii.ai", "api.agentii.ai", new Set(["docs.agentii.ai"]))).toBe(true);
+    expect(isAllowedJsonDocsHost("docs.eu.org", "api.eu.org")).toBe(false);
+    expect(isAllowedJsonDocsHost("beta.co.nz", "alpha.co.nz")).toBe(false);
+    expect(isAllowedJsonDocsHost("tenant-b.github.io", "tenant-a.github.io")).toBe(false);
+    expect(isAllowedJsonDocsHost("beta.region.run.app", "alpha.region.run.app")).toBe(false);
+    expect(isAllowedJsonDocsHost("tenant-b.appspot.com", "tenant-a.appspot.com")).toBe(false);
+    expect(isAllowedJsonDocsHost("my-app.region.run.app", "my-app.region.run.app")).toBe(true);
+  });
+
+  it("enforces pre-DNS host checks on redirects, one-hop limit, and fallback in fetchSafeOfficialDoc", async () => {
+    const lookedUp: string[] = [];
+    const resolveTarget = (rawUrl: string) => {
+      lookedUp.push(rawUrl);
+      return Promise.resolve({ url: new URL(rawUrl), address: "93.184.216.34", family: 4 as const });
+    };
+
+    const followed = await fetchSafeOfficialDoc(["https://api.agentii.ai/"], {
+      resolveTarget,
+      request: (target) => {
+        if (target.url.href === "https://api.agentii.ai/") {
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Agentii API", docs: "/docs" }),
+          });
+        }
+        return Promise.resolve({
+          status: 200,
+          location: null,
+          contentType: "text/html",
+          body: "<html><title>Agentii Docs</title><body>Official financial filings API documentation covering endpoints, schemas, and auth.</body></html>",
+        });
+      },
+    });
+    expect(followed?.url).toBe("https://api.agentii.ai/docs");
+    expect(followed?.title).toBe("Agentii Docs");
+
+    lookedUp.length = 0;
+    const crossRedirectFallback = await fetchSafeOfficialDoc(["https://api.agentii.ai/"], {
+      resolveTarget,
+      request: (target) => {
+        if (target.url.href === "https://api.agentii.ai/") {
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            body: JSON.stringify({
+              message: "Agentii Data API serving financial market quotes and institutional filings across US equities.",
+              docs: "/docs",
+            }),
+          });
+        }
+        return Promise.resolve({
+          status: 302,
+          location: "https://evil.example.org/phish",
+          contentType: "text/html",
+          body: "",
+        });
+      },
+    });
+    expect(lookedUp).not.toContain("https://evil.example.org/phish");
+    expect(crossRedirectFallback?.url).toBe("https://api.agentii.ai/");
+
+    const noSecondHop = await fetchSafeOfficialDoc(["https://api.agentii.ai/"], {
+      resolveTarget,
+      request: (target) => {
+        if (target.url.href === "https://api.agentii.ai/") {
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Root", docs: "/step1" }),
+          });
+        }
+        if (target.url.href === "https://api.agentii.ai/step1") {
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            body: JSON.stringify({
+              description: "First hop JSON response with enough descriptive text about financial endpoints to satisfy minimum length.",
+              docs: "/step2",
+            }),
+          });
+        }
+        throw new Error(`unexpected second hop to ${target.url.href}`);
+      },
+    });
+    expect(noSecondHop?.url).toBe("https://api.agentii.ai/step1");
+
+    const emptyFallback = await fetchSafeOfficialDoc(["https://api.agentii.ai/"], {
+      resolveTarget,
+      request: (target) => {
+        if (target.url.href === "https://api.agentii.ai/") {
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Tiny", docs: "/empty" }),
+          });
+        }
+        return Promise.resolve({
+          status: 200,
+          location: null,
+          contentType: "text/html",
+          body: "<html><body>hi</body></html>",
+        });
+      },
+    });
+    expect(emptyFallback).toBeNull();
+
+    lookedUp.length = 0;
+    const euOrgRedirectBlocked = await fetchSafeOfficialDoc(["https://api.eu.org/"], {
+      resolveTarget,
+      request: (target) => {
+        if (target.url.href === "https://api.eu.org/") {
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Tiny", docs: "/docs" }),
+          });
+        }
+        return Promise.resolve({
+          status: 302,
+          location: "https://docs.eu.org/docs",
+          contentType: "text/html",
+          body: "",
+        });
+      },
+    });
+    expect(euOrgRedirectBlocked).toBeNull();
+    expect(lookedUp).not.toContain("https://docs.eu.org/docs");
+
+    lookedUp.length = 0;
+    const runAppRedirectBlocked = await fetchSafeOfficialDoc(["https://alpha.region.run.app/"], {
+      resolveTarget,
+      request: (target) => {
+        if (target.url.href === "https://alpha.region.run.app/") {
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Alpha", docs: "/docs" }),
+          });
+        }
+        return Promise.resolve({
+          status: 302,
+          location: "https://beta.region.run.app/docs",
+          contentType: "text/html",
+          body: "",
+        });
+      },
+    });
+    expect(runAppRedirectBlocked).toBeNull();
+    expect(lookedUp).not.toContain("https://beta.region.run.app/docs");
   });
 });

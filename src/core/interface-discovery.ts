@@ -33,7 +33,18 @@ const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
 const DEFAULT_MAX_REDIRECTS = 3;
 const DEFAULT_MAX_DOC_CHARS = 12_000;
 const MIN_VISIBLE_DOC_CHARS = 80;
+const MAX_JSON_GREETING_BYTES = 4_096;
 const FETCH_USER_AGENT = "SkillplexityBot/1.0 (+https://skillplexity.com/)";
+const JSON_DOCS_KEYS = [
+  "docs",
+  "docs_url",
+  "docsUrl",
+  "documentation",
+  "documentation_url",
+  "documentationUrl",
+  "openapi",
+  "openapi_url",
+] as const;
 
 const NOISE_CLUE_RE =
   /\b(?:version check|local skills?|clawhub|skillhub|skills\.sh|localhost|127\.0\.0\.1|example\.(?:com|org|net)|openai|anthropic|claude|gemini|deepseek|openrouter|moonshot|zhipu|dashscope|siliconflow|telegram|discord|slack|notion|feishu|dingtalk|wechat|wecom|smtp|gmail|postgres|mysql|redis|mongodb|sqlite|docker|kubernetes|terraform|vercel|netlify|github\.com|gitlab\.com|npm|pypi)\b/i;
@@ -426,42 +437,160 @@ function pinnedGetRequest(target: ResolvedSafeTarget): Promise<{
   });
 }
 
-export async function fetchSafeOfficialDoc(urls: readonly string[]): Promise<FetchedOfficialDoc | null> {
-  for (const initialUrl of urls) {
-    let currentUrl = initialUrl;
-    for (let hop = 0; hop <= DEFAULT_MAX_REDIRECTS; hop += 1) {
-      const target = await resolveSafePublicTarget(currentUrl);
-      if (!target) break;
-      let res: Awaited<ReturnType<typeof pinnedGetRequest>>;
-      try {
-        res = await pinnedGetRequest(target);
-      } catch {
-        break;
-      }
+function normalizeHost(host: string): string {
+  return host.toLowerCase().replace(/\.+$/, "");
+}
 
-      if (res.status >= 300 && res.status < 400) {
-        if (!res.location || hop === DEFAULT_MAX_REDIRECTS) break;
-        try {
-          currentUrl = new URL(res.location, target.url.href).href;
-        } catch {
-          break;
-        }
-        continue;
-      }
+export function isAllowedJsonDocsHost(
+  candidateHost: string,
+  sourceHost: string,
+  allowedDocsHosts?: ReadonlySet<string>,
+): boolean {
+  const cand = normalizeHost(candidateHost);
+  const src = normalizeHost(sourceHost);
+  if (!cand || !src) return false;
+  if (cand === src) return true;
+  if (allowedDocsHosts && allowedDocsHosts.has(cand)) return true;
+  return false;
+}
 
-      if (res.status < 200 || res.status >= 300 || !res.body) break;
-      const { title, text } = stripHtmlToReadableText(res.body, res.contentType);
-      if (text.length >= MIN_VISIBLE_DOC_CHARS) {
-        return {
-          url: target.url.href,
-          status: res.status,
-          contentType: res.contentType,
-          title,
-          text,
-        };
-      }
-      break;
+export function extractSameRootJsonDocsUrl(
+  rawBody: string,
+  contentType: string,
+  sourceUrl: string,
+  allowedDocsHosts?: ReadonlySet<string>,
+): string | null {
+  if (!/application\/json/i.test(contentType)) return null;
+  if (!rawBody || Buffer.byteLength(rawBody, "utf8") > MAX_JSON_GREETING_BYTES) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  let sourceParsed: URL;
+  try {
+    sourceParsed = new URL(sourceUrl);
+  } catch {
+    return null;
+  }
+  const sourceHost = normalizeHost(sourceParsed.hostname);
+  const sourceRoot = getRootDomain(sourceHost);
+  if (!sourceRoot || EXCLUDED_ROOT_DOMAINS.has(sourceRoot)) return null;
+  for (const key of JSON_DOCS_KEYS) {
+    const val = record[key];
+    if (typeof val !== "string" || !val.trim()) continue;
+    try {
+      const candidate = new URL(val.trim(), sourceParsed.href);
+      if (candidate.protocol !== "https:" && candidate.protocol !== "http:") continue;
+      if (candidate.username || candidate.password) continue;
+      if (candidate.port && candidate.port !== "80" && candidate.port !== "443") continue;
+      if (!isAllowedJsonDocsHost(candidate.hostname, sourceHost, allowedDocsHosts)) continue;
+      if (candidate.href === sourceParsed.href) continue;
+      return candidate.href;
+    } catch {
+      continue;
     }
+  }
+  return null;
+}
+
+export interface SafeDocFetchDeps {
+  resolveTarget?: (rawUrl: string) => Promise<ResolvedSafeTarget | null>;
+  request?: typeof pinnedGetRequest;
+  allowedDocsHosts?: ReadonlySet<string>;
+}
+
+async function fetchSingleSafeDoc(
+  initialUrl: string,
+  opts: { allowJsonDocsHop: boolean; requiredSourceHost: string | null },
+  deps: SafeDocFetchDeps = {},
+): Promise<FetchedOfficialDoc | null> {
+  const resolveTarget = deps.resolveTarget ?? resolveSafePublicTarget;
+  const request = deps.request ?? pinnedGetRequest;
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= DEFAULT_MAX_REDIRECTS; hop += 1) {
+    if (opts.requiredSourceHost) {
+      let preParsed: URL;
+      try {
+        preParsed = new URL(currentUrl);
+      } catch {
+        return null;
+      }
+      if (!isAllowedJsonDocsHost(preParsed.hostname, opts.requiredSourceHost, deps.allowedDocsHosts)) {
+        return null;
+      }
+    }
+    const target = await resolveTarget(currentUrl);
+    if (!target) return null;
+    let res: Awaited<ReturnType<typeof pinnedGetRequest>>;
+    try {
+      res = await request(target);
+    } catch {
+      return null;
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      if (!res.location || hop === DEFAULT_MAX_REDIRECTS) return null;
+      try {
+        currentUrl = new URL(res.location, target.url.href).href;
+      } catch {
+        return null;
+      }
+      continue;
+    }
+
+    if (res.status < 200 || res.status >= 300 || !res.body) return null;
+    if (opts.allowJsonDocsHop) {
+      const jsonDocsUrl = extractSameRootJsonDocsUrl(
+        res.body,
+        res.contentType,
+        target.url.href,
+        deps.allowedDocsHosts,
+      );
+      if (jsonDocsUrl) {
+        const followed = await fetchSingleSafeDoc(
+          jsonDocsUrl,
+          {
+            allowJsonDocsHop: false,
+            requiredSourceHost: normalizeHost(target.url.hostname),
+          },
+          deps,
+        );
+        if (followed) return followed;
+      }
+    }
+    const { title, text } = stripHtmlToReadableText(res.body, res.contentType);
+    if (text.length >= MIN_VISIBLE_DOC_CHARS) {
+      return {
+        url: target.url.href,
+        status: res.status,
+        contentType: res.contentType,
+        title,
+        text,
+      };
+    }
+    return null;
+  }
+  return null;
+}
+
+export async function fetchSafeOfficialDoc(
+  urls: readonly string[],
+  deps: SafeDocFetchDeps = {},
+): Promise<FetchedOfficialDoc | null> {
+  for (const initialUrl of urls) {
+    const doc = await fetchSingleSafeDoc(
+      initialUrl,
+      {
+        allowJsonDocsHop: true,
+        requiredSourceHost: null,
+      },
+      deps,
+    );
+    if (doc) return doc;
   }
   return null;
 }

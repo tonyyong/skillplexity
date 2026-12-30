@@ -166,7 +166,24 @@ const NOISY_MCP_WORDS = new Set([
 const GENERIC_PLACEHOLDER_DOCS_RE =
   /^https?:\/\/(?:www\.)?(?:modelcontextprotocol\.io|github\.com|pypi\.org|npmjs\.com|example\.com)\/?$/i;
 
-const CANONICAL_INTERFACE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const CANONICAL_INTERFACE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const DISALLOWED_ID_PATTERN_RE = /^(sdk|mcp):|-v\d+(-api)?$|-api$/;
+
+export function isCanonicalInterfaceId(id: string): boolean {
+  return CANONICAL_INTERFACE_ID_RE.test(id) && !DISALLOWED_ID_PATTERN_RE.test(id);
+}
+
+export function canonicalizeInterfaceId(raw: string): string {
+  let id = (raw || "").trim().toLowerCase();
+  id = id.replace(/^(?:sdk|mcp):/i, "");
+  id = id.replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+  let prev = "";
+  while (id !== prev) {
+    prev = id;
+    id = id.replace(/(?:-v\d+(?:-api)?|-api)$/i, "").replace(/-+$/g, "");
+  }
+  return id;
+}
 
 function isValidHttpDocsUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -3114,7 +3131,7 @@ export function auditInterfaceCatalogDb(db: DatabaseSync): InterfaceAuditCheck[]
   }
 
   for (const r of rows) {
-    if (!CANONICAL_INTERFACE_ID_RE.test(r.interface_id) || /^(sdk|mcp):|-v\d+(-api)?$|-api$/.test(r.interface_id)) {
+    if (!isCanonicalInterfaceId(r.interface_id)) {
       badId.push({ interface_id: r.interface_id });
     }
     let scopeValidJson = true;

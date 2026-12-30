@@ -19,6 +19,7 @@ import { parseStringArray } from "./schema-v4.js";
 export type InterfaceProbeErrorClass =
   | "ok_live_json"
   | "ok_auth_gate_401"
+  | "ok_method_not_allowed_405"
   | "ok_html_docs"
   | "waf_403"
   | "rate_limit_429"
@@ -108,6 +109,7 @@ const DEPRECATE_STRONG_DEAD_STREAK = 4;
 const SUCCESS_CLASSES = new Set<InterfaceProbeErrorClass>([
   "ok_live_json",
   "ok_auth_gate_401",
+  "ok_method_not_allowed_405",
   "ok_html_docs",
 ]);
 
@@ -122,8 +124,9 @@ const FAILURE_CLASSES = new Set<InterfaceProbeErrorClass>([
 const STRONG_DEAD_CLASSES = new Set<InterfaceProbeErrorClass>(["not_found_404_410", "nxdomain"]);
 
 const CLASS_PRIORITY: Record<InterfaceProbeErrorClass, number> = {
-  ok_live_json: 12,
-  ok_auth_gate_401: 11,
+  ok_live_json: 13,
+  ok_auth_gate_401: 12,
+  ok_method_not_allowed_405: 11,
   ok_html_docs: 10,
   waf_403: 9,
   rate_limit_429: 8,
@@ -214,8 +217,12 @@ export function buildInterfaceProbeUrls(row: Pick<VerifiableInterfaceRow, "docs_
   return urls.slice(0, 3);
 }
 
-function isErrorOnlyJsonPayload(body: string, contentType: string, truncated: boolean): boolean {
-  if (!/application\/json/i.test(contentType)) return false;
+function extractMediaType(contentType: string): string {
+  return contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
+function isErrorOnlyJsonPayload(body: string, mediaType: string, truncated: boolean): boolean {
+  if (mediaType !== "application/json") return false;
   if (truncated) {
     const lead = body.trimStart();
     if (!lead.startsWith("{") && !lead.startsWith("[")) return true;
@@ -242,15 +249,29 @@ export function classifyHttpProbeResult(
   bodyLength: number,
   bodySample = "",
   bodyTruncated = false,
+  opts: { isBaseHostProbe?: boolean; allowHeader?: string | null } = {},
 ): InterfaceProbeErrorClass {
+  const mediaType = extractMediaType(contentType);
   if (status === 401 || status === 407) return "ok_auth_gate_401";
+  if (status === 405) {
+    const allowsPost = (opts.allowHeader ?? "")
+      .split(",")
+      .some((token) => token.trim().toUpperCase() === "POST");
+    if (opts.isBaseHostProbe === true && allowsPost) {
+      return "ok_method_not_allowed_405";
+    }
+    return "network_err";
+  }
   if (status === 403) return "waf_403";
   if (status === 429) return "rate_limit_429";
   if (status === 404 || status === 410) return "not_found_404_410";
   if (status >= 500 || status === 408) return "timeout_5xx";
   if (status >= 200 && status < 300) {
-    if (/application\/json|application\/xml|text\/csv/i.test(contentType) && bodyLength > 0) {
-      if (bodySample && isErrorOnlyJsonPayload(bodySample, contentType, bodyTruncated)) {
+    if (
+      (mediaType === "application/json" || mediaType === "application/xml" || mediaType === "text/csv") &&
+      bodyLength > 0
+    ) {
+      if (bodySample && isErrorOnlyJsonPayload(bodySample, mediaType, bodyTruncated)) {
         return "network_err";
       }
       return "ok_live_json";
@@ -338,6 +359,10 @@ export function computeNextVerificationStatus(input: {
         target = "l2_endpoint_reachable";
       }
     } else if (probeClass === "ok_auth_gate_401") {
+      if (prevStatus === "l0_unreachable" || prevStatus === "l1_docs_reachable" || prevStatus === "deprecated") {
+        target = "l2_endpoint_reachable";
+      }
+    } else if (probeClass === "ok_method_not_allowed_405" && allowLivePromote) {
       if (prevStatus === "l0_unreachable" || prevStatus === "l1_docs_reachable" || prevStatus === "deprecated") {
         target = "l2_endpoint_reachable";
       }
@@ -499,6 +524,7 @@ async function probeSingleUrl(
       res.body.length,
       res.body,
       Boolean(res.truncated),
+      { isBaseHostProbe, allowHeader: res.allow },
     );
     return {
       probeUrl: safeUrl,

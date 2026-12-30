@@ -5,7 +5,12 @@ import {
   isPublicIpAddress,
   selectDiscoveryCandidates,
 } from "../../src/core/interface-discovery.js";
-import { syncInterfacesCatalogToDb, type InterfaceCatalogEntry } from "../../src/core/interface-catalog.js";
+import {
+  canonicalizeInterfaceId,
+  isCanonicalInterfaceId,
+  syncInterfacesCatalogToDb,
+  type InterfaceCatalogEntry,
+} from "../../src/core/interface-catalog.js";
 import { initV4Schema } from "../../src/core/schema-v4.js";
 import { l2Normalize, type GeminiV3Client } from "../../src/core/gemini-client.js";
 
@@ -236,6 +241,68 @@ describe("daily unmatched interface auto-discovery", () => {
     expect(row.docs_url).toBe("https://mcp.revert.finance/");
     expect(JSON.parse(row.base_hosts)).toEqual(["mcp.revert.finance"]);
     expect(row.embedding).toBeInstanceOf(Uint8Array);
+    db.close();
+  });
+
+  it("canonicalizes suffixed and prefixed interface_ids before auditInterfaceCatalogDb", async () => {
+    expect(canonicalizeInterfaceId("agentii-api")).toBe("agentii");
+    expect(canonicalizeInterfaceId("analyzer-finance-v2-api")).toBe("analyzer-finance");
+    expect(canonicalizeInterfaceId("mcp:bitmart-v1")).toBe("bitmart");
+    expect(canonicalizeInterfaceId("blave--api")).toBe("blave");
+    expect(isCanonicalInterfaceId("agentii-api")).toBe(false);
+    expect(isCanonicalInterfaceId("agentii")).toBe(true);
+
+    const db = new DatabaseSync(":memory:");
+    initV4Schema(db);
+    syncInterfacesCatalogToDb(db, [makeBaseInterface()], { generatedAt: "2026-12-28T00:00:00Z" });
+    const mockGemini = {
+      extractStructuredJson: () =>
+        Promise.resolve({
+          data: {
+            accept: true,
+            rejectReason: "",
+            interface_id: "agentii-v2-api",
+            name: "Agentii Data Plane",
+            provider: "Agentii",
+            kind: "rest_api",
+            official_status: "official",
+            side_effect_class: "read_only_data",
+            access_tier: "free_with_key",
+            auth_type: "api_key",
+            purpose: "Financial market data API serving real-time and historical pricing for AI agents.",
+            datasets_by_tier: { free_with_key: ["equities_eod"] },
+            markets: ["US"],
+            asset_classes: ["stock"],
+            base_hosts: ["api.agentii.example"],
+            docs_url: "https://api.agentii.example/",
+          },
+          latencyMs: 5,
+          usage: { total_input_tokens: 40, total_output_tokens: 20 },
+        }),
+      batchEmbedTexts: (texts: readonly string[]) =>
+        Promise.resolve(texts.map(() => l2Normalize(new Array<number>(768).fill(1)))),
+    } as unknown as GeminiV3Client;
+
+    const report = await discoverUnmatchedInterfaces(
+      db,
+      new Map<string, number>([["agentii data plane (api.agentii.example)", 5]]),
+      {
+        runDate: "2026-12-30",
+        provider: "gemini",
+        geminiClient: mockGemini,
+        fetchDoc: () =>
+          Promise.resolve({
+            url: "https://api.agentii.example/",
+            status: 200,
+            contentType: "text/html",
+            title: "Agentii API",
+            text: "Official Agentii financial market data API documentation covering equities, pricing, and authentication.",
+          }),
+      },
+    );
+
+    expect(report.discovered.map((d) => d.interfaceId)).toEqual(["agentii"]);
+    expect(report.rejected).toEqual([]);
     db.close();
   });
 });

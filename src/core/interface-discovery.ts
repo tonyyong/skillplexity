@@ -5,6 +5,7 @@ import * as net from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import {
   auditInterfaceCatalogDb,
+  canonicalizeInterfaceId,
   embedInterfacesInDb,
   EXCLUDED_ROOT_DOMAINS,
   getRootDomain,
@@ -15,6 +16,7 @@ import {
   INTERFACE_KINDS,
   INTERFACE_OFFICIAL_STATUSES,
   INTERFACE_SIDE_EFFECT_CLASSES,
+  isCanonicalInterfaceId,
   normalizeInterfaceCatalogEntry,
   syncInterfacesCatalogToDb,
   type InterfaceCatalogEntry,
@@ -37,7 +39,6 @@ const NOISE_CLUE_RE =
   /\b(?:version check|local skills?|clawhub|skillhub|skills\.sh|localhost|127\.0\.0\.1|example\.(?:com|org|net)|openai|anthropic|claude|gemini|deepseek|openrouter|moonshot|zhipu|dashscope|siliconflow|telegram|discord|slack|notion|feishu|dingtalk|wechat|wecom|smtp|gmail|postgres|mysql|redis|mongodb|sqlite|docker|kubernetes|terraform|vercel|netlify|github\.com|gitlab\.com|npm|pypi)\b/i;
 
 const HOST_IN_LABEL_RE = /\(([a-z0-9][a-z0-9.-]*\.[a-z]{2,})\)|\b([a-z0-9][a-z0-9-]*\.(?:[a-z0-9-]+\.)*[a-z]{2,})\b/i;
-const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const VALID_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -46,7 +47,7 @@ You receive ONE unmatched clue label from an investment AI skill and the fetched
 
 Return ONLY a single JSON object (no markdown fences, no commentary) with these exact keys:
 - accept (boolean), rejectReason (string; "" when accepted)
-- interface_id (string: concise lowercase kebab-case slug, e.g. "revert-finance", "aave-mcp")
+- interface_id (string: concise lowercase kebab-case slug without trailing "-api" or "-v1" suffixes and without "sdk:"/"mcp:" prefixes, e.g. "revert-finance", "aave-mcp", "agentii")
 - name (string, pure English ASCII), provider (string, pure English ASCII), aliases (string[])
 - kind: one of [${INTERFACE_KINDS.join(", ")}]
 - official_status: one of [${INTERFACE_OFFICIAL_STATUSES.join(", ")}]
@@ -701,8 +702,8 @@ function buildValidatedEntry(
         : "rejected_by_verifier";
     return { ok: false, reason };
   }
-  const rawId = typeof raw.interface_id === "string" ? raw.interface_id.trim().toLowerCase() : "";
-  if (!SAFE_ID_RE.test(rawId)) return { ok: false, reason: "invalid_interface_id" };
+  const rawId = canonicalizeInterfaceId(typeof raw.interface_id === "string" ? raw.interface_id : "");
+  if (rawId.length < 2 || !isCanonicalInterfaceId(rawId)) return { ok: false, reason: "invalid_interface_id" };
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   const provider = typeof raw.provider === "string" ? raw.provider.trim() : name;
   const purpose = typeof raw.purpose === "string" ? raw.purpose.trim() : "";

@@ -6,6 +6,7 @@ import {
   computeInterfaceProbeKey,
   computeNextVerificationStatus,
   ensureInterfaceCheckLogsTable,
+  probeInterfaceUrls,
   sanitizeProbeUrlForLog,
   verifyInterfacesInDb,
 } from "../../src/core/interface-verifier.js";
@@ -51,8 +52,30 @@ describe("weekly interface re-verifier", () => {
     expect(classifyHttpProbeResult(200, "application/json", 30, JSON.stringify({ error: "unauthorized" }))).toBe("network_err");
     expect(classifyHttpProbeResult(200, "application/json", 20, JSON.stringify({ success: false }))).toBe("network_err");
     expect(classifyHttpProbeResult(200, "text/html", 500)).toBe("ok_html_docs");
+    expect(classifyHttpProbeResult(200, "text/markdown; charset=UTF-8", 240, "# API Docs")).toBe("ok_html_docs");
+    expect(classifyHttpProbeResult(200, 'text/markdown; profile="application/xml"', 240, "# API Docs")).toBe(
+      "ok_html_docs",
+    );
     expect(classifyHttpProbeResult(200, "text/html", 0)).toBe("timeout_5xx");
     expect(classifyHttpProbeResult(401, "application/json", 20)).toBe("ok_auth_gate_401");
+    expect(
+      classifyHttpProbeResult(405, "application/json", 0, "", false, {
+        isBaseHostProbe: true,
+        allowHeader: "POST",
+      }),
+    ).toBe("ok_method_not_allowed_405");
+    expect(
+      classifyHttpProbeResult(405, "text/html", 0, "", false, {
+        isBaseHostProbe: false,
+        allowHeader: "POST",
+      }),
+    ).toBe("network_err");
+    expect(
+      classifyHttpProbeResult(405, "text/html", 0, "", false, {
+        isBaseHostProbe: true,
+        allowHeader: "HEAD",
+      }),
+    ).toBe("network_err");
     expect(classifyHttpProbeResult(403, "text/html", 200)).toBe("waf_403");
     expect(classifyHttpProbeResult(429, "application/json", 20)).toBe("rate_limit_429");
     expect(classifyHttpProbeResult(404, "text/html", 20)).toBe("not_found_404_410");
@@ -101,6 +124,29 @@ describe("weekly interface re-verifier", () => {
       recentLogs: [],
     });
     expect(upPaid.nextStatus).toBe("l2_endpoint_reachable");
+
+    const upMethodNotAllowed = computeNextVerificationStatus({
+      prevStatus: "l1_docs_reachable",
+      accessTier: "free",
+      authType: "none",
+      probeClass: "ok_method_not_allowed_405",
+      checkedAt: "2026-12-30T00:00:00Z",
+      isBaseHostProbe: true,
+      recentLogs: [],
+    });
+    expect(upMethodNotAllowed.nextStatus).toBe("l2_endpoint_reachable");
+    expect(upMethodNotAllowed.updateLastVerified).toBe(true);
+
+    const offHost405Hold = computeNextVerificationStatus({
+      prevStatus: "l0_unreachable",
+      accessTier: "free",
+      authType: "none",
+      probeClass: "ok_method_not_allowed_405",
+      checkedAt: "2026-12-30T00:00:00Z",
+      isBaseHostProbe: false,
+      recentLogs: [],
+    });
+    expect(offHost405Hold.nextStatus).toBe("l0_unreachable");
 
     const wafHold = computeNextVerificationStatus({
       prevStatus: "l3_live_verified",
@@ -509,5 +555,37 @@ describe("weekly interface re-verifier", () => {
     expect(report.checked).toBe(1);
     expect(report.upgraded.map((u) => u.interfaceId)).toEqual(["legacy-one"]);
     db.close();
+  });
+
+  it("does not short-circuit on base-host POST 405 so subsequent live JSON fallback still wins", async () => {
+    const out = await probeInterfaceUrls(
+      ["https://mcp.example.com/mcp", "https://api.example.com/health"],
+      5_000,
+      {
+        resolveTarget: (rawUrl) =>
+          Promise.resolve({ ok: true, target: { url: new URL(rawUrl), address: "93.184.216.34", family: 4 } }),
+        request: (target) => {
+          if (target.url.href === "https://mcp.example.com/mcp") {
+            return Promise.resolve({
+              status: 405,
+              location: null,
+              contentType: "text/plain; charset=utf-8",
+              allow: "POST",
+              body: "Method Not Allowed",
+            });
+          }
+          return Promise.resolve({
+            status: 200,
+            location: null,
+            contentType: "application/json",
+            allow: null,
+            body: JSON.stringify({ status: "ok", items: [1] }),
+          });
+        },
+      },
+      ["mcp.example.com", "api.example.com"],
+    );
+    expect(out.errorClass).toBe("ok_live_json");
+    expect(out.probeUrl).toBe("https://api.example.com/health");
   });
 });

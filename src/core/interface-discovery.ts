@@ -371,6 +371,7 @@ export function pinnedGetRequest(
   status: number;
   location: string | null;
   contentType: string;
+  allow?: string | null;
   body: string;
   truncated?: boolean;
 }> {
@@ -391,7 +392,7 @@ export function pinnedGetRequest(
         agent: false,
         headers: {
           "User-Agent": FETCH_USER_AGENT,
-          Accept: "text/html,application/xhtml+xml,text/plain,text/csv,application/json;q=0.8",
+          Accept: "text/html,application/xhtml+xml,text/plain,text/markdown,text/csv,application/json;q=0.8",
           Connection: "close",
         },
         lookup: (_hostname, lookupOpts, cb) => {
@@ -409,23 +410,28 @@ export function pinnedGetRequest(
         const location = typeof locHeader === "string" ? locHeader : null;
         const ctHeader = res.headers["content-type"];
         const contentType = typeof ctHeader === "string" ? ctHeader : "";
+        const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+        const allowRaw = res.headers.allow;
+        const allow = typeof allowRaw === "string" ? allowRaw : null;
         if (status >= 300 && status < 400) {
           res.destroy();
           if (!settled) {
             settled = true;
-            resolve({ status, location, contentType, body: "" });
+            resolve({ status, location, contentType, allow, body: "" });
           }
           return;
         }
         if (
           status < 200 ||
           status >= 300 ||
-          !/(?:text\/html|text\/plain|text\/csv|application\/json|application\/xml|xhtml)/i.test(contentType)
+          !/^(?:text\/html|text\/plain|text\/(?:x-)?markdown|text\/csv|application\/json|application\/xml|application\/xhtml\+xml)$/.test(
+            mediaType,
+          )
         ) {
           res.destroy();
           if (!settled) {
             settled = true;
-            resolve({ status, location: null, contentType, body: "" });
+            resolve({ status, location: null, contentType, allow, body: "" });
           }
           return;
         }
@@ -441,6 +447,7 @@ export function pinnedGetRequest(
             status,
             location: null,
             contentType,
+            allow,
             body: Buffer.concat(chunks).toString("utf8"),
             truncated,
           });

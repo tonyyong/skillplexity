@@ -1,10 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
+  buildKnownInterfaceLookup,
   discoverUnmatchedInterfaces,
   extractSameRootJsonDocsUrl,
   fetchSafeOfficialDoc,
   isAllowedJsonDocsHost,
+  isKnownInterfaceClue,
   isPublicIpAddress,
   selectDiscoveryCandidates,
 } from "../../src/core/interface-discovery.js";
@@ -542,5 +544,117 @@ describe("daily unmatched interface auto-discovery", () => {
     });
     expect(runAppRedirectBlocked).toBeNull();
     expect(lookedUp).not.toContain("https://beta.region.run.app/docs");
+  });
+
+  it("deduplicates known interface clues for unmatchedTop and clamps probeEntry upgrades safely", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      initV4Schema(db);
+      syncInterfacesCatalogToDb(
+        db,
+        [
+          makeBaseInterface({
+            interface_id: "okx",
+            name: "OKX Exchange API",
+            provider: "OKX",
+            aliases: ["OKX"],
+            base_hosts: ["www.okx.com", "okx.com"],
+            mcp_names: ["okx-mcp", "verify", "clawd", "real"],
+          }),
+          makeBaseInterface({
+            interface_id: "alpha-vantage",
+            name: "Alpha Vantage API",
+            provider: "Alpha Vantage",
+            aliases: ["Alpha Vantage"],
+            base_hosts: ["www.alphavantage.co"],
+            mcp_names: ["alpha-vantage"],
+          }),
+        ],
+        { generatedAt: "2026-12-31T00:00:00.000Z", pruneRemoved: true },
+      );
+
+      const okxRow = db.prepare("SELECT mcp_names FROM interfaces WHERE interface_id = 'okx'").get() as {
+        mcp_names: string;
+      };
+      expect(JSON.parse(okxRow.mcp_names)).toEqual(["okx-mcp"]);
+
+      const lookup = buildKnownInterfaceLookup(db);
+      expect(isKnownInterfaceClue("okx (www.okx.com)", lookup)).toBe(true);
+      expect(isKnownInterfaceClue("alpha vantage (mcp.alphavantage.co)", lookup)).toBe(true);
+      expect(isKnownInterfaceClue("okx (other-new-vendor.example)", lookup)).toBe(false);
+      expect(isKnownInterfaceClue("new-vendor (api.newvendor.example)", lookup)).toBe(false);
+      expect(isKnownInterfaceClue("bad (api..coingecko.com)", lookup)).toBe(false);
+      expect(
+        selectDiscoveryCandidates(db, new Map([["bad (api..coingecko.com)", 5]]), 5),
+      ).toEqual([]);
+      const tenantClues = selectDiscoveryCandidates(
+        db,
+        new Map([
+          ["alpha (alpha.region.run.app)", 2],
+          ["beta (beta.region.run.app)", 3],
+        ]),
+        5,
+      );
+      expect(tenantClues).toHaveLength(2);
+      expect(tenantClues.map((c) => c.candidateUrls)).toEqual([
+        ["https://beta.region.run.app/"],
+        ["https://alpha.region.run.app/"],
+      ]);
+
+      const geminiStub = {
+        extractStructuredJson: () =>
+          Promise.resolve({
+            data: {
+              accept: true,
+              rejectReason: "",
+              interface_id: "new-vendor",
+              name: "New Vendor API",
+              provider: "New Vendor",
+              aliases: ["New Vendor"],
+              kind: "rest_api",
+              official_status: "official",
+              side_effect_class: "read_only_data",
+              access_tier: "free_with_key",
+              auth_type: "api_key",
+              purpose: "Verified market data API.",
+              datasets_by_tier: { free_with_key: ["equities_eod"] },
+              markets: ["US"],
+              asset_classes: ["stock"],
+              base_hosts: ["api.newvendor.example"],
+              env_var_patterns: ["NEW_VENDOR_API_KEY"],
+              pip_packages: [],
+              npm_packages: [],
+              mcp_names: [],
+              free_tier_limits: "Free API key required.",
+              docs_url: "https://api.newvendor.example/docs",
+            },
+            usage: { total_input_tokens: 10, total_output_tokens: 10 },
+          }),
+        batchEmbedTexts: () => Promise.resolve([l2Normalize(Array.from({ length: 768 }, () => 0.1))]),
+      } as unknown as GeminiV3Client;
+
+      const report = await discoverUnmatchedInterfaces(
+        db,
+        new Map([["new-vendor (api.newvendor.example)", 2]]),
+        {
+          runDate: "2026-12-31",
+          provider: "gemini",
+          geminiClient: geminiStub,
+          fetchDoc: () =>
+            Promise.resolve({
+              url: "https://api.newvendor.example/docs",
+              status: 200,
+              contentType: "text/html",
+              title: "New Vendor Docs",
+              text: "Official New Vendor financial market data REST API documentation with endpoints and authentication.",
+            }),
+          probeEntry: () => Promise.resolve("l3_live_verified"),
+        },
+      );
+      expect(report.discovered.length).toBe(1);
+      expect(report.discovered[0]?.verificationStatus).toBe("l2_endpoint_reachable");
+    } finally {
+      db.close();
+    }
   });
 });

@@ -161,6 +161,17 @@ const NOISY_MCP_WORDS = new Set([
   "bot",
   "agent",
   "build-custom-mcp",
+  "its",
+  "using",
+  "checking",
+  "verify",
+  "native",
+  "corrected",
+  "real",
+  "confirm",
+  "clawd",
+  "bundled",
+  "comprehensive",
 ]);
 
 const GENERIC_PLACEHOLDER_DOCS_RE =

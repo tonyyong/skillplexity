@@ -90,7 +90,16 @@ import {
   syncInterfacesCatalogToDb,
   type InterfaceCandidateIndex,
 } from "../core/interface-catalog.js";
-import { discoverUnmatchedInterfaces, type AutoDiscoveryReport } from "../core/interface-discovery.js";
+import {
+  buildKnownInterfaceLookup,
+  discoverUnmatchedInterfaces,
+  isKnownInterfaceClue,
+  type AutoDiscoveryReport,
+} from "../core/interface-discovery.js";
+import {
+  buildInterfaceProbeUrls,
+  probeInterfaceUrls,
+} from "../core/interface-verifier.js";
 import type { PreStripSecurityEvidence } from "../crawlers/package.js";
 import { packagesDirPath, resolveStoredZipPath } from "../crawlers/package-store.js";
 import { auditV3Db } from "./audit-db.js";
@@ -2284,7 +2293,44 @@ export async function syncIncrementalObjects(opts: {
   let totalPurged = 0;
   let attachedAsVersion = 0;
   let totalRetryLater = 0;
+  let totalDeferredBackoff = 0;
   let deferredDeletedLocalZips = 0;
+  const MISSING_ARCHIVE_META_KEY = "missing_archive_retries";
+  const MISSING_ARCHIVE_BACKOFF_THRESHOLD = 3;
+  const MISSING_ARCHIVE_RECHECK_MS = 7 * 86_400_000;
+  const MISSING_ARCHIVE_MAX_AGE_MS = 90 * 86_400_000;
+  const missingArchiveRetries = new Map<string, { count: number; lastAt: string }>();
+  const runNowMs = Date.now();
+  const runNowIso = new Date(runNowMs).toISOString();
+  try {
+    const rawRetryMeta = db
+      .prepare("SELECT value FROM meta WHERE key = ?")
+      .get(MISSING_ARCHIVE_META_KEY) as { value?: string } | undefined;
+    if (rawRetryMeta?.value) {
+      const parsed = JSON.parse(rawRetryMeta.value) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [oid, val] of Object.entries(parsed as Record<string, unknown>)) {
+          if (!oid || !val || typeof val !== "object" || Array.isArray(val)) continue;
+          const cnt = (val as { count?: unknown }).count;
+          const lastAt = (val as { lastAt?: unknown }).lastAt;
+          const lastMs = typeof lastAt === "string" ? Date.parse(lastAt) : Number.NaN;
+          if (
+            typeof cnt === "number" &&
+            Number.isInteger(cnt) &&
+            cnt > 0 &&
+            cnt < 1_000_000 &&
+            typeof lastAt === "string" &&
+            Number.isFinite(lastMs) &&
+            runNowMs - lastMs <= MISSING_ARCHIVE_MAX_AGE_MS &&
+            lastMs <= runNowMs + 86_400_000
+          ) {
+            missingArchiveRetries.set(oid, { count: cnt, lastAt });
+          }
+        }
+      }
+    }
+  } catch {
+  }
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let linkedInterfacesThisRun = 0;
@@ -2326,6 +2372,7 @@ export async function syncIncrementalObjects(opts: {
     const batchAdmitted: ExtractedCandidate[] = [];
     const batchPurged: { c: Candidate; reason: string; invProb: number | null; subProb: number | null }[] = [];
     let batchRetryLater = 0;
+    let batchDeferredBackoff = 0;
 
     await mapWithConcurrency(batch, extractConcurrency, async (c) => {
       const pv = c.primaryVer;
@@ -2366,8 +2413,30 @@ export async function syncIncrementalObjects(opts: {
           } catch {
           }
         }
-        console.warn(`[daily-v4] Deferring "${c.obj.name}" (${c.obj.objectId}): package archive missing or unreadable; will retry next run`);
-        batchRetryLater += 1;
+        const prevMiss = missingArchiveRetries.get(c.obj.objectId);
+        const nextCount = (prevMiss?.count ?? 0) + 1;
+        const prevMs = prevMiss ? Date.parse(prevMiss.lastAt) : 0;
+        const shouldLogBackoff = !Number.isFinite(prevMs) || runNowMs - prevMs >= MISSING_ARCHIVE_RECHECK_MS;
+        missingArchiveRetries.set(c.obj.objectId, {
+          count: nextCount,
+          lastAt:
+            nextCount >= MISSING_ARCHIVE_BACKOFF_THRESHOLD && !shouldLogBackoff && prevMiss
+              ? prevMiss.lastAt
+              : runNowIso,
+        });
+        if (nextCount >= MISSING_ARCHIVE_BACKOFF_THRESHOLD) {
+          batchDeferredBackoff += 1;
+          if (shouldLogBackoff) {
+            console.warn(
+              `[daily-v4] Deferring "${c.obj.name}" (${c.obj.objectId}, attempt #${nextCount}, weekly backoff): package archive missing or unreadable`,
+            );
+          }
+        } else {
+          console.warn(
+            `[daily-v4] Deferring "${c.obj.name}" (${c.obj.objectId}, attempt #${nextCount}): package archive missing or unreadable; will retry next run`,
+          );
+          batchRetryLater += 1;
+        }
         return;
       }
       if (
@@ -2779,6 +2848,7 @@ export async function syncIncrementalObjects(opts: {
     }
 
     const lateExcludedKeys = new Set<string>();
+    const committedObjectIds = new Set<string>();
     let batchActuallyAdmitted = 0;
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -2819,6 +2889,7 @@ export async function syncIncrementalObjects(opts: {
           continue;
         }
         batchActuallyAdmitted += 1;
+        committedObjectIds.add(c.obj.objectId);
         if (isCrossPlatformMerge) {
           attachedAsVersion += 1;
         }
@@ -3423,6 +3494,12 @@ export async function syncIncrementalObjects(opts: {
       }
       clearSearchWarmupStamp(db);
       db.exec("COMMIT");
+      for (const oid of committedObjectIds) {
+        missingArchiveRetries.delete(oid);
+      }
+      for (const p of batchPurged) {
+        missingArchiveRetries.delete(p.c.obj.objectId);
+      }
     } catch (err) {
       try {
         db.exec("ROLLBACK");
@@ -3455,10 +3532,34 @@ export async function syncIncrementalObjects(opts: {
     totalAdmitted += batchActuallyAdmitted;
     totalPurged += batchPurged.length;
     totalRetryLater += batchRetryLater;
+    totalDeferredBackoff += batchDeferredBackoff;
     totalEvaluated += batchActuallyAdmitted + batchPurged.length;
     console.log(
-      `[daily-v4] Batch ${batchIdx + 1}/${totalBatches} committed (${Math.min((batchIdx + 1) * batchSize, candidates.length)}/${candidates.length}): +${batchActuallyAdmitted} admitted, ${batchPurged.length} purged${batchRetryLater > 0 ? `, ${batchRetryLater} retry-later` : ""} (cumulative: ${totalAdmitted} admitted, ${totalPurged} purged)`,
+      `[daily-v4] Batch ${batchIdx + 1}/${totalBatches} committed (${Math.min((batchIdx + 1) * batchSize, candidates.length)}/${candidates.length}): +${batchActuallyAdmitted} admitted, ${batchPurged.length} purged${batchRetryLater > 0 ? `, ${batchRetryLater} retry-later` : ""}${batchDeferredBackoff > 0 ? `, ${batchDeferredBackoff} backoff` : ""} (cumulative: ${totalAdmitted} admitted, ${totalPurged} purged)`,
     );
+  }
+
+  try {
+    if (missingArchiveRetries.size === 0) {
+      db.prepare("DELETE FROM meta WHERE key = ?").run(MISSING_ARCHIVE_META_KEY);
+    } else {
+      const capped = [...missingArchiveRetries.entries()]
+        .filter(([, val]) => {
+          const ms = Date.parse(val.lastAt);
+          return Number.isFinite(ms) && runNowMs - ms <= MISSING_ARCHIVE_MAX_AGE_MS && ms <= runNowMs + 86_400_000;
+        })
+        .sort((a, b) => b[1].lastAt.localeCompare(a[1].lastAt))
+        .slice(0, 1000);
+      if (capped.length === 0) {
+        db.prepare("DELETE FROM meta WHERE key = ?").run(MISSING_ARCHIVE_META_KEY);
+      } else {
+        db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+          MISSING_ARCHIVE_META_KEY,
+          JSON.stringify(Object.fromEntries(capped)),
+        );
+      }
+    }
+  } catch {
   }
 
   let autoDiscovery: AutoDiscoveryReport = {
@@ -3479,6 +3580,24 @@ export async function syncIncrementalObjects(opts: {
         llmApiKey: llmCfg.glmApiKey,
         llmModel: llmCfg.model,
         geminiClient: client,
+        probeEntry: async (entry) => {
+          const urls = buildInterfaceProbeUrls({
+            docs_url: entry.docs_url,
+            base_hosts: JSON.stringify(entry.base_hosts),
+          });
+          const outcome = await probeInterfaceUrls(urls, 8_000, {}, entry.base_hosts);
+          if (!outcome.isBaseHostProbe) {
+            return "l1_docs_reachable";
+          }
+          if (
+            outcome.errorClass === "ok_live_json" ||
+            outcome.errorClass === "ok_auth_gate_401" ||
+            outcome.errorClass === "ok_method_not_allowed_405"
+          ) {
+            return "l2_endpoint_reachable";
+          }
+          return "l1_docs_reachable";
+        },
       });
       totalInputTokens += autoDiscovery.inputTokens;
       totalOutputTokens += autoDiscovery.outputTokens;
@@ -3564,10 +3683,14 @@ export async function syncIncrementalObjects(opts: {
       delta: interfacesDelta,
       autoDiscovered: autoDiscovery.discovered,
       autoRejected: autoDiscovery.rejected,
-      unmatchedTop: [...unmatchedInterfaceCounts.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .slice(0, 20)
-        .map(([label, count]) => ({ label, count })),
+      unmatchedTop: (() => {
+        const knownLookup = buildKnownInterfaceLookup(db);
+        return [...unmatchedInterfaceCounts.entries()]
+          .filter(([label]) => !isKnownInterfaceClue(label, knownLookup))
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .slice(0, 20)
+          .map(([label, count]) => ({ label, count }));
+      })(),
     },
     added: allAddedEntries,
     deleted: [],
@@ -3580,6 +3703,7 @@ export async function syncIncrementalObjects(opts: {
       refreshedMetadata,
       skippedExcluded,
       retryLater: totalRetryLater,
+      deferredBackoff: totalDeferredBackoff,
       provider: llmCfg.provider,
       model: llmCfg.model,
       inputTokens: totalInputTokens,

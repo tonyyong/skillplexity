@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { loadEnv } from "../core/env.js";
 import { resolveV3DbPath } from "../core/db.js";
 import { getLinkedInterfacesForVersion, recomputeLinkedSkillCounts } from "../core/interface-catalog.js";
-import { invalidateSearchWarmupSnapshot } from "../core/search-warmup.js";
+import { clearSearchWarmupStamp, invalidateSearchWarmupSnapshot, writeSearchWarmupSnapshot } from "../core/search-warmup.js";
 import { mapWithConcurrency } from "../core/gemini-client.js";
 import {
   computeObjectStars,
@@ -1291,6 +1291,7 @@ export function repairV3Sources(
 
     if (inTx) {
       recomputeLinkedSkillCounts(db);
+      clearSearchWarmupStamp(db);
       db.exec("COMMIT");
       inTx = false;
       ensureV4BrowseCoveringIndexes(db, { forceAnalyze: true });
@@ -1966,6 +1967,7 @@ export function reconcileV4StaticFacts(
         summary.ftsRefreshed += 1;
       }
       recomputeLinkedSkillCounts(db);
+      clearSearchWarmupStamp(db);
       db.exec("COMMIT");
     } catch (err) {
       try {
@@ -2360,8 +2362,19 @@ async function main() {
       reconcileStatic || forceStatic || retryIncomplete
         ? reconcileV4StaticFacts(db, { dryRun, force: forceStatic, retryIncomplete })
         : undefined;
+    const warmupRebuilt = !dryRun ? await writeSearchWarmupSnapshot(db, dbPath) : null;
     console.log(
-      JSON.stringify({ dbPath, dryRun, ...summary, ...(staticReconcile ? { staticReconcile } : {}) }, null, 2),
+      JSON.stringify(
+        {
+          dbPath,
+          dryRun,
+          ...summary,
+          ...(staticReconcile ? { staticReconcile } : {}),
+          ...(warmupRebuilt ? { warmupRebuilt: { docsCount: warmupRebuilt.docsCount, bytes: warmupRebuilt.bytes } } : {}),
+        },
+        null,
+        2,
+      ),
     );
   } finally {
     db.close();

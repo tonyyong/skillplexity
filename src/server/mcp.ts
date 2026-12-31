@@ -737,7 +737,7 @@ function createPerRequestServer(
     {
       title: "Search Financial Data Interfaces",
       description:
-        "Discover verified financial data APIs, SDKs, MCP servers & portals by purpose, market, dataset, or name (EN/ZH; e.g. 'free US SEC 13F filings', 'A-share financials', 'akshare'). Optional accessTier filter (free|free_with_key|freemium|paid). Returns tier, auth, live-probe status, datasetsByTier, limits, docsUrl, envVars/packages, and topSkills (obj:...) ready for inspect_skills.",
+        "Discover verified financial data APIs, SDKs, MCPs & portals by purpose, market, dataset, or name (EN/ZH; e.g. 'US SEC 13F filings', 'akshare'). Search one focused topic per call; split multi-topic needs. Optional accessTier (free|free_with_key|freemium|paid). Returns tier, auth, status, datasetsByTier, limits, docsUrl, envVars/packages & topSkills (obj:...) for inspect_skills.",
       inputSchema: SEARCH_INTERFACES_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: true,

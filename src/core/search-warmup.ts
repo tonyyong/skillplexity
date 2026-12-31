@@ -39,6 +39,13 @@ export interface SearchWarmupLoadResult {
   stamp: string;
 }
 
+export interface PreTouchFtsResult {
+  touchedPages: number;
+  totalBytes: number;
+  elapsedMs: number;
+  skipped: boolean;
+}
+
 export function warmupSnapshotPath(dbPath: string): string {
   const trimmed = dbPath.trim();
   if (!trimmed || trimmed === ":memory:") return "";
@@ -56,15 +63,65 @@ function readDbWarmupStamp(db: DatabaseSync): string | null {
   }
 }
 
-export function invalidateSearchWarmupSnapshot(db: DatabaseSync, dbPath: string): void {
+function readDbDataVersion(db: DatabaseSync): number {
+  const row = db.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
+  return typeof row?.data_version === "number" ? row.data_version : 0;
+}
+
+export function hasSearchWarmupSnapshot(db: DatabaseSync, dbPath: string): boolean {
+  const snapPath = warmupSnapshotPath(dbPath);
+  if (!snapPath) return false;
+  const dbStamp = readDbWarmupStamp(db);
+  if (!dbStamp) return false;
+  let fd: number | null = null;
+  try {
+    const st = fs.statSync(snapPath);
+    if (!st.isFile() || st.size < 8 || st.size > MAX_SNAPSHOT_BYTES) return false;
+    fd = fs.openSync(snapPath, "r");
+    const prefix = Buffer.allocUnsafe(8);
+    if (fs.readSync(fd, prefix, 0, 8, 0) !== 8) return false;
+    if (prefix.toString("ascii", 0, 4) !== SEARCH_WARMUP_MAGIC) return false;
+    const headerLen = prefix.readUInt32LE(4);
+    if (headerLen === 0 || headerLen > MAX_HEADER_BYTES || 8 + headerLen > st.size) return false;
+    const headerBuf = Buffer.allocUnsafe(headerLen);
+    if (fs.readSync(fd, headerBuf, 0, headerLen, 8) !== headerLen) return false;
+    const rawHeader = JSON.parse(headerBuf.toString("utf8")) as unknown;
+    if (!isPlainRecord(rawHeader)) return false;
+    return (
+      rawHeader.version === SEARCH_WARMUP_VERSION &&
+      rawHeader.stamp === dbStamp &&
+      typeof rawHeader.vectorBytes === "number" &&
+      Number.isInteger(rawHeader.vectorBytes) &&
+      rawHeader.vectorBytes >= 0 &&
+      typeof rawHeader.docsJsonBytes === "number" &&
+      Number.isInteger(rawHeader.docsJsonBytes) &&
+      rawHeader.docsJsonBytes >= 0 &&
+      8 + headerLen + rawHeader.vectorBytes + rawHeader.docsJsonBytes === st.size
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+
+export function clearSearchWarmupStamp(db: DatabaseSync): void {
   try {
     db.prepare("DELETE FROM meta WHERE key = ?").run(SEARCH_WARMUP_META_KEY);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!/no such table:\s*meta/i.test(msg)) {
-      console.warn(`[search-warmup] Failed to clear ${SEARCH_WARMUP_META_KEY}: ${msg}`);
+      throw err;
     }
   }
+}
+
+export function removeSearchWarmupSnapshotFile(dbPath: string): void {
   const snapPath = warmupSnapshotPath(dbPath);
   if (snapPath) {
     try {
@@ -72,6 +129,11 @@ export function invalidateSearchWarmupSnapshot(db: DatabaseSync, dbPath: string)
     } catch {
     }
   }
+}
+
+export function invalidateSearchWarmupSnapshot(db: DatabaseSync, dbPath: string): void {
+  clearSearchWarmupStamp(db);
+  removeSearchWarmupSnapshotFile(dbPath);
 }
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
@@ -156,6 +218,8 @@ export async function writeSearchWarmupSnapshot(
   const snapPath = warmupSnapshotPath(dbPath);
   if (!snapPath) return null;
 
+  const initialDataVersion = readDbDataVersion(db);
+  const initialStamp = readDbWarmupStamp(db);
   const docs = await loadV4SearchDocumentsChunked(db, { lean: true, chunkSize: 500 });
   const vecChunks: Uint8Array[] = [];
   let vectorBytes = 0;
@@ -195,18 +259,50 @@ export async function writeSearchWarmupSnapshot(
   fs.mkdirSync(path.dirname(snapPath), { recursive: true });
   const tmpPath = `${snapPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   const totalBytes = prefix.byteLength + headerBuf.byteLength + vecBuf.byteLength + docsJsonBuf.byteLength;
-  try {
-    fs.writeFileSync(tmpPath, Buffer.concat([prefix, headerBuf, vecBuf, docsJsonBuf], totalBytes));
-    fs.renameSync(tmpPath, snapPath);
-  } catch (err) {
+  const cleanupTmp = (): void => {
     try {
       fs.rmSync(tmpPath, { force: true });
     } catch {
     }
+  };
+  try {
+    fs.writeFileSync(tmpPath, Buffer.concat([prefix, headerBuf, vecBuf, docsJsonBuf], totalBytes));
+  } catch (err) {
+    cleanupTmp();
     throw err;
   }
 
-  db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(SEARCH_WARMUP_META_KEY, stamp);
+  let renamed = false;
+  let beganTx = false;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    beganTx = true;
+    const currentDataVersion = readDbDataVersion(db);
+    const currentStamp = readDbWarmupStamp(db);
+    if (currentDataVersion !== initialDataVersion || currentStamp !== initialStamp) {
+      db.exec("ROLLBACK");
+      beganTx = false;
+      cleanupTmp();
+      return null;
+    }
+    fs.renameSync(tmpPath, snapPath);
+    renamed = true;
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(SEARCH_WARMUP_META_KEY, stamp);
+    db.exec("COMMIT");
+    beganTx = false;
+  } catch (err) {
+    if (beganTx) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
+    }
+    cleanupTmp();
+    if (renamed) {
+      removeSearchWarmupSnapshotFile(dbPath);
+    }
+    throw err;
+  }
   return {
     path: snapPath,
     bytes: totalBytes,
@@ -310,4 +406,77 @@ export function loadSearchWarmupSnapshot(
   const parseMs = Date.now() - tParseStart;
 
   return { docs, readMs, parseMs, stamp };
+}
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+export async function preTouchObjectsFts(
+  db: DatabaseSync,
+  chunkSize = 128,
+): Promise<PreTouchFtsResult> {
+  const t0 = Date.now();
+  const safeChunk = Math.max(16, Math.min(1024, Math.trunc(chunkSize)));
+  const chunkBig = BigInt(safeChunk);
+  try {
+    const tbl = db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'objects_fts_data' LIMIT 1")
+      .get() as { ok?: number } | undefined;
+    if (!tbl?.ok) {
+      return { touchedPages: 0, totalBytes: 0, elapsedMs: Date.now() - t0, skipped: true };
+    }
+    const firstStmt = db.prepare("SELECT id, block FROM objects_fts_data ORDER BY id ASC LIMIT ?");
+    firstStmt.setReadBigInts(true);
+    const nextStmt = db.prepare(
+      "SELECT id, block FROM objects_fts_data WHERE id > ? ORDER BY id ASC LIMIT ?",
+    );
+    nextStmt.setReadBigInts(true);
+    let lastId: bigint | null = null;
+    let touchedPages = 0;
+    let totalBytes = 0;
+    for (;;) {
+      const rows = (
+        lastId === null ? firstStmt.all(chunkBig) : nextStmt.all(lastId, chunkBig)
+      ) as { id: bigint; block: Uint8Array | null }[];
+      if (rows.length === 0) break;
+      for (const r of rows) {
+        touchedPages += 1;
+        totalBytes += r.block instanceof Uint8Array ? r.block.byteLength : 0;
+        lastId = r.id;
+      }
+      if (rows.length < safeChunk) break;
+      await yieldEventLoop();
+    }
+    await yieldEventLoop();
+    const hasDocsize = db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'objects_fts_docsize' LIMIT 1")
+      .get() as { ok?: number } | undefined;
+    if (hasDocsize?.ok) {
+      const dsFirst = db.prepare("SELECT id FROM objects_fts_docsize ORDER BY id ASC LIMIT ?");
+      dsFirst.setReadBigInts(true);
+      const dsNext = db.prepare("SELECT id FROM objects_fts_docsize WHERE id > ? ORDER BY id ASC LIMIT ?");
+      dsNext.setReadBigInts(true);
+      let dsLast: bigint | null = null;
+      for (;;) {
+        const rows = (
+          dsLast === null ? dsFirst.all(chunkBig) : dsNext.all(dsLast, chunkBig)
+        ) as { id: bigint }[];
+        if (rows.length === 0) break;
+        dsLast = rows[rows.length - 1].id;
+        if (rows.length < safeChunk) break;
+        await yieldEventLoop();
+      }
+    }
+    await yieldEventLoop();
+    const hasIdx = db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'objects_fts_idx' LIMIT 1")
+      .get() as { ok?: number } | undefined;
+    if (hasIdx?.ok) {
+      db.prepare("SELECT segid, term FROM objects_fts_idx LIMIT 1").get();
+    }
+    return { touchedPages, totalBytes, elapsedMs: Date.now() - t0, skipped: false };
+  } catch {
+    return { touchedPages: 0, totalBytes: 0, elapsedMs: Date.now() - t0, skipped: true };
+  }
 }

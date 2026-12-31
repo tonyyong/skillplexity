@@ -10,7 +10,11 @@ import { resolveTrustedSkillPublishedAt } from "../crawlers/corpus.js";
 import { repairCorruptedSkillName } from "../parser/formats/generic.js";
 import type { CanonicalSkill, PackageFile, SkillObject } from "../identity/types.js";
 import { GeminiV3Client, mapWithConcurrency, quantizeInt8 } from "../core/gemini-client.js";
-import { invalidateSearchWarmupSnapshot, writeSearchWarmupSnapshot } from "../core/search-warmup.js";
+import {
+  clearSearchWarmupStamp,
+  invalidateSearchWarmupSnapshot,
+  writeSearchWarmupSnapshot,
+} from "../core/search-warmup.js";
 import { extractSkillPackage, type ExtractedSkillPackage } from "../core/package-extract.js";
 import {
   buildV4EmbeddingDocument,
@@ -1884,6 +1888,7 @@ export async function syncIncrementalObjects(opts: {
           knownSecurityByVerId.set(verId, nextSec);
         }
       }
+      clearSearchWarmupStamp(db);
       db.exec("COMMIT");
     } catch (err) {
       try {
@@ -1964,6 +1969,7 @@ export async function syncIncrementalObjects(opts: {
           );
         }
         db.prepare("INSERT OR REPLACE INTO meta VALUES ('interfaces_catalog_stamp', ?)").run(bundle.stamp);
+        clearSearchWarmupStamp(db);
         db.exec("COMMIT");
       } catch (err) {
         try {
@@ -2078,6 +2084,7 @@ export async function syncIncrementalObjects(opts: {
       }),
     );
     db.exec("INSERT INTO objects_fts(objects_fts) VALUES('optimize')");
+    invalidateSearchWarmupSnapshot(db, dbPath);
     await writeSearchWarmupSnapshot(db, dbPath);
     db.close();
     return {
@@ -3414,6 +3421,7 @@ export async function syncIncrementalObjects(opts: {
           if (v.ext.zipPath) candidatePurgeZips.add(path.basename(v.ext.zipPath));
         }
       }
+      clearSearchWarmupStamp(db);
       db.exec("COMMIT");
     } catch (err) {
       try {
@@ -3598,6 +3606,7 @@ export async function syncIncrementalObjects(opts: {
     }
   }
   db.exec("INSERT INTO objects_fts(objects_fts) VALUES('optimize')");
+  invalidateSearchWarmupSnapshot(db, dbPath);
   await writeSearchWarmupSnapshot(db, dbPath);
   db.close();
 

@@ -258,10 +258,10 @@ const INTERFACE_QUERY_SYNONYMS: readonly {
   datasets?: readonly string[];
   freeIntent?: boolean;
 }[] = [
-  { re: /(?:a\u80a1|a-?share|\u4e2d\u56fd\u80a1\u5e02|\u6caa\u6df1|cn_a|china\s+stock|china\s+equit)/i, markets: ["CN_A"] },
+  { re: /(?:(?<![a-z])a\u80a1|\ba-?shares?\b|\u4e2d\u56fd\u80a1\u5e02|\u6caa\u6df1|\bcn_a\b|china\s+stock|china\s+equit)/i, markets: ["CN_A"] },
   { re: /(?:\u6e2f\u80a1|\u9999\u6e2f|hk\s+stock|hong\s*kong)/i, markets: ["HK"] },
-  { re: /(?:\u7f8e\u80a1|\u7f8e\u56fd|us\s+stock|us\s+equit|\bsec\b|\bedgar\b|\b13f\b)/i, markets: ["US"] },
-  { re: /(?:\u65e5\u80a1|\u65e5\u672c|japan|nikkei|tdnet|edinet)/i, markets: ["JP"] },
+  { re: /(?:\u7f8e\u80a1|\u7f8e\u56fd|\bu\.?s\.?\s+(?:stock|equit|market|compan|financial|filing|earnings|fundamental|ipo|etf|bond|treasur)|\bsec(?=\s+(?:filings?|edgar|10-?k|10-?q|8-?k|13f|forms?|xbrl|cik)\b)|(?<!(?<!\d)\d{1,3}[\s-]+)\bsec\b|\bedgar\b|\b13f\b)/i, markets: ["US"] },
+  { re: /(?<![\u4eca\u6628\u660e\u6bcf\u5f53\u6b21\u8be5\u5404\u5355\u67d0])\u65e5\u80a1(?!\u4ef7)|\u65e5\u672c|\bjapan\b|\bnikkei\b|\btdnet\b|\bedinet\b/i, markets: ["JP"] },
   { re: /(?:\u6b27\u80a1|\u6b27\u6d32|europe)/i, markets: ["EU"] },
   { re: /(?:\u82f1\u80a1|\u82f1\u56fd|uk\s+stock|london)/i, markets: ["UK"] },
   { re: /(?:\u52a0\u62ff\u5927|canada|\btsx\b)/i, markets: ["CA"] },
@@ -1629,6 +1629,14 @@ function scoreInterfaceQueryMatch(
   return score;
 }
 
+function matchesQueryMarketIntent(
+  markets: readonly string[],
+  intentMarkets: ReadonlySet<string>,
+): boolean {
+  if (intentMarkets.size === 0) return true;
+  return markets.some((m) => intentMarkets.has(m) || m === "GLOBAL");
+}
+
 export function searchInterfaces(db: DatabaseSync, params: SearchInterfacesParams): SearchInterfacesResult {
   const page = Math.max(1, Math.min(500, Math.trunc(params.page ?? 1)));
   const limit = Math.max(1, Math.min(50, Math.trunc(params.limit ?? 10)));
@@ -1680,7 +1688,9 @@ export function searchInterfaces(db: DatabaseSync, params: SearchInterfacesParam
 
     let score = 0;
     if (queryLower) {
-      score = scoreInterfaceQueryMatch(row, queryLower, tokens, intents);
+      const entityScore = scoreExactInterfaceEntity(row, queryLower);
+      if (entityScore <= 0 && !matchesQueryMarketIntent(markets, intents.markets)) continue;
+      score = Math.max(entityScore, scoreInterfaceQueryMatch(row, queryLower, tokens, intents));
       if (score <= 0) continue;
     }
 
@@ -2071,6 +2081,7 @@ export async function searchInterfacesHybrid(
   }
 
   const queryLower = queryTrim.toLowerCase();
+  const intents = extractQueryIntents(queryTrim);
   const minCosine = opts.minSemanticCosine ?? HYBRID_INTERFACE_SEMANTIC_MIN_COSINE;
   const allCosines: number[] = [];
   const cosByRow = new Map<string, number>();
@@ -2097,6 +2108,7 @@ export async function searchInterfacesHybrid(
     markets: string[];
     entityScore: number;
     semCos: number;
+    intentMatch: boolean;
   }[] = [];
   let filteredTopCos = 0;
 
@@ -2117,9 +2129,10 @@ export async function searchInterfacesHybrid(
     }
 
     const entityScore = scoreExactInterfaceEntity(row, queryLower);
+    const intentMatch = matchesQueryMarketIntent(markets, intents.markets);
     const semCos = cosByRow.get(row.interface_id) ?? 0;
-    if (semCos > filteredTopCos) filteredTopCos = semCos;
-    candidateRows.push({ row, markets, entityScore, semCos });
+    if (intentMatch && semCos > filteredTopCos) filteredTopCos = semCos;
+    candidateRows.push({ row, markets, entityScore, semCos, intentMatch });
   }
 
   const hasSemanticSignal = useAdaptiveGate
@@ -2138,8 +2151,8 @@ export async function searchInterfacesHybrid(
   };
 
   for (const cand of candidateRows) {
-    const { row, markets, entityScore, semCos } = cand;
-    const semanticMatch = hasSemanticSignal && semCos >= semanticAdmitFloor;
+    const { row, markets, entityScore, semCos, intentMatch } = cand;
+    const semanticMatch = hasSemanticSignal && intentMatch && semCos >= semanticAdmitFloor;
     if (entityScore <= 0 && !semanticMatch) continue;
 
     let combined = entityScore;

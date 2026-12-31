@@ -991,4 +991,213 @@ describe("interface catalog invariants, rollup, and discovery", () => {
     expect(formatInterfaceDeltaLogLine(delta)).toContain("+1 added, -1 removed, 2 status changes, 1 skill-link changes, +4 net links");
     db.close();
   });
+
+  it("enforces explicit market-intent compatibility in hybrid and lexical interface search", async () => {
+    const db = new DatabaseSync(":memory:");
+    initV4Schema(db);
+    const entries: InterfaceCatalogEntry[] = [
+      makeEntry({
+        interface_id: "cn-fin",
+        name: "CN A-Share Financials",
+        provider: "CN Data",
+        purpose: "China A-share financial statements and balance sheets.",
+        scope: { markets: ["CN_A"], asset_classes: ["stock"] },
+        datasets_by_tier: { free: ["financial_statements"] },
+        base_hosts: ["api.cnfin.example"],
+      }),
+      makeEntry({
+        interface_id: "tw-fin",
+        name: "Taiwan Financial Portal",
+        provider: "TW Data",
+        purpose: "Taiwan listed company financial statements.",
+        scope: { markets: ["OTHER"], asset_classes: ["stock"] },
+        datasets_by_tier: { free: ["financial_statements"] },
+        base_hosts: ["api.twfin.example"],
+      }),
+      makeEntry({
+        interface_id: "global-fin",
+        name: "Global Financial Statements",
+        provider: "Global Data",
+        purpose: "Worldwide financial statements and filings.",
+        scope: { markets: ["GLOBAL"], asset_classes: ["stock"] },
+        datasets_by_tier: { free: ["financial_statements"] },
+        base_hosts: ["api.globalfin.example"],
+      }),
+      makeEntry({
+        interface_id: "us-sec-fin",
+        name: "US SEC Filings API",
+        provider: "US Filings",
+        purpose: "US SEC filings, 10-K reports, and data-share feeds.",
+        scope: { markets: ["US"], asset_classes: ["stock"] },
+        datasets_by_tier: { free: ["sec_filings", "financial_statements"] },
+        base_hosts: ["api.ussec.example"],
+      }),
+      makeEntry({
+        interface_id: "kr-other-fin",
+        name: "Korea DART Filings",
+        provider: "KR Data",
+        purpose: "Korean corporate filings and financial statements.",
+        scope: { markets: ["OTHER"], asset_classes: ["stock"] },
+        datasets_by_tier: { free: ["kr_filings", "financial_statements"] },
+        base_hosts: ["api.krfin.example"],
+      }),
+      makeEntry({
+        interface_id: "jp-conflict-alias",
+        name: "Japan Filings Mirror",
+        provider: "Mirror Data",
+        purpose: "Cross-listed corporate filings mirror.",
+        scope: { markets: ["OTHER"], asset_classes: ["stock"] },
+        datasets_by_tier: { free: ["financial_statements"] },
+        base_hosts: ["api.jpmirror.example"],
+      }),
+    ];
+    for (let i = 0; i < 20; i += 1) {
+      entries.push(
+        makeEntry({
+          interface_id: `noise-${i}`,
+          name: `Noise Source ${i}`,
+          provider: `Noise ${i}`,
+          purpose: `Unrelated maritime vessel schedule feed ${i}.`,
+          scope: { markets: ["US"], asset_classes: ["macro"] },
+          datasets_by_tier: { free: ["maritime_ais"] },
+          base_hosts: [`noise-${i}.example`],
+        }),
+      );
+    }
+    syncInterfacesCatalogToDb(db, entries, { generatedAt: "2026-12-31T00:00:00Z" });
+    const makeVec = (x: number, y: number): Float32Array => {
+      const arr = Array.from({ length: 768 }, () => 0);
+      arr[0] = x;
+      arr[1] = y;
+      return l2Normalize(arr);
+    };
+    const mockGemini = {
+      batchEmbedTexts: (texts: string[]) =>
+        Promise.resolve(
+          texts.map((t) => {
+            if (t.includes("Taiwan Financial")) return makeVec(0.96, 0.05);
+            if (t.includes("CN A-Share")) return makeVec(0.87, 0.49);
+            if (t.includes("Global Financial")) return makeVec(0.86, 0.51);
+            if (t.includes("US SEC Filings")) return makeVec(0.85, 0.53);
+            if (t.includes("Korea DART")) return makeVec(0.88, 0.47);
+            return makeVec(0.2, 0.98);
+          }),
+        ),
+      embedText: (t: string) => {
+        if (t.includes("tw-fin")) return Promise.resolve(makeVec(0.2, 0.98));
+        if (
+          t.includes("\u4eca\u65e5\u80a1\u4ef7") ||
+          t.includes("10 sec stock prices") ||
+          t.includes("data-share")
+        ) {
+          return Promise.resolve(makeVec(0.92, 0.39));
+        }
+        return Promise.resolve(makeVec(1.0, 0.0));
+      },
+    };
+    await embedInterfacesInDb(db, mockGemini);
+
+    const noFilter = await searchInterfacesHybrid(
+      db,
+      { query: "\u514d\u8d39 A\u80a1\u8d22\u62a5", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(noFilter.results.map((r) => r.interfaceId)).toContain("cn-fin");
+    expect(noFilter.results.map((r) => r.interfaceId)).toContain("global-fin");
+    expect(noFilter.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+
+    const otherFilter = await searchInterfacesHybrid(
+      db,
+      { query: "\u514d\u8d39 A\u80a1\u8d22\u62a5", market: "OTHER", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(otherFilter.total).toBe(0);
+    expect(otherFilter.results).toEqual([]);
+
+    const exactLookup = await searchInterfacesHybrid(
+      db,
+      { query: "tw-fin", limit: 5 },
+      { gemini: mockGemini },
+    );
+    expect(exactLookup.results.map((r) => r.interfaceId)).toEqual(["tw-fin"]);
+
+    const lexical = searchInterfaces(db, { query: "\u514d\u8d39 A\u80a1\u8d22\u62a5", limit: 10 });
+    expect(lexical.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+
+    const lexicalAlias = searchInterfaces(db, { query: "tw fin", limit: 5 });
+    expect(lexicalAlias.results[0]?.interfaceId).toBe("tw-fin");
+
+    const jpFalsePos = await searchInterfacesHybrid(
+      db,
+      { query: "\u4eca\u65e5\u80a1\u4ef7", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(jpFalsePos.results.map((r) => r.interfaceId)).toContain("cn-fin");
+
+    const secFalsePos = await searchInterfacesHybrid(
+      db,
+      { query: "10 sec stock prices", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(secFalsePos.results.map((r) => r.interfaceId)).toContain("cn-fin");
+
+    const usIntent = await searchInterfacesHybrid(
+      db,
+      { query: "US financial statements", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(usIntent.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+    expect(usIntent.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+    expect(usIntent.results.map((r) => r.interfaceId)).toContain("global-fin");
+
+    const datedSecHybrid = await searchInterfacesHybrid(
+      db,
+      { query: "2024 SEC filings", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(datedSecHybrid.results.map((r) => r.interfaceId)).toContain("us-sec-fin");
+    expect(datedSecHybrid.results.map((r) => r.interfaceId)).not.toContain("kr-other-fin");
+    expect(datedSecHybrid.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+
+    const datedSecLexical = searchInterfaces(db, { query: "2024 SEC filings", limit: 10 });
+    expect(datedSecLexical.results.map((r) => r.interfaceId)).toContain("us-sec-fin");
+    expect(datedSecLexical.results.map((r) => r.interfaceId)).not.toContain("kr-other-fin");
+    expect(datedSecLexical.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+
+    const countSecHybrid = await searchInterfacesHybrid(
+      db,
+      { query: "10 SEC filings", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(countSecHybrid.results.map((r) => r.interfaceId)).toContain("us-sec-fin");
+    expect(countSecHybrid.results.map((r) => r.interfaceId)).not.toContain("kr-other-fin");
+    expect(countSecHybrid.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+
+    const countSecLexical = searchInterfaces(db, { query: "10 SEC filings", limit: 10 });
+    expect(countSecLexical.results.map((r) => r.interfaceId)).toContain("us-sec-fin");
+    expect(countSecLexical.results.map((r) => r.interfaceId)).not.toContain("kr-other-fin");
+    expect(countSecLexical.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+
+    const dataShareHybrid = await searchInterfacesHybrid(
+      db,
+      { query: "data-share", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(dataShareHybrid.results.map((r) => r.interfaceId)).toContain("us-sec-fin");
+
+    const dataShareLexical = searchInterfaces(db, { query: "data-share", limit: 10 });
+    expect(dataShareLexical.results.map((r) => r.interfaceId)).toContain("us-sec-fin");
+
+    const conflictingEntityHybrid = await searchInterfacesHybrid(
+      db,
+      { query: "Japan Filings Mirror", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(conflictingEntityHybrid.results.map((r) => r.interfaceId)).toContain("jp-conflict-alias");
+
+    const conflictingEntityLexical = searchInterfaces(db, { query: "Japan Filings Mirror", limit: 10 });
+    expect(conflictingEntityLexical.results.map((r) => r.interfaceId)).toContain("jp-conflict-alias");
+
+    db.close();
+  });
 });

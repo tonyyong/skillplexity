@@ -6,7 +6,13 @@ import { fileURLToPath } from "node:url";
 import { resolveV3DbPath } from "../core/db.js";
 import { loadEnv } from "../core/env.js";
 import { GeminiV3Client } from "../core/gemini-client.js";
-import { invalidateSearchWarmupSnapshot } from "../core/search-warmup.js";
+import {
+  clearSearchWarmupStamp,
+  hasSearchWarmupSnapshot,
+  invalidateSearchWarmupSnapshot,
+  removeSearchWarmupSnapshotFile,
+  writeSearchWarmupSnapshot,
+} from "../core/search-warmup.js";
 import {
   auditInterfaceCatalogDb,
   buildDeterministicLinkIndex,
@@ -46,6 +52,7 @@ export function syncInterfacesAndRecompute(opts: {
   deterministicLinked: number;
   rollup: ReturnType<typeof recomputeSkillDependenciesInDb>;
   auditErrors: number;
+  warmupInvalidated: boolean;
 } {
   const dbPath = path.resolve(opts.dbPath || resolveV3DbPath());
   const resolvedConfigPath = opts.configPath ? path.resolve(opts.configPath) : null;
@@ -53,7 +60,15 @@ export function syncInterfacesAndRecompute(opts: {
 
   const db = new DatabaseSync(dbPath);
   try {
+    const schemaBefore =
+      (db.prepare("PRAGMA schema_version").get() as { schema_version?: number } | undefined)?.schema_version ?? 0;
     initV4Schema(db);
+    const schemaAfter =
+      (db.prepare("PRAGMA schema_version").get() as { schema_version?: number } | undefined)?.schema_version ?? 0;
+    const schemaChanged = schemaAfter !== schemaBefore;
+    if (schemaChanged) {
+      invalidateSearchWarmupSnapshot(db, dbPath);
+    }
     db.exec("BEGIN IMMEDIATE");
     try {
       let upserted = 0;
@@ -229,11 +244,16 @@ export function syncInterfacesAndRecompute(opts: {
         throw new Error(`Interface catalog audit failed: ${bad}`);
       }
 
-      db.exec("COMMIT");
-      if (anyVersionMutated || removed > 0 || importedLinks > 0 || deterministicLinked > 0) {
-        invalidateSearchWarmupSnapshot(db, dbPath);
+      const warmupInvalidated =
+        schemaChanged || anyVersionMutated || removed > 0 || importedLinks > 0 || deterministicLinked > 0;
+      if (warmupInvalidated) {
+        clearSearchWarmupStamp(db);
       }
-      return { upserted, removed, importedLinks, deterministicLinked, rollup, auditErrors };
+      db.exec("COMMIT");
+      if (warmupInvalidated) {
+        removeSearchWarmupSnapshotFile(dbPath);
+      }
+      return { upserted, removed, importedLinks, deterministicLinked, rollup, auditErrors, warmupInvalidated };
     } catch (err) {
       try {
         db.exec("ROLLBACK");
@@ -256,9 +276,23 @@ async function main(): Promise<void> {
     relinkMissing: process.argv.includes("--relink-missing"),
     pruneRemoved: !process.argv.includes("--no-prune"),
   });
+  const resolvedDb = path.resolve(dbPath || resolveV3DbPath());
+  let warmupRebuilt: { docsCount: number; bytes: number } | undefined;
+  {
+    const db = new DatabaseSync(resolvedDb);
+    try {
+      if (res.warmupInvalidated || !hasSearchWarmupSnapshot(db, resolvedDb)) {
+        const written = await writeSearchWarmupSnapshot(db, resolvedDb);
+        if (written) {
+          warmupRebuilt = { docsCount: written.docsCount, bytes: written.bytes };
+        }
+      }
+    } finally {
+      db.close();
+    }
+  }
   let embedStats: { total: number; embedded: number; skipped: number } | undefined;
   if (process.argv.includes("--embed")) {
-    const resolvedDb = path.resolve(dbPath || resolveV3DbPath());
     const client = new GeminiV3Client({ timeoutMs: 45_000 });
     const db = new DatabaseSync(resolvedDb);
     try {
@@ -269,7 +303,17 @@ async function main(): Promise<void> {
       db.close();
     }
   }
-  console.log(JSON.stringify({ ...res, ...(embedStats ? { embeddings: embedStats } : {}) }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        ...res,
+        ...(embedStats ? { embeddings: embedStats } : {}),
+        ...(warmupRebuilt ? { warmupRebuilt } : {}),
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

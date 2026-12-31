@@ -212,6 +212,7 @@ describe("regression: remote MCP /mcp protocol, tools, parity, and safety", () =
     expect(inspectTool?.description).toContain("never install unconfirmed");
     const ifaceTool = listJson.result?.tools.find((t) => t.name === "search_interfaces");
     expect((ifaceTool?.description ?? "").length).toBeLessThanOrEqual(420);
+    expect(ifaceTool?.description).toContain("one focused topic per call");
     expect(ifaceTool?.inputSchema?.properties?.limit?.maximum).toBe(20);
     expect(Object.keys(ifaceTool?.inputSchema?.properties ?? {}).sort()).toEqual([
       "accessTier",

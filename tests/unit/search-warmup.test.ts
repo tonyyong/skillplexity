@@ -7,8 +7,11 @@ import { describe, expect, it } from "vitest";
 import { DEMO_DB_PATH } from "../../src/core/db.js";
 import { dotInt8, l2Normalize, type DecisionAnswer, type GeminiV3Client } from "../../src/core/gemini-client.js";
 import {
+  clearSearchWarmupStamp,
+  hasSearchWarmupSnapshot,
   invalidateSearchWarmupSnapshot,
   loadSearchWarmupSnapshot,
+  preTouchObjectsFts,
   SEARCH_WARMUP_MAGIC,
   SEARCH_WARMUP_META_KEY,
   SEARCH_WARMUP_VERSION,
@@ -170,6 +173,92 @@ describe("pre-serialized cold-start search warmup snapshot and parallel embed", 
       expect(ev3?.warmupSource).toBe("sqlite");
     } finally {
       fallbackApp.db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("pre-touches objects_fts shadow tables safely and skips cleanly when absent", async () => {
+    const memDb = new DatabaseSync(":memory:");
+    try {
+      const skipped = await preTouchObjectsFts(memDb);
+      expect(skipped.skipped).toBe(true);
+      expect(skipped.touchedPages).toBe(0);
+    } finally {
+      memDb.close();
+    }
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skp-fts-pretouch-"));
+    const dbFile = path.join(tmp, "demo-fts.db");
+    fs.copyFileSync(DEMO_DB_PATH, dbFile);
+    const db = new DatabaseSync(dbFile);
+    try {
+      const res = await preTouchObjectsFts(db, 16);
+      expect(res.skipped).toBe(false);
+      expect(res.touchedPages).toBeGreaterThan(0);
+      expect(res.totalBytes).toBeGreaterThan(0);
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(0);
+    } finally {
+      db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("handles oversized FTS5 ids, overflow blobs, and concurrent invalidation safely", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skp-warmup-edge-"));
+    const dbFile = path.join(tmp, "edge.db");
+    fs.copyFileSync(DEMO_DB_PATH, dbFile);
+    const db = new DatabaseSync(dbFile);
+    try {
+      const written = await writeSearchWarmupSnapshot(db, dbFile);
+      expect(written).not.toBeNull();
+      expect(hasSearchWarmupSnapshot(db, dbFile)).toBe(true);
+
+      const bigDb = new DatabaseSync(":memory:");
+      try {
+        bigDb.exec(
+          "CREATE TABLE objects_fts_data (id INTEGER PRIMARY KEY, block BLOB); " +
+            "CREATE TABLE objects_fts_docsize (id INTEGER PRIMARY KEY, sz BLOB); " +
+            "CREATE TABLE objects_fts_idx (segid INT, term BLOB, pgno INT, PRIMARY KEY(segid, term));",
+        );
+        bigDb.exec(
+          "INSERT INTO objects_fts_data (id, block) VALUES (1, zeroblob(8192)), (9007199254740993, zeroblob(1024)); " +
+            "INSERT INTO objects_fts_docsize (id, sz) VALUES (9007199254740993, zeroblob(8));",
+        );
+        const ftsRes = await preTouchObjectsFts(bigDb, 16);
+        expect(ftsRes.skipped).toBe(false);
+        expect(ftsRes.touchedPages).toBe(2);
+        expect(ftsRes.totalBytes).toBe(9216);
+      } finally {
+        bigDb.close();
+      }
+
+      const other = new DatabaseSync(dbFile);
+      try {
+        clearSearchWarmupStamp(other);
+        expect(hasSearchWarmupSnapshot(db, dbFile)).toBe(false);
+        other.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+          SEARCH_WARMUP_META_KEY,
+          "mismatched-stamp",
+        );
+        expect(hasSearchWarmupSnapshot(db, dbFile)).toBe(false);
+        expect(loadSearchWarmupSnapshot(db, dbFile)).toBeNull();
+        other.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+          SEARCH_WARMUP_META_KEY,
+          written?.stamp ?? "",
+        );
+        expect(hasSearchWarmupSnapshot(db, dbFile)).toBe(true);
+
+        other.exec("BEGIN IMMEDIATE");
+        other.prepare("UPDATE object_versions SET security_status = 'suspicious'").run();
+        clearSearchWarmupStamp(other);
+        other.exec("COMMIT");
+      } finally {
+        other.close();
+      }
+      expect(hasSearchWarmupSnapshot(db, dbFile)).toBe(false);
+      expect(loadSearchWarmupSnapshot(db, dbFile)).toBeNull();
+    } finally {
+      db.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

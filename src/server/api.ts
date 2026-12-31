@@ -19,7 +19,7 @@ import {
   type V3ObjectCard,
 } from "../core/db.js";
 import { formatEmbeddingQuery, GeminiV3Client } from "../core/gemini-client.js";
-import { loadSearchWarmupSnapshot } from "../core/search-warmup.js";
+import { loadSearchWarmupSnapshot, preTouchObjectsFts, type PreTouchFtsResult } from "../core/search-warmup.js";
 import { extractFrontmatterSignals } from "../core/version-resolver.js";
 import {
   getLinkedInterfacesForVersion,
@@ -705,6 +705,7 @@ export function createV3App(opts: V3AppOptions = {}): {
   db: DatabaseSync;
   startupMs: number;
   installResolver: InstallResolver;
+  preWarmSearch: () => Promise<PreTouchFtsResult>;
 } {
   const tBoot = Date.now();
   const dbPath = opts.dbPath ?? resolveV3DbPath();
@@ -2466,5 +2467,21 @@ export function createV3App(opts: V3AppOptions = {}): {
     return c.json({ error: "Not found" }, 404);
   });
 
-  return { app, db, startupMs, installResolver };
+  let preWarmPromise: Promise<PreTouchFtsResult> | null = null;
+  const preWarmSearch = (): Promise<PreTouchFtsResult> => {
+    if (dbPath === ":memory:") {
+      return Promise.resolve({ touchedPages: 0, totalBytes: 0, elapsedMs: 0, skipped: true });
+    }
+    if (!preWarmPromise) {
+      preWarmPromise = preTouchObjectsFts(db).catch(() => ({
+        touchedPages: 0,
+        totalBytes: 0,
+        elapsedMs: 0,
+        skipped: true,
+      }));
+    }
+    return preWarmPromise;
+  };
+
+  return { app, db, startupMs, installResolver, preWarmSearch };
 }

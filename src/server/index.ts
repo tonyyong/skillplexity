@@ -8,7 +8,7 @@ import { isAllowedMcpOrigin } from "./mcp.js";
 loadEnv();
 
 const port = Number.parseInt(process.env.PORT ?? "3000", 10) || 3000;
-const { app, startupMs } = createV3App();
+const { app, startupMs, preWarmSearch } = createV3App();
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_MCP_BODY_BYTES = 256 * 1024;
@@ -166,4 +166,14 @@ server.listen(port, () => {
   console.log(
     `Skillplexity API listening on http://localhost:${port} (cold start: ${startupMs}ms)`,
   );
+  setImmediate(() => {
+    void preWarmSearch().then((res) => {
+      if (!res.skipped) {
+        const mb = (res.totalBytes / (1024 * 1024)).toFixed(1);
+        console.log(
+          `[warmup] pre-touched objects_fts (${res.touchedPages} pages, ${mb} MB in ${res.elapsedMs}ms)`,
+        );
+      }
+    });
+  });
 });

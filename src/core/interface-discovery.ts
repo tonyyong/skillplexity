@@ -21,6 +21,7 @@ import {
   syncInterfacesCatalogToDb,
   type InterfaceCatalogEntry,
   type InterfaceKind,
+  type InterfaceVerificationStatus,
 } from "./interface-catalog.js";
 import type { GeminiV3Client } from "./gemini-client.js";
 import { parseStringArray, V4_MARKETS } from "./schema-v4.js";
@@ -74,7 +75,7 @@ Return ONLY a single JSON object (no markdown fences, no commentary) with these 
 
 Verification rules:
 1. Set accept=true ONLY if <fetched_page> genuinely documents a real, usable financial, investment, macroeconomic, supply-chain, commodity, market-data, filings, prediction-market, or crypto/DeFi data or trading interface matching the clue.
-2. Set accept=false (with a concise rejectReason) if the page is unrelated, parked, hijacked, spam, a generic marketing home with no data/API/MCP/portal evidence, a login-only wall with zero documentation, a bot challenge, a duplicate/wrapper unrelated to finance, or an internal skill/CLI helper.
+2. Set accept=false (with a concise rejectReason) if the page is unrelated, parked, hijacked, spam, a generic marketing home with no data/API/MCP/portal evidence, a login-only wall or login-gated web portal with no documented API, MCP server, or downloadable CSV/JSON dataset (e.g., broker research portals requiring account login), a bot challenge, a duplicate/wrapper unrelated to finance, or an internal skill/CLI helper.
 3. Derive EVERY field strictly from <fetched_page>. Never invent endpoints, free tiers, or pricing.
 4. access_tier must match auth_type: "free" requires "none" or "user_agent_header"; "free_with_key"/"freemium"/"paid" require "api_key", "oauth_or_wallet", "web_session", or "points_token".
 5. Put each dataset tag under the lowest tier covering it. Include at least 1 valid dataset tag when accept=true. Never place a paid or key-gated dataset on an interface marked access_tier="free". If unsure about free access, use "free_with_key" or "freemium".
@@ -169,6 +170,7 @@ export interface DiscoverUnmatchedOptions {
   llmModel?: string;
   geminiClient?: GeminiV3Client | null;
   fetchDoc?: (urls: readonly string[]) => Promise<FetchedOfficialDoc | null>;
+  probeEntry?: (entry: InterfaceCatalogEntry) => Promise<InterfaceVerificationStatus>;
 }
 
 function normalizeTokenKey(val: string): string {
@@ -651,11 +653,13 @@ export async function fetchSafeOfficialDoc(
   return null;
 }
 
-export function selectDiscoveryCandidates(
-  db: DatabaseSync,
-  unmatchedCounts: ReadonlyMap<string, number>,
-  maxCandidates = DEFAULT_MAX_CANDIDATES,
-): DiscoveryCandidateClue[] {
+export interface KnownInterfaceLookup {
+  knownHosts: Set<string>;
+  knownRoots: Set<string>;
+  knownKeys: Set<string>;
+}
+
+export function buildKnownInterfaceLookup(db: DatabaseSync): KnownInterfaceLookup {
   const existingRows = db
     .prepare("SELECT interface_id, name, provider, aliases, base_hosts, mcp_names FROM interfaces")
     .all() as {
@@ -690,47 +694,99 @@ export function selectDiscoveryCandidates(
       if (rd) knownRoots.add(rd);
     }
   }
+  return { knownHosts, knownRoots, knownKeys };
+}
+
+const SHARED_TENANT_SUFFIX_RE =
+  /(?:^|\.)(?:run\.app|github\.io|appspot\.com|pages\.dev|vercel\.app|netlify\.app|workers\.dev|hf\.space|eu\.org)$/i;
+
+export function isKnownInterfaceClue(rawLabel: string, lookup: KnownInterfaceLookup): boolean {
+  const label = rawLabel.trim();
+  if (!label) return false;
+  const hostMatch = label.match(HOST_IN_LABEL_RE);
+  const rawHost = (hostMatch?.[1] ?? hostMatch?.[2] ?? "").trim().toLowerCase() || null;
+  if (rawHost && !VALID_HOSTNAME_RE.test(rawHost)) {
+    return false;
+  }
+  if (/[a-z0-9]\.\.[a-z0-9]/i.test(label)) {
+    return false;
+  }
+  const host = rawHost;
+  const rootDomain = host ? getRootDomain(host) : null;
+  if (host) {
+    if (
+      rootDomain &&
+      (EXCLUDED_ROOT_DOMAINS.has(rootDomain) || SHARED_TENANT_SUFFIX_RE.test(rootDomain) || SHARED_TENANT_SUFFIX_RE.test(host))
+    ) {
+      return lookup.knownHosts.has(host);
+    }
+    if (lookup.knownHosts.has(host)) return true;
+    if (rootDomain && lookup.knownRoots.has(rootDomain)) {
+      return true;
+    }
+    if (rootDomain) {
+      return false;
+    }
+  }
+  const baseNameKey = normalizeTokenKey(label);
+  if (!baseNameKey || baseNameKey.length < 3) return false;
+  const baseTokens = baseNameKey
+    .split(" ")
+    .filter((t) => t !== "api" && t !== "mcp" && t !== "sdk" && t !== "cli");
+  const coreKey = baseTokens.join(" ");
+  return lookup.knownKeys.has(baseNameKey) || (coreKey.length >= 4 && lookup.knownKeys.has(coreKey));
+}
+
+export function selectDiscoveryCandidates(
+  db: DatabaseSync,
+  unmatchedCounts: ReadonlyMap<string, number>,
+  maxCandidates = DEFAULT_MAX_CANDIDATES,
+): DiscoveryCandidateClue[] {
+  const lookup = buildKnownInterfaceLookup(db);
 
   const grouped = new Map<string, DiscoveryCandidateClue>();
   for (const [rawLabel, count] of unmatchedCounts) {
     const label = rawLabel.trim();
     if (!label || count <= 0) continue;
     if (NOISE_CLUE_RE.test(label)) continue;
+    if (/[a-z0-9]\.\.[a-z0-9]/i.test(label)) continue;
+    if (isKnownInterfaceClue(label, lookup)) continue;
 
     const hostMatch = label.match(HOST_IN_LABEL_RE);
-    const host = (hostMatch?.[1] ?? hostMatch?.[2] ?? "").trim().toLowerCase() || null;
-    const rootDomain = host ? getRootDomain(host) : null;
-    if (host && (knownHosts.has(host) || (rootDomain && knownRoots.has(rootDomain)))) continue;
-    if (rootDomain && EXCLUDED_ROOT_DOMAINS.has(rootDomain)) continue;
+    const rawHost = (hostMatch?.[1] ?? hostMatch?.[2] ?? "").trim().toLowerCase() || null;
+    if (!rawHost || !VALID_HOSTNAME_RE.test(rawHost)) continue;
+    const host = rawHost;
+    const rootDomain = getRootDomain(host);
+    if (!rootDomain || EXCLUDED_ROOT_DOMAINS.has(rootDomain)) continue;
 
     const baseNameKey = normalizeTokenKey(label);
     if (!baseNameKey || baseNameKey.length < 3) continue;
-    const baseTokens = baseNameKey.split(" ").filter((t) => t !== "api" && t !== "mcp" && t !== "sdk" && t !== "cli");
-    const coreKey = baseTokens.join(" ");
-    if (knownKeys.has(baseNameKey) || (coreKey.length >= 4 && knownKeys.has(coreKey))) continue;
-    if (!host || !rootDomain) continue;
 
-    const groupKey = `root:${rootDomain}`;
+    const isSharedTenant =
+      SHARED_TENANT_SUFFIX_RE.test(rootDomain) || SHARED_TENANT_SUFFIX_RE.test(host);
+    const groupKey = isSharedTenant ? `host:${host}` : `root:${rootDomain}`;
     const prev = grouped.get(groupKey);
     if (prev) {
       prev.count += count;
-      const isBetterHost = prev.host === rootDomain && host !== rootDomain;
+      const isBetterHost = !isSharedTenant && prev.host === rootDomain && host !== rootDomain;
       if (isBetterHost || (host === prev.host && label.length < prev.label.length)) {
         prev.label = label;
         prev.host = host;
         const urls: string[] = [];
         urls.push(`https://${host}/`);
-        if (host !== `docs.${rootDomain}`) urls.push(`https://docs.${rootDomain}/`);
-        if (host !== rootDomain) urls.push(`https://${rootDomain}/`);
+        if (!isSharedTenant) {
+          if (host !== `docs.${rootDomain}`) urls.push(`https://docs.${rootDomain}/`);
+          if (host !== rootDomain) urls.push(`https://${rootDomain}/`);
+        }
         prev.candidateUrls = [...new Set(urls)].slice(0, 3);
       }
       continue;
     }
 
     const urls: string[] = [];
-    if (host !== `docs.${rootDomain}`) urls.push(`https://docs.${rootDomain}/`);
+    if (!isSharedTenant && host !== `docs.${rootDomain}`) urls.push(`https://docs.${rootDomain}/`);
     urls.push(`https://${host}/`);
-    if (host !== rootDomain) urls.push(`https://${rootDomain}/`);
+    if (!isSharedTenant && host !== rootDomain) urls.push(`https://${rootDomain}/`);
     grouped.set(groupKey, {
       label,
       count,
@@ -926,16 +982,19 @@ function buildValidatedEntry(
     return { ok: false, reason: "tier_auth_conflict" };
   }
 
+  const isSharedFetched =
+    SHARED_TENANT_SUFFIX_RE.test(fetchedRoot) || SHARED_TENANT_SUFFIX_RE.test(fetchedHost);
+  const hostMatchesFetched = (h: string): boolean => {
+    if (!VALID_HOSTNAME_RE.test(h)) return false;
+    const hr = getRootDomain(h);
+    if (EXCLUDED_ROOT_DOMAINS.has(hr)) return false;
+    return isSharedFetched ? h === fetchedHost : hr === fetchedRoot;
+  };
   const rawHosts = asStringArray(raw.base_hosts)
     .map((h) => h.replace(/^https?:\/\//i, "").split("/")[0]?.toLowerCase() ?? "")
-    .filter(
-      (h) =>
-        VALID_HOSTNAME_RE.test(h) &&
-        getRootDomain(h) === fetchedRoot &&
-        !EXCLUDED_ROOT_DOMAINS.has(getRootDomain(h)),
-    );
+    .filter(hostMatchesFetched);
   const candidateHosts = [
-    ...(clue.host && VALID_HOSTNAME_RE.test(clue.host) && getRootDomain(clue.host) === fetchedRoot ? [clue.host] : []),
+    ...(clue.host && hostMatchesFetched(clue.host) ? [clue.host] : []),
     ...(VALID_HOSTNAME_RE.test(fetchedHost) ? [fetchedHost] : []),
     ...rawHosts,
   ];
@@ -1071,6 +1130,21 @@ export async function discoverUnmatchedInterfaces(
         count: clue.count,
       });
       continue;
+    }
+
+    if (opts.probeEntry) {
+      try {
+        const probed = await opts.probeEntry(entry);
+        const allowL3 =
+          entry.access_tier === "free" &&
+          (entry.auth_type === "none" || entry.auth_type === "user_agent_header");
+        if (probed === "l3_live_verified" && allowL3) {
+          entry.verification_status = "l3_live_verified";
+        } else if (probed === "l2_endpoint_reachable" || (probed === "l3_live_verified" && !allowL3)) {
+          entry.verification_status = "l2_endpoint_reachable";
+        }
+      } catch {
+      }
     }
 
     db.exec("SAVEPOINT sp_auto_iface");

@@ -3157,9 +3157,17 @@ async function renderInterfaces() {
     btn.addEventListener("click", () => {
       clearHashQuery();
       ifaceState.q = btn.dataset.ifaceSample || "";
+      ifaceState.accessTier = "";
+      ifaceState.market = "";
+      ifaceState.kind = "";
+      ifaceState.verificationStatus = "";
       ifaceState.page = 1;
       const inp = $("#iface-q");
       if (inp) inp.value = ifaceState.q;
+      ["#iface-tier", "#iface-market", "#iface-kind", "#iface-status"].forEach((sel) => {
+        const el = $(sel);
+        if (el) el.value = "";
+      });
       void loadList();
     });
   });

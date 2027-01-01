@@ -307,6 +307,41 @@ export function computePackageHash(files: { path: string; sha256?: string }[]): 
   return sha256Hex(sig);
 }
 
+export const PLATFORM_WRAPPER_BASENAMES = new Set([
+  "_meta.json",
+  "_skillhub_meta.json",
+  "skill-card.md",
+  ".ds_store",
+  "thumbs.db",
+]);
+
+export function isPlatformWrapperFile(filePath: string): boolean {
+  const norm = filePath.replace(/\\/g, "/").toLowerCase();
+  const segments = norm.split("/");
+  if (segments.includes("__macosx")) return true;
+  const base = segments[segments.length - 1] ?? "";
+  return PLATFORM_WRAPPER_BASENAMES.has(base);
+}
+
+export function computeCleanPackageSha256(
+  files: readonly { path: string; size?: number; sha256?: string }[],
+): string | null {
+  const authorFiles = files
+    .filter((f) => Boolean(f.path) && !isPlatformWrapperFile(f.path))
+    .map((f) => ({
+      path: f.path.replace(/^\/+/, "").replace(/\\/g, "/"),
+      sha: f.sha256 ?? `size:${f.size ?? 0}`,
+    }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  if (authorFiles.length === 0) return null;
+  const h = createHash("sha256");
+  for (const f of authorFiles) {
+    h.update(`${f.path}:${f.sha}\n`);
+  }
+  return h.digest("hex");
+}
+
 const CTRL_CHAR_TEST_RE = /[\u0000-\u001f\u007f-\u009f]/u;
 
 export function cleanArchiveRelPath(raw: string): string | null {

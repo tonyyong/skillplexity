@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveV3DbPath } from "../core/db.js";
 import { auditInterfaceCatalogDb } from "../core/interface-catalog.js";
-import { hasTable } from "../core/schema-v4.js";
+import { detectSkillLanguage, hasTable } from "../core/schema-v4.js";
 import {
   canonicalGithubTargetKey,
   detectInvalidFrontmatterYaml,
@@ -46,7 +46,6 @@ const VALID_V4_IMPL_QUALITIES = new Set([
   "uninspected",
 ]);
 const VALID_V4_SECURITY_STATUSES = new Set(["clean", "suspicious", "uninspected"]);
-const CJK_RE = /[\u4e00-\u9fff]/;
 
 function extractGitHubRepo(rawUrl: string, includeTargetPath: boolean): string | null {
   if (includeTargetPath) return canonicalGithubTargetKey(rawUrl);
@@ -300,7 +299,8 @@ export function auditV3Db(db: DatabaseSync): DbAuditReport {
     if (!o.summary || !o.summary.trim()) {
       emptySummaries.push({ object_id: o.object_id, name: o.name });
     }
-    if (o.language === "en" && CJK_RE.test(o.name || "")) {
+    const titleLang = o.language === "en" ? detectSkillLanguage(o.name || "", "") : "en";
+    if (o.language === "en" && (titleLang === "zh" || titleLang === "ja" || titleLang === "ko")) {
       cjkEnNames.push({ object_id: o.object_id, name: o.name });
     }
     const objSources = sourcesByObj.get(o.object_id) ?? [];

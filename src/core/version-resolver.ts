@@ -1,16 +1,14 @@
-import * as crypto from "node:crypto";
+import {
+  computeCleanPackageSha256,
+  isPlatformWrapperFile,
+  PLATFORM_WRAPPER_BASENAMES,
+} from "../crawlers/package.js";
 import { compareVersionLabels } from "../identity/resolver/object.js";
 import type { PackageFile } from "../identity/types.js";
 import { dotInt8, type DecisionQuestion, type GeminiV3Client } from "./gemini-client.js";
 import { extractSkillHubPair } from "./skill-card.js";
 
-const PLATFORM_WRAPPER_BASENAMES = new Set([
-  "_meta.json",
-  "_skillhub_meta.json",
-  "skill-card.md",
-  ".ds_store",
-  "thumbs.db",
-]);
+export { computeCleanPackageSha256, isPlatformWrapperFile };
 
 const BOILERPLATE_BASENAMES = new Set([
   ...PLATFORM_WRAPPER_BASENAMES,
@@ -50,30 +48,6 @@ const GENERIC_SLUGS = new Set([
   "backtest",
   "screener",
 ]);
-
-export function isPlatformWrapperFile(filePath: string): boolean {
-  const norm = filePath.replace(/\\/g, "/").toLowerCase();
-  if (norm.includes("__macosx/")) return true;
-  const base = norm.split("/").pop() ?? "";
-  return PLATFORM_WRAPPER_BASENAMES.has(base);
-}
-
-export function computeCleanPackageSha256(files: readonly PackageFile[]): string | null {
-  const authorFiles = files
-    .filter((f) => Boolean(f.path) && !isPlatformWrapperFile(f.path))
-    .map((f) => ({
-      path: f.path.replace(/^\/+/, "").replace(/\\/g, "/"),
-      sha: f.sha256 ?? `size:${f.size}`,
-    }))
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-
-  if (authorFiles.length === 0) return null;
-  const h = crypto.createHash("sha256");
-  for (const f of authorFiles) {
-    h.update(`${f.path}:${f.sha}\n`);
-  }
-  return h.digest("hex");
-}
 
 export interface FrontmatterSignals {
   name: string | null;

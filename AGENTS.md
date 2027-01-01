@@ -44,7 +44,7 @@ npm run takedown -- --id <objectId-or-url> --reason <reason>
 - `src/pipeline/` — Daily incremental v4 refresh (`daily-refresh.ts`), crawl orchestrator (`daily-crawl.ts`), DB downloader (`download-db.ts`), public metadata exporter (`export-public-db.ts`), zero-LLM interface catalog cascade sync (`sync-interfaces.ts`), periodic interface reachability re-verifier (`verify-interfaces.ts`), source repair (`repair-sources.ts`), search quality benchmark (`bench-search.ts`), 4-layer QA gates (`audit-db.ts`, `canary-links.ts`, `verify-corpus.ts`, `e2e-browser.ts`), v4 takedown CLI (`takedown.ts`).
 - `src/crawlers/`, `src/identity/`, `src/parser/` — 6 active daily upstream crawlers (7 indexed platforms incl. historical SkillsMP; Markdown-only entry gate), package backfill, and fingerprinting.
 - `config/` — Audit threshold configuration (`audit.json`).
-- `web/` — Investor Skill Library, Investor Data Interfaces (`#/interfaces`, `#/interfaces?id=<id>`), Detail, MCP-first Connect & Install (`#/connect`), Daily Refresh Report SPA, plus SEO/discovery assets (`robots.txt`, `sitemap.xml`, `llms.txt`, `og-image.png`).
+- `web/` — Investor Skill Library (with persistent browse-mode sort `downloads` / `recent`), Investor Data Interfaces (`#/interfaces`, `#/interfaces?id=<id>`), Detail, MCP-first Connect & Install (`#/connect`), Daily Refresh Report SPA, plus SEO/discovery assets (`robots.txt`, `sitemap.xml`, `llms.txt`, `og-image.png`).
 - `tests/` — `unit/`, `regression/`, `deployment/`.
 - `docs/` — Single source of truth for data schema (`data-schema.md`), AI models & static scanner I/O (`ai-pipeline-and-models.md`), architecture, pipeline, API, and deployment documentation.
 

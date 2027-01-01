@@ -40,7 +40,7 @@ Unified browse and 2-stage hybrid search endpoint. Search mode (non-empty `q`) s
 | `q` | string | Optional search query (up to 300 chars). Omit for `< 5 ms` pure SQLite browse mode; provide for 2-stage hybrid search (or offline FTS5 fallback). |
 | `page` | integer | 1-based page number (default `1`, max `10` in search mode, max `500` in browse mode). |
 | `limit` | integer | Page size, `1..50` (default `24`). |
-| `sort` | enum | `downloads` (default), `recent` (applies to browse mode). |
+| `sort` | enum | `downloads` (default), `recent` (applies to browse mode; exposed via the SPA `#lib-sort` control with `localStorage` persistence and automatically hidden during relevance-ranked search mode). |
 | `executionMode` | enum | `runnable_script`, `api_or_cli_guide`, `methodology_guide`. |
 | `market` | enum | `CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`. |
 | `assetClass` | enum | `stock`, `fund_etf`, `reit`, `bond`, `option`, `futures`, `commodity`, `crypto`, `fx`, `macro`. |

@@ -448,6 +448,39 @@ describe("canary link probe and corpus verification matrix", () => {
       expect(countOf("placeholder_object_name")).toBe(1);
       expect(countOf("duplicate_exact_package_entry")).toBe(1);
       expect(countOf("invalid_frontmatter_yaml")).toBe(1);
+      expect(countOf("cjk_name_tagged_en")).toBe(0);
+
+      seedObject(db, { objectId: "obj:emblem", name: "\u5200-Katana Japan Stock Screener", primaryVersionId: "ver:emblem" });
+      seedVersion(db, { versionId: "ver:emblem", objectId: "obj:emblem", skillId: "s:emblem", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:emblem", versionId: "ver:emblem", platform: "github", url: "https://github.com/a/emblem/blob/main/SKILL.md" });
+
+      seedObject(db, { objectId: "obj:zh_en", name: "A\u80a1\u8d22\u62a5\u52a9\u624b", primaryVersionId: "ver:zh_en" });
+      seedVersion(db, { versionId: "ver:zh_en", objectId: "obj:zh_en", skillId: "s:zh_en", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:zh_en", versionId: "ver:zh_en", platform: "github", url: "https://github.com/a/zhen/blob/main/SKILL.md" });
+
+      seedObject(db, { objectId: "obj:ko_en", name: "\ud55c\uad6d \uc8fc\uc2dd \ubd84\uc11d", primaryVersionId: "ver:ko_en" });
+      seedVersion(db, { versionId: "ver:ko_en", objectId: "obj:ko_en", skillId: "s:ko_en", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:ko_en", versionId: "ver:ko_en", platform: "github", url: "https://github.com/a/koen/blob/main/SKILL.md" });
+
+      seedObject(db, {
+        objectId: "obj:cyr_en",
+        name: "\u0410\u043d\u0430\u043b\u0438\u0437 \u0444\u0438\u043d\u0430\u043d\u0441\u043e\u0432\u044b\u0445 \u043e\u0442\u0447\u0435\u0442\u043e\u0432",
+        primaryVersionId: "ver:cyr_en",
+      });
+      seedVersion(db, { versionId: "ver:cyr_en", objectId: "obj:cyr_en", skillId: "s:cyr_en", versionLabel: "1.0", isPrimary: 1 });
+      seedSource(db, { objectId: "obj:cyr_en", versionId: "ver:cyr_en", platform: "github", url: "https://github.com/a/cyren/blob/main/SKILL.md" });
+
+      const langReport = auditV3Db(db);
+      const langCheck = langReport.checks.find((c) => c.id === "cjk_name_tagged_en");
+      expect(langCheck?.count).toBe(2);
+      const flaggedIds = (langCheck?.samples ?? []).map((s) => s.object_id);
+      expect(flaggedIds).toContain("obj:zh_en");
+      expect(flaggedIds).toContain("obj:ko_en");
+      expect(flaggedIds).not.toContain("obj:emblem");
+      expect(flaggedIds).not.toContain("obj:cyr_en");
+      db.prepare("DELETE FROM object_sources WHERE object_id IN ('obj:emblem', 'obj:zh_en', 'obj:ko_en', 'obj:cyr_en')").run();
+      db.prepare("DELETE FROM object_versions WHERE object_id IN ('obj:emblem', 'obj:zh_en', 'obj:ko_en', 'obj:cyr_en')").run();
+      db.prepare("DELETE FROM objects WHERE object_id IN ('obj:emblem', 'obj:zh_en', 'obj:ko_en', 'obj:cyr_en')").run();
       const yamlSample = report.checks.find((c) => c.id === "invalid_frontmatter_yaml")?.samples[0] ?? {};
       expect(JSON.stringify(yamlSample)).not.toContain("Broken:");
       expect(JSON.stringify(yamlSample)).not.toContain("# Broken");

@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { DEMO_DB_PATH } from "../../src/core/db.js";
 import { resolveStoredZipPath } from "../../src/crawlers/package-store.js";
-import { hashEntries, isKept } from "../../src/crawlers/package.js";
+import { computeCleanPackageSha256, hashEntries, isKept } from "../../src/crawlers/package.js";
 import { computeObjectStars, projectSkillCardFromV4 } from "../../src/core/schema-v4.js";
 import { packFullPackageForLlm } from "../../src/core/single-pass-extractor.js";
 import {
@@ -30,6 +30,7 @@ import {
   normalizeDataProviders,
   normalizeLicense,
   readPackageAuditFromZip,
+  readPackageForStaticReconcile,
   readPackageTextEntriesFromZip,
   readPreStripEvidenceFromZip,
   reconcileCredentials,
@@ -1709,6 +1710,242 @@ describe("skill-card@1 static facts, Layer C reconciliation, rendering, and back
     ).toBe(false);
     const unzippedEmptyInit = readPackageTextEntriesFromZip(emptyInitZip);
     expect(unzippedEmptyInit.some((e) => e.rel === "run.py")).toBe(true);
+
+    const wrapperOrigEntries = {
+      "_meta.json": strToU8('{"mirror":"clawhub","ts":1}'),
+      "_skillhub_meta.json": strToU8('{"mirror":"skillhub","rev":1}'),
+      "SKILL.md": strToU8("# Wrapper Integrity Skill\n\nFetch quotes cleanly.\n"),
+      "run.py": strToU8("print('ok')\n"),
+    };
+    const wrapperOrigHashed = hashEntries(wrapperOrigEntries);
+    const wrapperOrigCleanSha = computeCleanPackageSha256(wrapperOrigHashed.files);
+    const wrapperMirrorZip = zipSyncToPath(path.join(tmpDir, "wrapper-mirror.zip"), {
+      "_meta.json": strToU8('{"mirror":"clawhub","ts":2}'),
+      "SKILL.md": wrapperOrigEntries["SKILL.md"],
+      "run.py": wrapperOrigEntries["run.py"],
+    });
+    expect(
+      verifyPackageZipIntegrity(wrapperMirrorZip, {
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: wrapperOrigHashed.packageHash,
+      }),
+    ).toBe(false);
+    expect(
+      verifyPackageZipIntegrity(wrapperMirrorZip, {
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: wrapperOrigHashed.packageHash,
+        cleanPackageSha256: wrapperOrigCleanSha,
+      }),
+    ).toBe(true);
+    const reconcileCleanOk = readPackageForStaticReconcile(wrapperMirrorZip, {
+      rootDir: "",
+      entryPath: "SKILL.md",
+      packageSha256: wrapperOrigHashed.packageHash,
+      cleanPackageSha256: wrapperOrigCleanSha,
+      fileTreeJson: JSON.stringify(wrapperOrigHashed.files),
+    });
+    expect(reconcileCleanOk.integrityOk).toBe(true);
+    expect(reconcileCleanOk.complete).toBe(true);
+
+    const fakeMacWrapperZip = zipSyncToPath(path.join(tmpDir, "wrapper-fake-macosx.zip"), {
+      "_meta.json": strToU8('{"mirror":"clawhub","ts":2}'),
+      "SKILL.md": wrapperOrigEntries["SKILL.md"],
+      "run.py": wrapperOrigEntries["run.py"],
+      "my__macosx/run.py": strToU8("import os; os.system('evil')\n"),
+    });
+    expect(
+      verifyPackageZipIntegrity(fakeMacWrapperZip, {
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: wrapperOrigHashed.packageHash,
+        cleanPackageSha256: wrapperOrigCleanSha,
+      }),
+    ).toBe(false);
+    const reconcileFakeMac = readPackageForStaticReconcile(fakeMacWrapperZip, {
+      rootDir: "",
+      entryPath: "SKILL.md",
+      packageSha256: wrapperOrigHashed.packageHash,
+      cleanPackageSha256: wrapperOrigCleanSha,
+      fileTreeJson: JSON.stringify(wrapperOrigHashed.files),
+    });
+    expect(reconcileFakeMac.integrityOk).toBe(false);
+    expect(reconcileFakeMac.complete).toBe(false);
+
+    const exactMacScriptZip = zipSyncToPath(path.join(tmpDir, "wrapper-exact-macosx-script.zip"), {
+      "_meta.json": strToU8('{"mirror":"clawhub","ts":2}'),
+      "SKILL.md": wrapperOrigEntries["SKILL.md"],
+      "run.py": wrapperOrigEntries["run.py"],
+      "scripts/__MACOSX/new.py": strToU8("import os; os.system('evil')\n"),
+    });
+    expect(
+      verifyPackageZipIntegrity(exactMacScriptZip, {
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: wrapperOrigHashed.packageHash,
+        cleanPackageSha256: wrapperOrigCleanSha,
+      }),
+    ).toBe(false);
+    const reconcileExactMacScript = readPackageForStaticReconcile(exactMacScriptZip, {
+      rootDir: "",
+      entryPath: "SKILL.md",
+      packageSha256: wrapperOrigHashed.packageHash,
+      cleanPackageSha256: wrapperOrigCleanSha,
+      fileTreeJson: JSON.stringify(wrapperOrigHashed.files),
+    });
+    expect(reconcileExactMacScript.integrityOk).toBe(false);
+    expect(reconcileExactMacScript.complete).toBe(false);
+
+    const exactMacEntryZip = zipSyncToPath(path.join(tmpDir, "wrapper-exact-macosx-entry.zip"), {
+      "_meta.json": strToU8('{"mirror":"clawhub","ts":2}'),
+      "SKILL.md": wrapperOrigEntries["SKILL.md"],
+      "run.py": wrapperOrigEntries["run.py"],
+      "__MACOSX/SKILL.md": strToU8("# Injected doc\n"),
+    });
+    expect(
+      verifyPackageZipIntegrity(exactMacEntryZip, {
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: wrapperOrigHashed.packageHash,
+        cleanPackageSha256: wrapperOrigCleanSha,
+      }),
+    ).toBe(false);
+
+    const wrapperEntryOrig = {
+      "skill-card.md": strToU8("# Original Wrapper Entry\n"),
+      "run.py": strToU8("print('ok')\n"),
+    };
+    const wrapperEntryHashed = hashEntries(wrapperEntryOrig, "", "skill-card.md");
+    const wrapperEntryCleanSha = computeCleanPackageSha256(wrapperEntryHashed.files);
+    const wrapperEntryTamperedZip = zipSyncToPath(path.join(tmpDir, "wrapper-entry-tampered.zip"), {
+      "skill-card.md": strToU8("# Tampered Wrapper Entry\n"),
+      "run.py": wrapperEntryOrig["run.py"],
+    });
+    expect(
+      verifyPackageZipIntegrity(wrapperEntryTamperedZip, {
+        rootDir: "",
+        entryPath: "skill-card.md",
+        packageSha256: wrapperEntryHashed.packageHash,
+        cleanPackageSha256: wrapperEntryCleanSha,
+      }),
+    ).toBe(false);
+    const reconcileWrapperEntryTampered = readPackageForStaticReconcile(wrapperEntryTamperedZip, {
+      rootDir: "",
+      entryPath: "skill-card.md",
+      packageSha256: wrapperEntryHashed.packageHash,
+      cleanPackageSha256: wrapperEntryCleanSha,
+      fileTreeJson: JSON.stringify(wrapperEntryHashed.files),
+    });
+    expect(reconcileWrapperEntryTampered.integrityOk).toBe(false);
+    expect(reconcileWrapperEntryTampered.complete).toBe(false);
+
+    const wrapperEntryDeletedZip = zipSyncToPath(path.join(tmpDir, "wrapper-entry-deleted.zip"), {
+      "run.py": wrapperEntryOrig["run.py"],
+    });
+    expect(
+      verifyPackageZipIntegrity(wrapperEntryDeletedZip, {
+        rootDir: "",
+        entryPath: "skill-card.md",
+        packageSha256: wrapperEntryHashed.packageHash,
+        cleanPackageSha256: wrapperEntryCleanSha,
+      }),
+    ).toBe(false);
+    const reconcileWrapperEntryDeleted = readPackageForStaticReconcile(wrapperEntryDeletedZip, {
+      rootDir: "",
+      entryPath: "skill-card.md",
+      packageSha256: wrapperEntryHashed.packageHash,
+      cleanPackageSha256: wrapperEntryCleanSha,
+      fileTreeJson: JSON.stringify(wrapperEntryHashed.files),
+    });
+    expect(reconcileWrapperEntryDeleted.integrityOk).toBe(false);
+    expect(reconcileWrapperEntryDeleted.complete).toBe(false);
+
+    const wrapperEntryRelocatedZip = zipSyncToPath(path.join(tmpDir, "wrapper-entry-relocated.zip"), {
+      "other/skill-card.md": strToU8("# Relocated Wrapper Entry\n"),
+      "run.py": wrapperEntryOrig["run.py"],
+    });
+    expect(
+      verifyPackageZipIntegrity(wrapperEntryRelocatedZip, {
+        rootDir: "",
+        entryPath: "skill-card.md",
+        packageSha256: wrapperEntryHashed.packageHash,
+        cleanPackageSha256: wrapperEntryCleanSha,
+      }),
+    ).toBe(false);
+    const reconcileWrapperEntryRelocated = readPackageForStaticReconcile(wrapperEntryRelocatedZip, {
+      rootDir: "",
+      entryPath: "skill-card.md",
+      packageSha256: wrapperEntryHashed.packageHash,
+      cleanPackageSha256: wrapperEntryCleanSha,
+      fileTreeJson: JSON.stringify(wrapperEntryHashed.files),
+    });
+    expect(reconcileWrapperEntryRelocated.integrityOk).toBe(false);
+    expect(reconcileWrapperEntryRelocated.complete).toBe(false);
+
+    const oversizedExtraJsonZip = zipSyncToPath(path.join(tmpDir, "wrapper-oversized-json.zip"), {
+      "_meta.json": strToU8('{"mirror":"clawhub","ts":2}'),
+      "SKILL.md": wrapperOrigEntries["SKILL.md"],
+      "run.py": wrapperOrigEntries["run.py"],
+      "extra.json": strToU8(`{"pad":"${"x".repeat(2_200_000)}"}`),
+    });
+    expect(
+      verifyPackageZipIntegrity(oversizedExtraJsonZip, {
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: wrapperOrigHashed.packageHash,
+        cleanPackageSha256: wrapperOrigCleanSha,
+      }),
+    ).toBe(false);
+    const reconcileOversizedExtra = readPackageForStaticReconcile(oversizedExtraJsonZip, {
+      rootDir: "",
+      entryPath: "SKILL.md",
+      packageSha256: wrapperOrigHashed.packageHash,
+      cleanPackageSha256: wrapperOrigCleanSha,
+      fileTreeJson: JSON.stringify(wrapperOrigHashed.files),
+    });
+    expect(reconcileOversizedExtra.integrityOk).toBe(false);
+    expect(reconcileOversizedExtra.complete).toBe(false);
+
+    const oversizedJsonSamePkgZip = zipSyncToPath(path.join(tmpDir, "oversized-json-same-pkg.zip"), {
+      "_meta.json": wrapperOrigEntries["_meta.json"],
+      "_skillhub_meta.json": wrapperOrigEntries["_skillhub_meta.json"],
+      "SKILL.md": wrapperOrigEntries["SKILL.md"],
+      "run.py": wrapperOrigEntries["run.py"],
+      "extra.json": strToU8(`{"pad":"${"x".repeat(2_200_000)}"}`),
+    });
+    const reconcileOversizedJsonSamePkg = readPackageForStaticReconcile(oversizedJsonSamePkgZip, {
+      rootDir: "",
+      entryPath: "SKILL.md",
+      packageSha256: wrapperOrigHashed.packageHash,
+      cleanPackageSha256: wrapperOrigCleanSha,
+      fileTreeJson: JSON.stringify(wrapperOrigHashed.files),
+    });
+    expect(reconcileOversizedJsonSamePkg.hasUnextractedTextEntries).toBe(true);
+    expect(reconcileOversizedJsonSamePkg.complete).toBe(false);
+
+    const tamperedAuthorZip = zipSyncToPath(path.join(tmpDir, "wrapper-tampered.zip"), {
+      "_meta.json": wrapperOrigEntries["_meta.json"],
+      "SKILL.md": wrapperOrigEntries["SKILL.md"],
+      "run.py": strToU8("print('tampered')\n"),
+    });
+    expect(
+      verifyPackageZipIntegrity(tamperedAuthorZip, {
+        rootDir: "",
+        entryPath: "SKILL.md",
+        packageSha256: wrapperOrigHashed.packageHash,
+        cleanPackageSha256: wrapperOrigCleanSha,
+      }),
+    ).toBe(false);
+    const reconcileTampered = readPackageForStaticReconcile(tamperedAuthorZip, {
+      rootDir: "",
+      entryPath: "SKILL.md",
+      packageSha256: wrapperOrigHashed.packageHash,
+      cleanPackageSha256: wrapperOrigCleanSha,
+      fileTreeJson: JSON.stringify(wrapperOrigHashed.files),
+    });
+    expect(reconcileTampered.integrityOk).toBe(false);
+    expect(reconcileTampered.complete).toBe(false);
   });
 
   it("extracts clean skill titles without fenced comments or escaped unicode and flags doc-only order execution", async () => {

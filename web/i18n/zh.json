@@ -88,6 +88,7 @@
   "quickInstallAria": "快捷安装方式",
   "pageNumAria": "页码",
   "selectSourceAria": "选择上游来源",
+  "sortAria": "排序方式",
   "types": {
     "": "全部类型",
     "runnable_script": "自带脚本",
@@ -269,6 +270,10 @@
     "7d": "7 天内",
     "30d": "30 天内",
     "90d": "近 3 个月"
+  },
+  "sortOptions": {
+    "downloads": "排序：热门下载",
+    "recent": "排序：最近更新"
   },
   "connect": {
     "eyebrow": "让你的 AI Agent 秒变专业投研助手",

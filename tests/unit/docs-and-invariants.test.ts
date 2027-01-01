@@ -377,9 +377,14 @@ describe("repo-wide call-site invariants and docs parity", () => {
       types: Record<string, string>;
       investmentPhilosophies: Record<string, string>;
       accessTiers: Record<string, string>;
+      sortAria: string;
+      sortOptions: Record<string, string>;
     };
     expect(webApp).toContain("Batch-inspect 1-10 skills");
     expect(webApp).not.toContain("Batch-inspect 1-5 skills");
+    expect(zhJson.sortAria).toBeTruthy();
+    expect(zhJson.sortOptions.downloads).toBeTruthy();
+    expect(zhJson.sortOptions.recent).toBeTruthy();
     expect(zhJson.connect.toolGetDesc).toContain("1\u201310");
     expect(zhJson.connect.toolGetDesc).not.toContain("1\u20135");
     for (const mcpTab of ["claude-code", "codex", "json", "gemini-cli", "opencode"]) {

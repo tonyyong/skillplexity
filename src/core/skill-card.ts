@@ -36,13 +36,16 @@ export function clauseForIndex(line: string, idx: number): string {
 import { packagesDirPath } from "../crawlers/package-store.js";
 import {
   cleanArchiveRelPath,
+  computeCleanPackageSha256,
   detectArchiveWrapper,
   EXCLUDE_DIRS,
   hashEntries,
   isKept,
   isNodeModulesScriptPath,
+  isPlatformWrapperFile,
   MAX_FILE_BYTES,
   MAX_TOTAL_DECOMPRESSED,
+  PLATFORM_WRAPPER_BASENAMES,
   scanPreStripEntries,
   sha256Hex,
   streamingUnzipBounded,
@@ -1310,12 +1313,62 @@ function isStaticScannablePath(rel: string): boolean {
   return isStaticTextPath(rel) || path.basename(rel).toLowerCase() === "bun.lockb";
 }
 
+function hasUnverifiedCleanFallbackFiles(
+  files: readonly { path: string }[],
+  entryPath?: string | null,
+): boolean {
+  const normEntry = (entryPath || "SKILL.md").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  if (isPlatformWrapperFile(normEntry)) return true;
+  for (const f of files) {
+    if (!isPlatformWrapperFile(f.path)) continue;
+    const norm = f.path.replace(/\\/g, "/").toLowerCase();
+    const base = norm.split("/").pop() ?? "";
+    if (norm === normEntry || base === "skill.md") {
+      return true;
+    }
+    if (PLATFORM_WRAPPER_BASENAMES.has(base)) continue;
+    if (
+      SCRIPT_EXT_RE.test(norm) ||
+      COMPANION_DOC_EXT_RE.test(norm) ||
+      !base.startsWith("._")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnextractedOversizedAuthorFile(
+  oversizedFiles: readonly { rawName: string; size: number }[],
+  allArchivePaths: readonly string[],
+  rootNorm: string,
+  entryPath?: string | null,
+): boolean {
+  if (oversizedFiles.length === 0) return false;
+  const wrapper = detectArchiveWrapper(allArchivePaths, rootNorm);
+  for (const skipped of oversizedFiles) {
+    const clean = cleanArchiveRelPath(skipped.rawName);
+    if (!clean) continue;
+    let rel = wrapper && clean.startsWith(wrapper) ? clean.slice(wrapper.length) : clean;
+    if (!rel) continue;
+    if (rootNorm) {
+      if (rel === rootNorm || !rel.startsWith(`${rootNorm}/`)) continue;
+      rel = rel.slice(rootNorm.length + 1);
+    }
+    if (!rel || isExcludedScopedRelPath(rel)) continue;
+    if (isPlatformWrapperFile(rel) && !hasUnverifiedCleanFallbackFiles([{ path: rel }], entryPath)) continue;
+    if (isKept(rel) || path.basename(rel) === "Pipfile") return true;
+  }
+  return false;
+}
+
 export function readPackageForStaticReconcile(
   zipPath: string,
   opts: {
     rootDir?: string | null;
     entryPath?: string | null;
     packageSha256?: string | null;
+    cleanPackageSha256?: string | null;
     skillMdSha256?: string | null;
     fileTreeJson?: string | null;
   } = {},
@@ -1372,10 +1425,22 @@ export function readPackageForStaticReconcile(
   }
 
   let integrityOk = true;
+  let usedCleanFallback = false;
   if (opts.packageSha256 || opts.skillMdSha256) {
     const hashed = hashEntries(entries, rootNorm, opts.entryPath, allArchivePaths);
     if (opts.packageSha256) {
-      integrityOk = hashed.packageHash === opts.packageSha256;
+      const pkgMatch = hashed.packageHash === opts.packageSha256;
+      const cleanHash =
+        !pkgMatch && opts.cleanPackageSha256 ? computeCleanPackageSha256(hashed.files) : null;
+      const cleanMatch = Boolean(
+        opts.cleanPackageSha256 &&
+          cleanHash !== null &&
+          cleanHash === opts.cleanPackageSha256 &&
+          !hasUnverifiedCleanFallbackFiles(hashed.files, opts.entryPath) &&
+          !hasUnextractedOversizedAuthorFile(oversizedFiles, allArchivePaths, rootNorm, opts.entryPath),
+      );
+      integrityOk = pkgMatch || cleanMatch;
+      usedCleanFallback = !pkgMatch && cleanMatch;
     } else if (opts.skillMdSha256) {
       integrityOk = hashed.skillMdSha256 === opts.skillMdSha256;
     }
@@ -1437,11 +1502,12 @@ export function readPackageForStaticReconcile(
   }
   for (const skipped of oversizedFiles) {
     const rel = scopeRel(skipped.rawName);
-    if (rel && !bytesByRel.has(rel)) {
+    if (!rel) continue;
+    if (!bytesByRel.has(rel)) {
       oversizedSizeByRel.set(rel, skipped.size);
     }
-    if (!SCRIPT_EXT_RE.test(skipped.rawName) && !COMPANION_DOC_EXT_RE.test(skipped.rawName)) continue;
-    if (!rel || seenRel.has(rel)) continue;
+    if (!SCRIPT_EXT_RE.test(rel) && !COMPANION_DOC_EXT_RE.test(rel) && !isStaticTextPath(rel)) continue;
+    if (seenRel.has(rel)) continue;
     if (!isKept(rel) && path.basename(rel) !== "Pipfile") continue;
     seenRel.add(rel);
     const item: PackageTextEntry = { rel, size: skipped.size, text: null };
@@ -1484,6 +1550,7 @@ export function readPackageForStaticReconcile(
             continue;
           }
           if (isExcludedScopedRelPath(normPath)) continue;
+          if (usedCleanFallback && isPlatformWrapperFile(normPath)) continue;
           const base = path.basename(normPath);
           const lowerBase = base.toLowerCase();
           if (!isKept(normPath) && base !== "Pipfile" && lowerBase !== "bun.lockb") continue;
@@ -1552,21 +1619,31 @@ export function verifyPackageZipIntegrity(
     rootDir?: string | null;
     entryPath?: string | null;
     packageSha256?: string | null;
+    cleanPackageSha256?: string | null;
     skillMdSha256?: string | null;
   },
 ): boolean {
   if (!expected.packageSha256 && !expected.skillMdSha256) return true;
   try {
     const buf = new Uint8Array(fs.readFileSync(zipPath));
-    const { ok, entries, allArchivePaths, exceededTotal } = streamingUnzipBounded(buf, {
+    const { ok, entries, allArchivePaths, oversizedFiles, exceededTotal } = streamingUnzipBounded(buf, {
       maxFileBytes: MAX_FILE_BYTES,
       maxTotalBytes: MAX_TOTAL_DECOMPRESSED,
       failOnFileOversize: false,
     });
     if (!ok || exceededTotal) return false;
-    const hashed = hashEntries(entries, expected.rootDir ?? "", expected.entryPath, allArchivePaths);
+    const rootNorm = (expected.rootDir ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const hashed = hashEntries(entries, rootNorm, expected.entryPath, allArchivePaths);
     if (expected.packageSha256) {
-      return hashed.packageHash === expected.packageSha256;
+      if (hashed.packageHash === expected.packageSha256) return true;
+      const cleanHash = expected.cleanPackageSha256 ? computeCleanPackageSha256(hashed.files) : null;
+      return Boolean(
+        expected.cleanPackageSha256 &&
+          cleanHash !== null &&
+          cleanHash === expected.cleanPackageSha256 &&
+          !hasUnverifiedCleanFallbackFiles(hashed.files, expected.entryPath) &&
+          !hasUnextractedOversizedAuthorFile(oversizedFiles, allArchivePaths, rootNorm, expected.entryPath),
+      );
     }
     if (expected.skillMdSha256 && hashed.skillMdSha256 !== expected.skillMdSha256) return false;
     return true;

@@ -137,7 +137,7 @@ curl -fsSG "https://skillplexity.com/api/objects/<objectId>/install?agent=codex"
 ## 为什么选择 Skillplexity？
 
 * **高信噪比，每日增量更新**：每日并行同步 6 大活跃抓取源（GitHub、SkillHub、ClawHub、AgentSkill.sh、ModelScope、Skills.sh；含历史 SkillsMP 共 7 平台），自动剔除非投资噪声、空壳包与 `suspicious` / `stub_or_mock` 风险项。
-* **面向投资决策的 7 维筛选**：支持按 Skill 类型（`自带脚本` / `外接工具配置` / `纯分析框架`）、9 大市场（`CN_A` / `HK` / `US` / `JP` / `EU` / `UK` / `CA` / `GLOBAL` / `OTHER`）、10 类资产、投资理念、使用门槛、语言与更新时间精准筛选。
+* **面向投资决策的 7 维筛选**：支持按 Skill 类型（`自带脚本` / `外接工具配置` / `纯分析框架`）、9 大市场（`CN_A` / `HK` / `US` / `JP` / `EU` / `UK` / `CA` / `GLOBAL` / `OTHER`）、10 类资产、投资理念、使用门槛、语言与更新时间精准筛选，并支持浏览模式持久化排序（`热门下载` / `最近更新`）。
 * **安全透明的上游安装**：按上游平台展示原生安装命令（`npx skills add`、`openclaw skills install`、`skillhub install`、`modelscope skills add`），安装前先看代码审计与凭据清单，不二次分发第三方压缩包。
 
 ---

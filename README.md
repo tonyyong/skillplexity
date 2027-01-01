@@ -137,7 +137,7 @@ Stop guessing which financial APIs are actually free, keyless, live, or already 
 ## Why Skillplexity?
 
 * **Signal over noise**: Continuously refreshed daily across 6 active crawlers (GitHub, SkillHub, ClawHub, AgentSkill.sh, ModelScope, Skills.sh; 7 indexed platforms), rejecting non-investment utilities, empty shells, and `suspicious` / `stub_or_mock` packages.
-* **Decision-ready filters**: Filter across 7 dimensions — Skill Type (`runnable_script`, `api_or_cli_guide`, `methodology_guide`), 9 Markets (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`), 10 Asset Classes, Investment Philosophy, Access Tier, 6+ Languages, and Freshness.
+* **Decision-ready filters**: Filter across 7 dimensions — Skill Type (`runnable_script`, `api_or_cli_guide`, `methodology_guide`), 9 Markets (`CN_A`, `HK`, `US`, `JP`, `EU`, `UK`, `CA`, `GLOBAL`, `OTHER`), 10 Asset Classes, Investment Philosophy, Access Tier, 6+ Languages, and Freshness, plus persistent browse-mode sorting (`Popular` / `Recently updated`).
 * **Safe, transparent installation**: Native upstream CLI commands per source (`npx skills add`, `openclaw skills install`, `skillhub install`, `modelscope skills add`), pre-install security & credential cards, and zero redistribution of third-party archives.
 
 ---

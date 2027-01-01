@@ -1499,10 +1499,15 @@ export function reconcileV4StaticFacts(
   for (let start = 0; start < staleTargets.length; start += batchSize) {
     const targetSlice = staleTargets.slice(start, start + batchSize);
     const placeholders = targetSlice.map(() => "?").join(",");
+    const hasCleanPkgShaCol = (
+      db.prepare("PRAGMA table_info(object_versions)").all() as { name: string }[]
+    ).some((c) => c.name === "clean_package_sha256");
     const chunk = db
       .prepare(
         `SELECT o.object_id, o.primary_version_id, o.name, o.summary, o.language,
-                v.entry_path, v.root_dir, v.zip_key, v.package_sha256, v.package_source, v.skill_md, v.file_tree,
+                v.entry_path, v.root_dir, v.zip_key, v.package_sha256,
+                ${hasCleanPkgShaCol ? "v.clean_package_sha256" : "NULL AS clean_package_sha256"},
+                v.package_source, v.skill_md, v.file_tree,
                 v.capabilities, v.expected_input, v.credentials, v.config_env_vars,
                 v.data_providers, v.outbound_hosts, v.pipeline_meta,
                 v.execution_mode, v.analysis_scope,
@@ -1524,6 +1529,7 @@ export function reconcileV4StaticFacts(
         root_dir: string;
         zip_key: string | null;
         package_sha256: string | null;
+        clean_package_sha256: string | null;
         package_source: string | null;
         skill_md: string;
         file_tree: string;
@@ -1628,6 +1634,7 @@ export function reconcileV4StaticFacts(
           rootDir: r.root_dir || "",
           entryPath: r.entry_path,
           packageSha256: r.package_sha256,
+          cleanPackageSha256: r.clean_package_sha256,
           skillMdSha256: expectedSkillMdSha,
           fileTreeJson: r.file_tree,
         });

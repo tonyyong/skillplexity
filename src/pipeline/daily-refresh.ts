@@ -644,6 +644,7 @@ export function verifyVersionZipForPersistence(
     rootDir: string;
     entryPath: string | null;
     packageSha256: string | null;
+    cleanPackageSha256?: string | null;
     skillMdSha256: string | null;
   },
 ): { resolvedZip: string; gcsKey: string; scopeKey: string } | null {
@@ -654,6 +655,7 @@ export function verifyVersionZipForPersistence(
       rootDir: meta.rootDir,
       entryPath: meta.entryPath,
       packageSha256: meta.packageSha256,
+      cleanPackageSha256: meta.cleanPackageSha256,
       skillMdSha256: meta.skillMdSha256,
     });
     if (!ok) return null;
@@ -2445,6 +2447,7 @@ export async function syncIncrementalObjects(opts: {
           rootDir: pv.skill.package?.rootDir ?? "",
           entryPath: pv.ext.entryPath,
           packageSha256: pv.packageSha256,
+          cleanPackageSha256: pv.cleanPackageSha256,
           skillMdSha256: pv.skillMdSha256,
         })
       ) {
@@ -2818,6 +2821,7 @@ export async function syncIncrementalObjects(opts: {
           rootDir: v.skill.package?.rootDir ?? "",
           entryPath: v.ext.entryPath,
           packageSha256: v.packageSha256,
+          cleanPackageSha256: v.cleanPackageSha256,
           skillMdSha256: v.skillMdSha256,
         });
         if (!verified) continue;

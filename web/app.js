@@ -364,6 +364,7 @@ const EN_DICT = {
   quickInstallAria: "Quick install method",
   pageNumAria: "Page number",
   selectSourceAria: "Select upstream source",
+  sortAria: "Sort skills",
   types: {
     "": "All skill types",
     runnable_script: "Bundled script",
@@ -545,6 +546,10 @@ const EN_DICT = {
     "7d": "Last 7 days",
     "30d": "Last 30 days",
     "90d": "Past 3 months",
+  },
+  sortOptions: {
+    downloads: "Sort: Popular",
+    recent: "Sort: Recently updated",
   },
   connect: {
     eyebrow: "Turn Any AI Agent Into an Investment Research Powerhouse",
@@ -792,7 +797,7 @@ let autoLanguageDefault = true;
 function loadZhDict() {
   if (zhDict) return Promise.resolve(zhDict);
   if (!zhDictPromise) {
-    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=123`)
+    zhDictPromise = getJSON(`${API}/i18n/zh.json?v=124`)
       .then((d) => {
         if (d && typeof d === "object") {
           zhDict = d;
@@ -813,6 +818,7 @@ function L() {
   return uiLang === "zh" && zhDict ? zhDict : EN_DICT;
 }
 
+const savedLibSort = storageGet("ss-lib-sort");
 const lib = {
   q: "",
   market: "",
@@ -822,9 +828,11 @@ const lib = {
   accessTier: "",
   language: initialLocale.catalogLang,
   updatedWithin: "",
+  sort: savedLibSort === "recent" ? "recent" : "downloads",
   page: 1,
 };
 
+const LIB_SORT_KEYS = ["downloads", "recent"];
 const LIB_MARKET_KEYS = ["", "CN_A", "HK", "US", "JP", "EU", "UK", "CA", "GLOBAL", "OTHER"];
 const IFACE_KIND_KEYS = ["", "rest_api", "sdk_wrapper", "mcp_server", "web_portal", "websocket", "graphql_api", "bulk_download", "search_api"];
 const IFACE_STATUS_KEYS = ["", "l3_live_verified", "l2_endpoint_reachable", "l1_docs_reachable", "l0_unreachable"];
@@ -1132,7 +1140,10 @@ async function renderLibrary() {
     </div>
     <div class="lib-meta-row">
       <span id="lib-note"></span>
-      <a href="#/updates">${esc(d.dailyReportLink)}</a>
+      <div class="lib-meta-actions">
+        <select id="lib-sort" class="sort sort-compact" aria-label="${esc(d.sortAria || EN_DICT.sortAria)}"${lib.q ? " hidden" : ""}>${optHtml(LIB_SORT_KEYS, "sortOptions", lib.sort)}</select>
+        <a href="#/updates">${esc(d.dailyReportLink)}</a>
+      </div>
     </div>
     <div id="lib-results"></div>
     <div id="lib-pager" class="pager"></div>
@@ -1227,6 +1238,11 @@ async function renderLibrary() {
     resetLoad();
   });
   $("#lib-updated").addEventListener("change", (e) => { lib.updatedWithin = e.target.value; resetLoad(); });
+  $("#lib-sort")?.addEventListener("change", (e) => {
+    lib.sort = e.target.value === "recent" ? "recent" : "downloads";
+    storageSet("ss-lib-sort", lib.sort);
+    resetLoad();
+  });
   await loadLibrary();
 }
 
@@ -1234,8 +1250,11 @@ async function loadLibrary() {
   const mine = ++libRequest;
   const expectedHash = location.hash;
   const d = L();
+  const sortEl = $("#lib-sort");
+  if (sortEl) sortEl.hidden = Boolean(lib.q);
   const p = new URLSearchParams({ page: String(lib.page), limit: "24" });
   if (lib.q) p.set("q", lib.q);
+  else p.set("sort", lib.sort);
   if (lib.market) p.set("market", lib.market);
   if (lib.assetClass) p.set("assetClass", lib.assetClass);
   if (lib.executionMode) p.set("executionMode", lib.executionMode);
@@ -1277,6 +1296,8 @@ async function loadLibrary() {
   }
 
   const isSearchMode = res.mode === "search" || Boolean(lib.q);
+  const settledSortEl = $("#lib-sort");
+  if (settledSortEl) settledSortEl.hidden = isSearchMode;
   if (isSearchMode) {
     delete note.dataset.browseTotal;
     note.textContent = res.abstained

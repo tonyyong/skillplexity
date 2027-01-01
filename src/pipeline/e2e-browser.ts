@@ -737,6 +737,28 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     );
     record("desktop_home_access_tier_filter", filterReqFired && filterSettled, `apiFired=${filterReqFired}`);
 
+    const beforeSortReqIdx = observedApiUrls.length;
+    const sortVisibleBefore = await cdp.eval<boolean>(
+      `(() => { const el = document.querySelector("#lib-sort"); return Boolean(el && !el.hidden && getComputedStyle(el).display !== "none"); })()`,
+    );
+    await cdp.eval(`(() => {
+      const sel = document.querySelector("#lib-sort");
+      if (sel) { sel.value = "recent"; sel.dispatchEvent(new Event("change")); }
+    })()`);
+    const sortReqFired = await waitForRequestMatch(
+      beforeSortReqIdx,
+      (u) => u.pathname.endsWith("/objects/search") && u.searchParams.get("sort") === "recent",
+    );
+    const sortSettled = await cdp.waitFor(
+      'document.querySelector("#lib-results .loading") === null && document.querySelectorAll("#lib-results .card").length > 0',
+    );
+    const sortPersisted = await cdp.eval<string>(`localStorage.getItem("ss-lib-sort") || ""`);
+    record(
+      "desktop_home_sort_control",
+      sortVisibleBefore && sortReqFired && sortSettled && sortPersisted === "recent",
+      `visible=${sortVisibleBefore} apiFired=${sortReqFired} persisted=${sortPersisted}`,
+    );
+
     const beforeSampleReqIdx = observedApiUrls.length;
     await cdp.eval(`document.querySelector(".sample-chip[data-sample-q]")?.click()`);
     const sampleQueryVal = await cdp.eval<string>(`document.querySelector("#lib-q")?.value || ""`);
@@ -747,19 +769,24 @@ export async function runBrowserE2E(opts: BrowserE2EOptions = {}): Promise<Brows
     const sampleSettled = await cdp.waitFor(
       'document.querySelector("#lib-results .loading") === null && (document.querySelector("#lib-results .card") !== null || document.querySelector("#lib-results .empty") !== null)',
     );
+    const sortHiddenInSearch = await cdp.eval<boolean>(
+      `Boolean(document.querySelector("#lib-sort")?.hidden)`,
+    );
     record(
       "desktop_home_try_chip_search",
-      sampleReqFired && sampleSettled && sampleQueryVal.length > 0,
-      `apiFired=${sampleReqFired} query="${sampleQueryVal}"`,
+      sampleReqFired && sampleSettled && sampleQueryVal.length > 0 && sortHiddenInSearch,
+      `apiFired=${sampleReqFired} query="${sampleQueryVal}" sortHidden=${sortHiddenInSearch}`,
     );
 
     await cdp.eval(`(() => {
       const sel = document.querySelector("#lib-access-tier");
       if (sel) { sel.value = ""; sel.dispatchEvent(new Event("change")); }
+      const sortSel = document.querySelector("#lib-sort");
+      if (sortSel) { sortSel.value = "downloads"; sortSel.dispatchEvent(new Event("change")); }
       document.querySelector("#lib-clear-q")?.click();
     })()`);
     const clearedHome = await cdp.waitFor(
-      '!(document.querySelector("#lib-q")?.value) && document.querySelectorAll("#lib-results .card").length > 0',
+      '!(document.querySelector("#lib-q")?.value) && document.querySelectorAll("#lib-results .card").length > 0 && document.querySelector("#lib-sort")?.hidden === false',
     );
     record("desktop_home_clear_reset", clearedHome, "cleared search and restored catalog cards");
 

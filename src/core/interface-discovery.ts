@@ -7,6 +7,7 @@ import {
   auditInterfaceCatalogDb,
   canonicalizeInterfaceId,
   embedInterfacesInDb,
+  enqueuePendingInterfaceRelinkIds,
   EXCLUDED_ROOT_DOMAINS,
   getRootDomain,
   INTERFACE_ACCESS_TIERS,
@@ -1162,6 +1163,7 @@ export async function discoverUnmatchedInterfaces(
         });
         continue;
       }
+      enqueuePendingInterfaceRelinkIds(db, [entry.interface_id]);
       db.exec("RELEASE sp_auto_iface");
       report.discovered.push({
         label: clue.label,

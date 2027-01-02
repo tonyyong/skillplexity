@@ -718,9 +718,7 @@ export function isUndeliverableStagingSkill(
   if (hasPersistedPackage(skill)) return false;
   const srcs = skill.provenance.sources;
   if (srcs.length === 0) return false;
-  return srcs.every(
-    (s) => (s.packageAttempts ?? 0) >= maxAttempts && !(s.files && s.files.length > 0),
-  );
+  return srcs.every((s) => (s.packageAttempts ?? 0) >= maxAttempts);
 }
 
 export async function backfillPackages(
@@ -936,9 +934,7 @@ export async function backfillPackages(
         if (src === primary && !persisted) applyContentFallback(primary, skill, dl.url);
       }
 
-      if (purgeGone && !hadPackageBefore && !persisted
-        && srcs.every((s) => !s || !(s.files && s.files.length > 0))
-        && srcs.every((s) => !s || (s.packageAttempts ?? 0) >= maxAttempts)) {
+      if (purgeGone && !persisted && isUndeliverableStagingSkill(skill, maxAttempts)) {
         purgedIds.push(skill.id);
         counts[plat].purged++;
         return;

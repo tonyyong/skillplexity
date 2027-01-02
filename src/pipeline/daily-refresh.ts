@@ -78,6 +78,7 @@ import {
   buildInterfaceCandidateIndex,
   countInterfacesNeedingEmbedding,
   diffInterfacesState,
+  drainPendingInterfaceRelinks,
   embedInterfacesInDb,
   formatInterfaceDeltaLogLine,
   loadCachedInterfacesBundle,
@@ -2017,6 +2018,27 @@ export async function syncIncrementalObjects(opts: {
   }
 
   if (candidates.length === 0) {
+    let pendingLinkedThisRun = 0;
+    let pendingLiveTradingConflicts = 0;
+    let pendingMarketConflicts = 0;
+    try {
+      const pendingRelink = drainPendingInterfaceRelinks(db);
+      if (pendingRelink.attemptedIds.length > 0 && pendingRelink.linksInserted > 0) {
+        pendingLinkedThisRun += pendingRelink.linksInserted;
+        pendingLiveTradingConflicts += pendingRelink.rollup.liveTradingConflicts;
+        pendingMarketConflicts += pendingRelink.rollup.marketConflicts;
+        if (pendingRelink.mutatedVersions > 0) {
+          interfaceCatalogChanged = true;
+        }
+        console.log(
+          `[daily-v4] Retried pending interface relink (${pendingRelink.attemptedIds.join(",")}): linkedVersions=${pendingRelink.linkedVersions}, linksInserted=${pendingRelink.linksInserted}, mutatedVersions=${pendingRelink.mutatedVersions}`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `[daily-v4] Pending interface relink retry deferred due to error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     recomputeLinkedSkillCounts(db);
     if (interfaceCatalogChanged) {
       invalidateSearchWarmupSnapshot(db, dbPath);
@@ -2055,9 +2077,9 @@ export async function syncIncrementalObjects(opts: {
         },
         interfaces: {
           catalogCount: interfacesDelta.afterCount,
-          linkedThisRun: 0,
-          liveTradingConflicts: 0,
-          marketConflicts: 0,
+          linkedThisRun: pendingLinkedThisRun,
+          liveTradingConflicts: pendingLiveTradingConflicts,
+          marketConflicts: pendingMarketConflicts,
           delta: interfacesDelta,
           autoDiscovered: [],
           autoRejected: [],
@@ -3619,6 +3641,23 @@ export async function syncIncrementalObjects(opts: {
         `[daily-v4] Auto-discovery skipped due to error: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  try {
+    const discoveredIds = autoDiscovery.discovered.map((d) => d.interfaceId);
+    const postLink = drainPendingInterfaceRelinks(db, discoveredIds);
+    if (postLink.linksInserted > 0) {
+      linkedInterfacesThisRun += postLink.linksInserted;
+      liveTradingConflictsThisRun += postLink.rollup.liveTradingConflicts;
+      marketConflictsThisRun += postLink.rollup.marketConflicts;
+      console.log(
+        `[daily-v4] Post-discovery relink (${postLink.attemptedIds.join(",")}): linkedVersions=${postLink.linkedVersions}, linksInserted=${postLink.linksInserted}, mutatedVersions=${postLink.mutatedVersions}`,
+      );
+    }
+  } catch (err) {
+    console.warn(
+      `[daily-v4] Post-discovery relink deferred for next run due to error: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 
   recomputeLinkedSkillCounts(db);

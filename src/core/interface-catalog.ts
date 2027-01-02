@@ -10,8 +10,21 @@ import {
   quantizeInt8,
   type GeminiV3Client,
 } from "./gemini-client.js";
-import { EMBEDDING_BYTE_LENGTH, hasTable, normalizeV4Markets, parseStringArray, V4_MARKETS } from "./schema-v4.js";
-import { hasStaticPaywallGateInText } from "./skill-card.js";
+import {
+  EMBEDDING_BYTE_LENGTH,
+  hasTable,
+  normalizeV4Markets,
+  parseStringArray,
+  parseV4Credentials,
+  upsertV4FtsRow,
+  V4_MARKETS,
+} from "./schema-v4.js";
+import { clearSearchWarmupStamp } from "./search-warmup.js";
+import {
+  filterUserFacingConfigEnvVars,
+  hasStaticPaywallGateInText,
+  normalizeDataProviders,
+} from "./skill-card.js";
 
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const DEFAULT_INTERFACES_CONFIG_PATH = path.join(MODULE_ROOT, "data/corpus/interfaces.jsonl");
@@ -207,6 +220,21 @@ function isValidHttpDocsUrl(raw: string): boolean {
   }
 }
 
+const TRAILING_LABEL_CONNECTORS = new Set([
+  "via",
+  "from",
+  "using",
+  "with",
+  "for",
+  "on",
+  "in",
+  "by",
+  "to",
+  "of",
+  "and",
+  "or",
+]);
+
 export function sanitizeUnmatchedInterfaceLabel(raw: string): string {
   const trimmed = raw.trim().slice(0, 180);
   if (!trimmed) return "";
@@ -233,16 +261,31 @@ export function sanitizeUnmatchedInterfaceLabel(raw: string): string {
     const tok = rawTok.replace(/^[^A-Za-z0-9(]+|[^A-Za-z0-9)]+$/g, "");
     if (!tok || tok.length > 48) continue;
     if (/^\([a-z0-9.-]+\.[a-z]{2,}\)$/i.test(tok)) {
-      safeTokens.push(tok.toLowerCase());
+      const normHostTok = tok.toLowerCase();
+      if (safeTokens.length === 0 || safeTokens[safeTokens.length - 1].toLowerCase() !== normHostTok) {
+        safeTokens.push(normHostTok);
+      }
       continue;
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(tok)) continue;
     if (tok.length >= 20 && /[a-z]/.test(tok) && /[A-Z]/.test(tok) && /\d/.test(tok)) continue;
+    if (safeTokens.length > 0 && safeTokens[safeTokens.length - 1].toLowerCase() === tok.toLowerCase()) {
+      continue;
+    }
     safeTokens.push(tok);
     if (safeTokens.length >= 5) break;
   }
 
-  const cleaned = safeTokens.join(" ").trim();
+  const hostIdx = safeTokens.findIndex((t) => /^\([a-z0-9.-]+\.[a-z]{2,}\)$/i.test(t));
+  const head = hostIdx >= 0 ? safeTokens.slice(0, hostIdx) : [...safeTokens];
+  const tail = hostIdx >= 0 ? safeTokens.slice(hostIdx) : [];
+  while (head.length > 0 && TRAILING_LABEL_CONNECTORS.has(head[head.length - 1].toLowerCase())) {
+    head.pop();
+  }
+  while (tail.length > 0 && TRAILING_LABEL_CONNECTORS.has(tail[tail.length - 1].toLowerCase())) {
+    tail.pop();
+  }
+  const cleaned = [...head, ...tail].join(" ").trim();
   if (cleaned.length < 2) return "";
   return cleaned.slice(0, 64);
 }
@@ -250,7 +293,7 @@ export function sanitizeUnmatchedInterfaceLabel(raw: string): string {
 const RANK_TO_TIER: readonly InterfaceAccessTier[] = ["free", "free_with_key", "freemium", "paid"];
 
 const NON_DATA_SKILL_CRED_RE =
-  /^(?:OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE_API|GOOGLE_APPLICATION|DEEPSEEK|OPENROUTER|DASHSCOPE|ZHIPU|GLM_|MINIMAX|MOONSHOT|GROQ|MISTRAL|COHERE|SILICONFLOW|TELEGRAM|DISCORD|SLACK|FEISHU|DINGTALK|WECHAT|WECOM|SMTP|EMAIL|MAIL|NOTION|GITHUB|GH_TOKEN|GITLAB|AWS_|GCP_|AZURE_|CRON_|JWT_|INVALID_|UNKNOWN_|RADAR__|POSTGRES|MYSQL|REDIS|MONGO|DB_|DATABASE_|SECRET_KEY|SESSION_SECRET|WEBHOOK|SENTRY|DATADOG|VERCEL|CLOUDFLARE|STRIPE)/;
+  /^(?:OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE_API|GOOGLE_APPLICATION|DEEPSEEK|OPENROUTER|DASHSCOPE|ZHIPU|GLM_|MINIMAX|MOONSHOT|GROQ|MISTRAL|COHERE|SILICONFLOW|TELEGRAM|DISCORD|SLACK|FEISHU|DINGTALK|WECHAT|WECOM|SMTP|EMAIL|MAIL|NOTION|GITHUB|GH_TOKEN|GITLAB|AWS_|GCP_|AZURE_|CRON_|JWT_|INVALID_|UNKNOWN_|RADAR__|POSTGRES|MYSQL|REDIS|MONGO|DB_|DATABASE_|SESSION_SECRET|WEBHOOK|SENTRY|DATADOG|VERCEL|CLOUDFLARE|STRIPE)/;
 
 const INTERFACE_QUERY_SYNONYMS: readonly {
   re: RegExp;
@@ -258,13 +301,14 @@ const INTERFACE_QUERY_SYNONYMS: readonly {
   datasets?: readonly string[];
   freeIntent?: boolean;
 }[] = [
-  { re: /(?:(?<![a-z])a\u80a1|\ba-?shares?\b|\u4e2d\u56fd\u80a1\u5e02|\u6caa\u6df1|\bcn_a\b|china\s+stock|china\s+equit)/i, markets: ["CN_A"] },
-  { re: /(?:\u6e2f\u80a1|\u9999\u6e2f|hk\s+stock|hong\s*kong)/i, markets: ["HK"] },
-  { re: /(?:\u7f8e\u80a1|\u7f8e\u56fd|\bu\.?s\.?\s+(?:stock|equit|market|compan|financial|filing|earnings|fundamental|ipo|etf|bond|treasur)|\bsec(?=\s+(?:filings?|edgar|10-?k|10-?q|8-?k|13f|forms?|xbrl|cik)\b)|(?<!(?<!\d)\d{1,3}[\s-]+)\bsec\b|\bedgar\b|\b13f\b)/i, markets: ["US"] },
-  { re: /(?<![\u4eca\u6628\u660e\u6bcf\u5f53\u6b21\u8be5\u5404\u5355\u67d0])\u65e5\u80a1(?!\u4ef7)|\u65e5\u672c|\bjapan\b|\bnikkei\b|\btdnet\b|\bedinet\b/i, markets: ["JP"] },
-  { re: /(?:\u6b27\u80a1|\u6b27\u6d32|europe)/i, markets: ["EU"] },
-  { re: /(?:\u82f1\u80a1|\u82f1\u56fd|uk\s+stock|london)/i, markets: ["UK"] },
-  { re: /(?:\u52a0\u62ff\u5927|canada|\btsx\b)/i, markets: ["CA"] },
+  { re: /(?:(?<![a-z])a\u80a1|\ba[\s-]?shares?\b|\u4e2d\u56fd\u80a1\u5e02|\u6caa\u6df1|\bcn_a\b|\b(?:china|chinese)\s+(?:stock|equit|market|financial))/i, markets: ["CN_A"] },
+  { re: /(?:\u6e2f\u80a1|\u9999\u6e2f|\bhk\s+(?:stock|equit|market|financial|filing)|\bhkex\b|\bhong\s*kong\b)/i, markets: ["HK"] },
+  { re: /(?<![A-Za-z])US(?![A-Za-z])/, markets: ["US"] },
+  { re: /(?:\u7f8e\u80a1|\u7f8e\u56fd|(?<![a-z])u\.s\.(?![a-z0-9])|\bunited\s+states\b|(?<!\b(?:give|find|show|tell|help|let|send|get|fetch|bring|ask)\s+)\bus\s+(?:stock|equit|market|compan|financial|filing|earnings|fundamental|ipo|etf|bond|treasur|option|future|macro|dividend|insider|reit)|\bsec(?=\s+(?:filings?|edgar|10-?k|10-?q|8-?k|13f|forms?|xbrl|cik)\b)|(?<!(?<!\d)\d{1,3}[\s-]+)\bsec\b|\bedgar\b|\b13f\b)/i, markets: ["US"] },
+  { re: /(?<![\d\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u4eca\u6628\u660e\u6bcf\u5f53\u6b21\u8be5\u5404\u5355\u67d0\u9996\u672b\u524d\u540c\u7fcc\u5468\u6708\u5e74\u591a\u8fde\u9694\u5168\u6613\u5e02\u6743\u606f\u7b97\u671f\u51c6\u4f5c\u5047\u544a\u5e03\u6b62\u884c])\u65e5\u80a1|\u65e5\u80a1(?![\u4ef7\u7968\u5e02\u6307\u606f\u6743\u4e1c\u672c\u6c11])|\u65e5\u672c|\bjapan\b|\bnikkei\b|\btdnet\b|\bedinet\b/i, markets: ["JP"] },
+  { re: /(?:\u6b27\u80a1|\u6b27\u6d32|\beurope(?:an)?\b|\beurozone\b)/i, markets: ["EU"] },
+  { re: /(?:\u82f1\u80a1|\u82f1\u56fd|\buk\s+(?:stock|equit|market|financial|filing)|\blondon\b)/i, markets: ["UK"] },
+  { re: /(?:\u52a0\u62ff\u5927|\bcanada\b|\btsx\b)/i, markets: ["CA"] },
   { re: /(?:\u97e9\u56fd|\u5370\u5ea6|\u8d8a\u5357|\u4f0a\u6717|\u5df4\u897f|\u53f0\u6e7e|korea|india|vietnam|brazil|taiwan)/i, markets: ["OTHER"] },
   { re: /(?:\u5168\u7403|global|worldwide)/i, markets: ["GLOBAL"] },
   { re: /(?:\u8d22\u62a5|\u8d22\u52a1\u62a5\u8868|\u5229\u6da6\u8868|\u8d44\u4ea7\u8d1f\u503a|\u73b0\u91d1\u6d41|financial\s*statement|fundamental|balance\s*sheet|income\s*statement)/i, datasets: ["financial_statements"] },
@@ -384,7 +428,7 @@ export const EXCLUDED_ROOT_DOMAINS = new Set([
 
 const EXPLICIT_ALLOW_HOSTS = new Set(["gu.qq.com", "api-one-wscn.awtmt.com"]);
 
-const NON_DATA_OR_AMBIGUOUS_ENV_VARS = new Set([
+const NON_DATA_ONLY_ENV_VARS = new Set([
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
   "OPENAI_API_KEY",
@@ -406,12 +450,6 @@ const NON_DATA_OR_AMBIGUOUS_ENV_VARS = new Set([
   "MCP_URL",
   "MCP_BEARER_TOKEN",
   "MCP_TRANSPORT",
-  "API_KEY",
-  "API_SECRET",
-  "SECRET_KEY",
-  "ACCESS_TOKEN",
-  "AUTH_TOKEN",
-  "BEARER_TOKEN",
   "BASE_URL",
   "API_URL",
   "API_BASE_URL",
@@ -427,6 +465,153 @@ const NON_DATA_OR_AMBIGUOUS_ENV_VARS = new Set([
   "HOST",
   "LOG_LEVEL",
 ]);
+
+const AMBIGUOUS_GENERIC_ENV_VARS = new Set([
+  "API_KEY",
+  "X_API_KEY",
+  "API_SECRET",
+  "SECRET_KEY",
+  "ACCESS_TOKEN",
+  "AUTH_TOKEN",
+  "BEARER_TOKEN",
+]);
+
+const NON_DATA_OR_AMBIGUOUS_ENV_VARS = new Set([
+  ...NON_DATA_ONLY_ENV_VARS,
+  ...AMBIGUOUS_GENERIC_ENV_VARS,
+]);
+
+const NON_SPECIFIC_LINK_PACKAGES = new Set([
+  "requests",
+  "httpx",
+  "aiohttp",
+  "urllib3",
+  "beautifulsoup4",
+  "bs4",
+  "lxml",
+  "curl-cffi",
+  "playwright",
+  "selenium",
+  "websockets",
+  "websocket-client",
+  "axios",
+  "node-fetch",
+  "undici",
+  "got",
+  "ky",
+  "superagent",
+  "cheerio",
+  "ws",
+  "pandas",
+  "numpy",
+  "scipy",
+  "matplotlib",
+  "seaborn",
+  "plotly",
+  "pillow",
+  "openpyxl",
+  "pyarrow",
+  "pydantic",
+  "python-dotenv",
+  "dotenv",
+  "pyyaml",
+  "yaml",
+  "toml",
+  "click",
+  "typer",
+  "rich",
+  "tqdm",
+  "fastapi",
+  "flask",
+  "uvicorn",
+  "starlette",
+  "django",
+  "sqlalchemy",
+  "redis",
+  "psycopg2",
+  "psycopg2-binary",
+  "pymongo",
+  "zod",
+  "typescript",
+  "tsx",
+  "express",
+  "hono",
+  "fastify",
+  "next",
+  "react",
+  "vue",
+  "lodash",
+  "dayjs",
+  "date-fns",
+  "moment",
+  "chalk",
+  "commander",
+  "yargs",
+  "ora",
+  "openai",
+  "anthropic",
+  "@anthropic-ai/sdk",
+  "@google/genai",
+  "@google/generative-ai",
+  "google-genai",
+  "langchain",
+  "langchain-core",
+  "langgraph",
+  "llama-index",
+  "@modelcontextprotocol/sdk",
+  "mcp",
+  "fastmcp",
+  "ai",
+  "@ai-sdk/mcp",
+  "@ai-sdk/openai",
+  "@ai-sdk/anthropic",
+  "@ai-sdk/google",
+]);
+
+const NON_SPECIFIC_LINK_MCPS = new Set([
+  "mcp",
+  "mcp-server",
+  "server",
+  "api",
+  "client",
+  "tools",
+  "default",
+  "finance",
+  "data",
+  "search",
+  "web",
+  "fetch",
+  "http",
+  "browser",
+  "filesystem",
+  "git",
+  "github",
+  "memory",
+  "postgres",
+  "sqlite",
+]);
+
+function isSpecificLinkPackage(raw: string): boolean {
+  const pl = raw.trim().toLowerCase();
+  if (pl.length < 2) return false;
+  return !NON_SPECIFIC_LINK_PACKAGES.has(pl) && !NON_SPECIFIC_LINK_PACKAGES.has(pl.replace(/_/g, "-"));
+}
+
+function isSpecificLinkMcp(raw: string): boolean {
+  const ml = raw.trim().toLowerCase();
+  return ml.length >= 3 && !NON_SPECIFIC_LINK_MCPS.has(ml);
+}
+
+function toCleanStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (trimmed) out.push(trimmed);
+  }
+  return out;
+}
 
 export interface InterfaceApiVersion {
   version: string;
@@ -1136,15 +1321,18 @@ export function buildDeterministicLinkIndex(db: DatabaseSync): DeterministicLink
       }
     }
     const pkgs = parseJsonObject<InterfacePackageNames>(r.package_names, { pip: [], npm: [] });
-    for (const p of pkgs.pip) {
+    for (const p of toCleanStringArray(pkgs.pip)) {
+      if (!isSpecificLinkPackage(p)) continue;
       const pl = p.toLowerCase();
       if (!pipToId.has(pl)) pipToId.set(pl, r.interface_id);
     }
-    for (const p of pkgs.npm) {
+    for (const p of toCleanStringArray(pkgs.npm)) {
+      if (!isSpecificLinkPackage(p)) continue;
       const pl = p.toLowerCase();
       if (!npmToId.has(pl)) npmToId.set(pl, r.interface_id);
     }
     for (const m of parseStringArray(r.mcp_names)) {
+      if (!isSpecificLinkMcp(m)) continue;
       const ml = m.toLowerCase();
       if (!mcpToId.has(ml)) mcpToId.set(ml, r.interface_id);
     }
@@ -1153,36 +1341,32 @@ export function buildDeterministicLinkIndex(db: DatabaseSync): DeterministicLink
   return { byId, hostToId, envToId, pipToId, npmToId, mcpToId };
 }
 
-export function deterministicLinkSkillInterfaces(
-  db: DatabaseSync,
-  versionId: string,
+function matchSkillInterfacesDeterministically(
   signals: SkillLinkSignals,
-  preloadedIndex?: DeterministicLinkIndex,
+  index: DeterministicLinkIndex,
 ): { interfaceId: string; requirement: "required" | "optional"; observedVersion: string | null }[] {
-  if (!hasTable(db, "interfaces") || !hasTable(db, "object_version_interfaces")) return [];
-  const { byId, hostToId, envToId, pipToId, npmToId, mcpToId } =
-    preloadedIndex ?? buildDeterministicLinkIndex(db);
+  const { byId, hostToId, envToId, pipToId, npmToId, mcpToId } = index;
 
   const matched = new Map<string, "required" | "optional">();
-  const rawHosts = new Set(signals.outboundHosts.map((h) => h.trim().toLowerCase()).filter(Boolean));
+  const rawHosts = new Set(toCleanStringArray(signals.outboundHosts).map((h) => h.toLowerCase()));
   for (const h of rawHosts) {
     const id = hostToId.get(h);
     if (id) matched.set(id, "required");
   }
-  for (const e of [...signals.credentialEnvVars, ...signals.configEnvVars]) {
-    const id = envToId.get(e.trim().toUpperCase());
+  for (const e of [...toCleanStringArray(signals.credentialEnvVars), ...toCleanStringArray(signals.configEnvVars)]) {
+    const id = envToId.get(e.toUpperCase());
     if (id) matched.set(id, "required");
   }
-  for (const p of signals.pipPackages) {
-    const id = pipToId.get(p.trim().toLowerCase());
+  for (const p of toCleanStringArray(signals.pipPackages)) {
+    const id = pipToId.get(p.toLowerCase());
     if (id) matched.set(id, "required");
   }
-  for (const p of signals.npmPackages) {
-    const id = npmToId.get(p.trim().toLowerCase());
+  for (const p of toCleanStringArray(signals.npmPackages)) {
+    const id = npmToId.get(p.toLowerCase());
     if (id) matched.set(id, "required");
   }
-  for (const m of signals.mcpNames) {
-    const id = mcpToId.get(m.trim().toLowerCase());
+  for (const m of toCleanStringArray(signals.mcpNames)) {
+    const id = mcpToId.get(m.toLowerCase());
     if (id) matched.set(id, "required");
   }
 
@@ -1224,6 +1408,18 @@ export function deterministicLinkSkillInterfaces(
     }
     resolved.push({ interfaceId, requirement, observedVersion });
   }
+  return resolved;
+}
+
+export function deterministicLinkSkillInterfaces(
+  db: DatabaseSync,
+  versionId: string,
+  signals: SkillLinkSignals,
+  preloadedIndex?: DeterministicLinkIndex,
+): { interfaceId: string; requirement: "required" | "optional"; observedVersion: string | null }[] {
+  if (!hasTable(db, "interfaces") || !hasTable(db, "object_version_interfaces")) return [];
+  const index = preloadedIndex ?? buildDeterministicLinkIndex(db);
+  const resolved = matchSkillInterfacesDeterministically(signals, index);
 
   db.prepare("DELETE FROM object_version_interfaces WHERE version_id = ?").run(versionId);
   const ins = db.prepare(
@@ -1233,6 +1429,338 @@ export function deterministicLinkSkillInterfaces(
     ins.run(versionId, item.interfaceId, item.requirement, item.observedVersion);
   }
   return resolved;
+}
+
+export function linkNewInterfacesAcrossCorpus(
+  db: DatabaseSync,
+  interfaceIds: readonly string[],
+  opts: { skipRollup?: boolean } = {},
+): {
+  linkedVersions: number;
+  linksInserted: number;
+  mutatedVersions: number;
+  rollup: ReturnType<typeof recomputeSkillDependenciesInDb>;
+} {
+  const emptyRollup: ReturnType<typeof recomputeSkillDependenciesInDb> = {
+    processedVersions: 0,
+    tierUpdated: 0,
+    providersUpdated: 0,
+    marketsUpdated: 0,
+    credentialsUpdated: 0,
+    liveTradingUpdated: 0,
+    warningsUpdated: 0,
+    liveTradingConflicts: 0,
+    marketConflicts: 0,
+    mutatedVersionIds: [],
+  };
+  if (
+    interfaceIds.length === 0 ||
+    !hasTable(db, "interfaces") ||
+    !hasTable(db, "object_version_interfaces") ||
+    !hasTable(db, "object_versions")
+  ) {
+    return { linkedVersions: 0, linksInserted: 0, mutatedVersions: 0, rollup: emptyRollup };
+  }
+
+  const fullIndex = buildDeterministicLinkIndex(db);
+  const targetIds = new Set(interfaceIds.map((id) => id.trim()).filter((id) => fullIndex.byId.has(id)));
+  if (targetIds.size === 0) {
+    return { linkedVersions: 0, linksInserted: 0, mutatedVersions: 0, rollup: emptyRollup };
+  }
+
+  const targetHosts = new Set<string>();
+  const targetEnvs = new Set<string>();
+  const targetPips = new Set<string>();
+  const targetNpms = new Set<string>();
+  const targetMcps = new Set<string>();
+  for (const id of targetIds) {
+    const row = fullIndex.byId.get(id);
+    if (!row) continue;
+    for (const h of parseStringArray(row.base_hosts)) targetHosts.add(h.toLowerCase());
+    for (const e of parseStringArray(row.env_var_patterns)) {
+      const eu = e.toUpperCase();
+      if (!NON_DATA_OR_AMBIGUOUS_ENV_VARS.has(eu)) targetEnvs.add(eu);
+    }
+    const pkgs = parseJsonObject<InterfacePackageNames>(row.package_names, { pip: [], npm: [] });
+    for (const p of toCleanStringArray(pkgs.pip)) {
+      if (isSpecificLinkPackage(p)) targetPips.add(p.toLowerCase());
+    }
+    for (const p of toCleanStringArray(pkgs.npm)) {
+      if (isSpecificLinkPackage(p)) targetNpms.add(p.toLowerCase());
+    }
+    for (const m of parseStringArray(row.mcp_names)) {
+      if (isSpecificLinkMcp(m)) targetMcps.add(m.toLowerCase());
+    }
+  }
+
+  if (
+    targetHosts.size === 0 &&
+    targetEnvs.size === 0 &&
+    targetPips.size === 0 &&
+    targetNpms.size === 0 &&
+    targetMcps.size === 0
+  ) {
+    return { linkedVersions: 0, linksInserted: 0, mutatedVersions: 0, rollup: emptyRollup };
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT version_id, outbound_hosts, config_env_vars, credentials,
+              package_dependencies, external_dependencies
+       FROM object_versions`,
+    )
+    .all() as {
+    version_id: string;
+    outbound_hosts: string;
+    config_env_vars: string;
+    credentials: string;
+    package_dependencies: string;
+    external_dependencies: string;
+  }[];
+  const skillMdStmt = db.prepare("SELECT skill_md FROM object_versions WHERE version_id = ?");
+
+  const pendingInserts: {
+    versionId: string;
+    interfaceId: string;
+    requirement: "required" | "optional";
+    observedVersion: string | null;
+  }[] = [];
+
+  for (const row of rows) {
+    const outboundHosts = toCleanStringArray(parseStringArray(row.outbound_hosts));
+    const configEnvVars = toCleanStringArray(parseStringArray(row.config_env_vars));
+    const credentialEnvVars = toCleanStringArray(
+      parseV4Credentials(row.credentials).map((c) => c.envVar),
+    );
+    const pd = parseJsonObject<{ pip?: unknown; npm?: unknown }>(row.package_dependencies, {});
+    const pipPackages = toCleanStringArray(pd.pip);
+    const npmPackages = toCleanStringArray(pd.npm);
+    const ed = parseJsonObject<{ mcps?: unknown }>(row.external_dependencies, {});
+    const mcpNames = toCleanStringArray(ed.mcps);
+
+    const hasCandidateSignal =
+      outboundHosts.some((h) => targetHosts.has(h.toLowerCase())) ||
+      configEnvVars.some((e) => targetEnvs.has(e.toUpperCase())) ||
+      credentialEnvVars.some((e) => targetEnvs.has(e.toUpperCase())) ||
+      pipPackages.some((p) => targetPips.has(p.toLowerCase())) ||
+      npmPackages.some((p) => targetNpms.has(p.toLowerCase())) ||
+      mcpNames.some((m) => targetMcps.has(m.toLowerCase()));
+    if (!hasCandidateSignal) continue;
+
+    const mdRow = skillMdStmt.get(row.version_id) as { skill_md?: string } | undefined;
+    const matched = matchSkillInterfacesDeterministically(
+      {
+        outboundHosts,
+        configEnvVars,
+        credentialEnvVars,
+        pipPackages,
+        npmPackages,
+        mcpNames,
+        skillMd: mdRow?.skill_md ?? "",
+      },
+      fullIndex,
+    );
+    for (const item of matched) {
+      if (!targetIds.has(item.interfaceId)) continue;
+      pendingInserts.push({
+        versionId: row.version_id,
+        interfaceId: item.interfaceId,
+        requirement: item.requirement,
+        observedVersion: item.observedVersion,
+      });
+    }
+  }
+
+  if (pendingInserts.length === 0) {
+    return { linkedVersions: 0, linksInserted: 0, mutatedVersions: 0, rollup: emptyRollup };
+  }
+
+  const manageTx = !db.isTransaction;
+  if (manageTx) db.exec("BEGIN IMMEDIATE");
+  try {
+    const ins = db.prepare(
+      "INSERT OR IGNORE INTO object_version_interfaces (version_id, interface_id, requirement, observed_version) VALUES (?, ?, ?, ?)",
+    );
+    const newlyLinkedVersions = new Set<string>();
+    let linksInserted = 0;
+    for (const item of pendingInserts) {
+      const res = ins.run(item.versionId, item.interfaceId, item.requirement, item.observedVersion);
+      if (Number(res.changes) > 0) {
+        linksInserted += 1;
+        newlyLinkedVersions.add(item.versionId);
+      }
+    }
+    if (newlyLinkedVersions.size === 0) {
+      if (manageTx) db.exec("COMMIT");
+      return { linkedVersions: 0, linksInserted: 0, mutatedVersions: 0, rollup: emptyRollup };
+    }
+
+    if (opts.skipRollup) {
+      if (manageTx) db.exec("COMMIT");
+      return {
+        linkedVersions: newlyLinkedVersions.size,
+        linksInserted,
+        mutatedVersions: 0,
+        rollup: emptyRollup,
+      };
+    }
+
+    const rollup = recomputeSkillDependenciesInDb(db, { onlyVersionIds: newlyLinkedVersions });
+
+    if (rollup.mutatedVersionIds.length > 0 && hasTable(db, "objects_fts") && hasTable(db, "objects")) {
+      const primStmt = db.prepare(
+        `SELECT o.object_id, o.name, o.summary, v.capabilities, v.expected_input,
+                v.credentials, v.config_env_vars, v.data_providers, v.skill_md
+         FROM objects o
+         JOIN object_versions v ON v.version_id = o.primary_version_id
+         WHERE v.version_id = ?`,
+      );
+      for (const vid of rollup.mutatedVersionIds) {
+        const r = primStmt.get(vid) as
+          | {
+              object_id: string;
+              name: string;
+              summary: string;
+              capabilities: string;
+              expected_input: string;
+              credentials: string;
+              config_env_vars: string;
+              data_providers: string;
+              skill_md: string;
+            }
+          | undefined;
+        if (!r) continue;
+        const envVars = [
+          ...new Set([
+            ...parseV4Credentials(r.credentials)
+              .map((c) => c.envVar)
+              .filter((x): x is string => Boolean(x)),
+            ...filterUserFacingConfigEnvVars(parseStringArray(r.config_env_vars)),
+          ]),
+        ];
+        upsertV4FtsRow(db, {
+          objectId: r.object_id,
+          name: r.name,
+          summary: r.summary,
+          capabilities: parseStringArray(r.capabilities),
+          expectedInput: r.expected_input,
+          envVars,
+          dataProviders: normalizeDataProviders(parseStringArray(r.data_providers)),
+          skillMd: r.skill_md,
+        });
+      }
+    }
+
+    if (rollup.mutatedVersionIds.length > 0) {
+      clearSearchWarmupStamp(db);
+    }
+
+    if (manageTx) db.exec("COMMIT");
+    return {
+      linkedVersions: newlyLinkedVersions.size,
+      linksInserted,
+      mutatedVersions: rollup.mutatedVersionIds.length,
+      rollup,
+    };
+  } catch (err) {
+    if (manageTx) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
+    }
+    throw err;
+  }
+}
+
+export const PENDING_INTERFACE_RELINK_META_KEY = "pending_interface_relink_ids";
+
+export function readPendingInterfaceRelinkIds(db: DatabaseSync): string[] {
+  if (!hasTable(db, "meta")) return [];
+  const row = db
+    .prepare("SELECT value FROM meta WHERE key = ?")
+    .get(PENDING_INTERFACE_RELINK_META_KEY) as { value?: string } | undefined;
+  if (!row?.value) return [];
+  try {
+    return [...new Set(toCleanStringArray(JSON.parse(row.value)))];
+  } catch {
+    return [];
+  }
+}
+
+export function enqueuePendingInterfaceRelinkIds(
+  db: DatabaseSync,
+  interfaceIds: readonly string[],
+): string[] {
+  const incoming = toCleanStringArray(interfaceIds);
+  if (incoming.length === 0 || !hasTable(db, "meta")) return readPendingInterfaceRelinkIds(db);
+  const merged = [...new Set([...readPendingInterfaceRelinkIds(db), ...incoming])];
+  db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+    PENDING_INTERFACE_RELINK_META_KEY,
+    JSON.stringify(merged),
+  );
+  return merged;
+}
+
+export function clearPendingInterfaceRelinkIds(
+  db: DatabaseSync,
+  completedIds?: readonly string[],
+): void {
+  if (!hasTable(db, "meta")) return;
+  if (!completedIds) {
+    db.prepare("DELETE FROM meta WHERE key = ?").run(PENDING_INTERFACE_RELINK_META_KEY);
+    return;
+  }
+  const done = new Set(toCleanStringArray(completedIds));
+  if (done.size === 0) return;
+  const remaining = readPendingInterfaceRelinkIds(db).filter((id) => !done.has(id));
+  if (remaining.length === 0) {
+    db.prepare("DELETE FROM meta WHERE key = ?").run(PENDING_INTERFACE_RELINK_META_KEY);
+  } else {
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(
+      PENDING_INTERFACE_RELINK_META_KEY,
+      JSON.stringify(remaining),
+    );
+  }
+}
+
+export function drainPendingInterfaceRelinks(
+  db: DatabaseSync,
+  extraInterfaceIds: readonly string[] = [],
+): {
+  attemptedIds: string[];
+  linkedVersions: number;
+  linksInserted: number;
+  mutatedVersions: number;
+  rollup: ReturnType<typeof recomputeSkillDependenciesInDb>;
+} {
+  const pendingIds =
+    extraInterfaceIds.length > 0
+      ? enqueuePendingInterfaceRelinkIds(db, extraInterfaceIds)
+      : readPendingInterfaceRelinkIds(db);
+  if (pendingIds.length === 0) {
+    return {
+      attemptedIds: [],
+      linkedVersions: 0,
+      linksInserted: 0,
+      mutatedVersions: 0,
+      rollup: {
+        processedVersions: 0,
+        tierUpdated: 0,
+        providersUpdated: 0,
+        marketsUpdated: 0,
+        credentialsUpdated: 0,
+        liveTradingUpdated: 0,
+        warningsUpdated: 0,
+        liveTradingConflicts: 0,
+        marketConflicts: 0,
+        mutatedVersionIds: [],
+      },
+    };
+  }
+  const res = linkNewInterfacesAcrossCorpus(db, pendingIds);
+  clearPendingInterfaceRelinkIds(db, pendingIds);
+  return { attemptedIds: pendingIds, ...res };
 }
 
 export function collectUnmatchedInterfaceSignals(
@@ -2399,14 +2927,17 @@ export function buildInterfaceCandidateIndex(entries: readonly InterfaceCatalogE
       }
     }
     for (const p of e.package_names.pip) {
+      if (!isSpecificLinkPackage(p)) continue;
       const pl = p.toLowerCase();
       if (!pipToId.has(pl)) pipToId.set(pl, e.interface_id);
     }
     for (const p of e.package_names.npm) {
+      if (!isSpecificLinkPackage(p)) continue;
       const pl = p.toLowerCase();
       if (!npmToId.has(pl)) npmToId.set(pl, e.interface_id);
     }
     for (const m of e.mcp_names) {
+      if (!isSpecificLinkMcp(m)) continue;
       const ml = m.toLowerCase();
       if (!mcpToId.has(ml)) mcpToId.set(ml, e.interface_id);
     }
@@ -2539,16 +3070,24 @@ function isSkillOwnDataCredential(
   cred: SkillCredentialLike,
   linkedEnvSet: ReadonlySet<string>,
   linkedNameTokens: ReadonlySet<string>,
+  linkedProviderLabels: ReadonlySet<string>,
 ): boolean {
   if (!cred.required) return false;
   if (cred.evidenceSource === "static_only") return false;
   const ev = (cred.envVar ?? "").trim().toUpperCase();
-  if (ev) {
-    if (NON_DATA_SKILL_CRED_RE.test(ev) || NON_DATA_OR_AMBIGUOUS_ENV_VARS.has(ev)) return false;
-    if (linkedEnvSet.has(ev)) return false;
-  }
   const provLower = (cred.provider || "").trim().toLowerCase();
-  if (provLower && [...linkedNameTokens].some((t) => provLower.includes(t) || (ev && ev.toLowerCase().includes(t)))) {
+  if (ev) {
+    if (NON_DATA_SKILL_CRED_RE.test(ev) || NON_DATA_ONLY_ENV_VARS.has(ev)) return false;
+    if (linkedEnvSet.has(ev)) return false;
+    if (AMBIGUOUS_GENERIC_ENV_VARS.has(ev) && !provLower) return false;
+  }
+  if (
+    provLower &&
+    (linkedProviderLabels.has(provLower) || [...linkedNameTokens].some((t) => provLower.includes(t)))
+  ) {
+    return false;
+  }
+  if (ev && !AMBIGUOUS_GENERIC_ENV_VARS.has(ev) && [...linkedNameTokens].some((t) => ev.toLowerCase().includes(t))) {
     return false;
   }
   return Boolean(ev || provLower);
@@ -2599,6 +3138,7 @@ export function applyInterfaceDependencyRollup(
   for (const l of orderedLinks) {
     for (const ev of l.iface.env_var_patterns) {
       const eu = ev.toUpperCase();
+      if (NON_DATA_OR_AMBIGUOUS_ENV_VARS.has(eu)) continue;
       const prev = linkedEnvToIface.get(eu);
       if (
         !prev ||
@@ -2617,7 +3157,7 @@ export function applyInterfaceDependencyRollup(
   const linkedEnvSet = new Set(linkedEnvToIface.keys());
   let skillOwnPaywallRank = input.hasSkillPaywallGate ? INTERFACE_TIER_RANK.paid : 0;
   for (const c of input.credentials) {
-    if (!isSkillOwnDataCredential(c, linkedEnvSet, linkedNameTokens)) continue;
+    if (!isSkillOwnDataCredential(c, linkedEnvSet, linkedNameTokens, linkedProviderLabels)) continue;
     const r = Math.max(INTERFACE_TIER_RANK.free_with_key, INTERFACE_TIER_RANK[c.accessTier]);
     if (r > skillOwnPaywallRank) skillOwnPaywallRank = r;
   }
@@ -2755,7 +3295,10 @@ export function applyInterfaceDependencyRollup(
   };
 }
 
-export function recomputeSkillDependenciesInDb(db: DatabaseSync): {
+export function recomputeSkillDependenciesInDb(
+  db: DatabaseSync,
+  opts: { onlyVersionIds?: ReadonlySet<string> } = {},
+): {
   processedVersions: number;
   tierUpdated: number;
   providersUpdated: number;
@@ -2765,6 +3308,7 @@ export function recomputeSkillDependenciesInDb(db: DatabaseSync): {
   warningsUpdated: number;
   liveTradingConflicts: number;
   marketConflicts: number;
+  mutatedVersionIds: string[];
 } {
   if (!hasTable(db, "interfaces") || !hasTable(db, "object_version_interfaces")) {
     return {
@@ -2777,10 +3321,12 @@ export function recomputeSkillDependenciesInDb(db: DatabaseSync): {
       warningsUpdated: 0,
       liveTradingConflicts: 0,
       marketConflicts: 0,
+      mutatedVersionIds: [],
     };
   }
   const catalogEntries = loadInterfaceCatalogEntriesFromDb(db);
   const catalogById = new Map(catalogEntries.map((e) => [e.interface_id, e]));
+  const onlySet = opts.onlyVersionIds;
   const linksByVer = new Map<
     string,
     { interfaceId: string; requirement: "required" | "optional"; observedVersion: string | null }[]
@@ -2788,6 +3334,7 @@ export function recomputeSkillDependenciesInDb(db: DatabaseSync): {
   for (const row of db
     .prepare("SELECT version_id, interface_id, requirement, observed_version FROM object_version_interfaces")
     .all() as { version_id: string; interface_id: string; requirement: string; observed_version: string | null }[]) {
+    if (onlySet && !onlySet.has(row.version_id)) continue;
     const arr = linksByVer.get(row.version_id) ?? [];
     arr.push({
       interfaceId: row.interface_id,
@@ -2818,6 +3365,7 @@ export function recomputeSkillDependenciesInDb(db: DatabaseSync): {
   let warningsUpdated = 0;
   let liveTradingConflicts = 0;
   let marketConflicts = 0;
+  const mutatedVersionIds: string[] = [];
 
   for (const [versionId, links] of linksByVer.entries()) {
     const v = verStmt.get(versionId) as
@@ -2893,30 +3441,34 @@ export function recomputeSkillDependenciesInDb(db: DatabaseSync): {
         nextWarningsJson,
         versionId,
       );
+      mutatedVersionIds.push(versionId);
     }
   }
 
-  const staleWarnRows = db
-    .prepare(
-      `SELECT version_id, warnings
-       FROM object_versions
-       WHERE (warnings LIKE '%upstream_unreachable:%' OR warnings LIKE '%deprecated_api_version:%')
-         AND NOT EXISTS (
-           SELECT 1 FROM object_version_interfaces l WHERE l.version_id = object_versions.version_id
-         )`,
-    )
-    .all() as { version_id: string; warnings: string }[];
-  if (staleWarnRows.length > 0) {
-    const clearWarnStmt = db.prepare("UPDATE object_versions SET warnings = ? WHERE version_id = ?");
-    for (const row of staleWarnRows) {
-      const cur = parseStringArray(row.warnings);
-      const next = cur.filter(
-        (w) => !w.startsWith("upstream_unreachable:") && !w.startsWith("deprecated_api_version:"),
-      );
-      const nextJson = JSON.stringify(next);
-      if (nextJson !== row.warnings) {
-        clearWarnStmt.run(nextJson, row.version_id);
-        warningsUpdated += 1;
+  if (!onlySet) {
+    const staleWarnRows = db
+      .prepare(
+        `SELECT version_id, warnings
+         FROM object_versions
+         WHERE (warnings LIKE '%upstream_unreachable:%' OR warnings LIKE '%deprecated_api_version:%')
+           AND NOT EXISTS (
+             SELECT 1 FROM object_version_interfaces l WHERE l.version_id = object_versions.version_id
+           )`,
+      )
+      .all() as { version_id: string; warnings: string }[];
+    if (staleWarnRows.length > 0) {
+      const clearWarnStmt = db.prepare("UPDATE object_versions SET warnings = ? WHERE version_id = ?");
+      for (const row of staleWarnRows) {
+        const cur = parseStringArray(row.warnings);
+        const next = cur.filter(
+          (w) => !w.startsWith("upstream_unreachable:") && !w.startsWith("deprecated_api_version:"),
+        );
+        const nextJson = JSON.stringify(next);
+        if (nextJson !== row.warnings) {
+          clearWarnStmt.run(nextJson, row.version_id);
+          warningsUpdated += 1;
+          mutatedVersionIds.push(row.version_id);
+        }
       }
     }
   }
@@ -2932,6 +3484,7 @@ export function recomputeSkillDependenciesInDb(db: DatabaseSync): {
     warningsUpdated,
     liveTradingConflicts,
     marketConflicts,
+    mutatedVersionIds,
   };
 }
 

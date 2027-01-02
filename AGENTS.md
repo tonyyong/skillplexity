@@ -26,7 +26,7 @@ npm run verify-interfaces # Periodic SSRF-safe interface reachability re-verific
 npm run test:corpus       # Stratified REST + MCP + CLI verification matrix against target DB
 npm run test:e2e          # Headless Chrome E2E browser audit (desktop + mobile, EN + ZH)
 npm run export-public-db  # Export metadata-only public SQLite snapshot (v4-clean; strips raw SKILL.md)
-npm run sync-interfaces   # Recompute SQLite interfaces + dependency rollup (optional --config <json|jsonl>, --embed)
+npm run sync-interfaces   # Recompute SQLite interfaces + dependency rollup (optional --config <json|jsonl>, --relink-ids, --embed)
 npm run takedown -- --id <objectId-or-url> --reason <reason>
 ```
 

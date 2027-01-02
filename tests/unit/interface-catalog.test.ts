@@ -10,11 +10,15 @@ import {
   buildInterfaceEmbeddingDocument,
   countInterfacesNeedingEmbedding,
   diffInterfacesState,
+  drainPendingInterfaceRelinks,
   embedInterfacesInDb,
+  enqueuePendingInterfaceRelinkIds,
   formatInterfaceDeltaLogLine,
+  linkNewInterfacesAcrossCorpus,
   loadInterfaceCatalogEntriesFromDb,
   loadInterfacesCatalogConfig,
   normalizeInterfaceCatalogEntry,
+  readPendingInterfaceRelinkIds,
   recallInterfaceCandidates,
   recomputeSkillDependenciesInDb,
   sanitizeUnmatchedInterfaceLabel,
@@ -1087,7 +1091,11 @@ describe("interface catalog invariants, rollup, and discovery", () => {
         if (t.includes("tw-fin")) return Promise.resolve(makeVec(0.2, 0.98));
         if (
           t.includes("\u4eca\u65e5\u80a1\u4ef7") ||
+          t.includes("\u6b21\u65e5\u80a1\u7968") ||
+          t.includes("\u9996\u65e5\u80a1\u5e02") ||
+          t.includes("\u4ea4\u6613\u65e5\u80a1\u4ef7") ||
           t.includes("10 sec stock prices") ||
+          t.includes("find us financial data") ||
           t.includes("data-share")
         ) {
           return Promise.resolve(makeVec(0.92, 0.39));
@@ -1198,6 +1206,281 @@ describe("interface catalog invariants, rollup, and discovery", () => {
     const conflictingEntityLexical = searchInterfaces(db, { query: "Japan Filings Mirror", limit: 10 });
     expect(conflictingEntityLexical.results.map((r) => r.interfaceId)).toContain("jp-conflict-alias");
 
+    const usDottedStatements = await searchInterfacesHybrid(
+      db,
+      { query: "U.S. financial statements", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(usDottedStatements.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+    expect(usDottedStatements.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+    expect(usDottedStatements.results.map((r) => r.interfaceId)).toContain("global-fin");
+
+    const usMacroUpper = await searchInterfacesHybrid(
+      db,
+      { query: "US macro", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(usMacroUpper.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+    expect(usMacroUpper.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+    expect(usMacroUpper.results.map((r) => r.interfaceId)).toContain("global-fin");
+
+    const europeanEquities = await searchInterfacesHybrid(
+      db,
+      { query: "European equities", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(europeanEquities.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+    expect(europeanEquities.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+    expect(europeanEquities.results.map((r) => r.interfaceId)).toContain("global-fin");
+
+    const forUsStatements = await searchInterfacesHybrid(
+      db,
+      { query: "for us financial statements", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(forUsStatements.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+    expect(forUsStatements.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+    expect(forUsStatements.results.map((r) => r.interfaceId)).toContain("global-fin");
+
+    const findUsPronoun = await searchInterfacesHybrid(
+      db,
+      { query: "find us financial data", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(findUsPronoun.results.map((r) => r.interfaceId)).toContain("cn-fin");
+
+    const nextDayStock = await searchInterfacesHybrid(
+      db,
+      { query: "\u6b21\u65e5\u80a1\u7968", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(nextDayStock.results.map((r) => r.interfaceId)).toContain("cn-fin");
+
+    const tradingDayPrice = await searchInterfacesHybrid(
+      db,
+      { query: "\u4ea4\u6613\u65e5\u80a1\u4ef7", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(tradingDayPrice.results.map((r) => r.interfaceId)).toContain("cn-fin");
+
+    const firstDayMarket = await searchInterfacesHybrid(
+      db,
+      { query: "\u9996\u65e5\u80a1\u5e02", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(firstDayMarket.results.map((r) => r.interfaceId)).toContain("cn-fin");
+
+    const jpRealIntent = await searchInterfacesHybrid(
+      db,
+      { query: "\u65e5\u80a1\u8d22\u62a5", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(jpRealIntent.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+    expect(jpRealIntent.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+    expect(jpRealIntent.results.map((r) => r.interfaceId)).toContain("global-fin");
+
+    const jpIndexIntent = await searchInterfacesHybrid(
+      db,
+      { query: "\u65e5\u80a1\u6307\u6570", limit: 10 },
+      { gemini: mockGemini },
+    );
+    expect(jpIndexIntent.results.map((r) => r.interfaceId)).not.toContain("cn-fin");
+    expect(jpIndexIntent.results.map((r) => r.interfaceId)).not.toContain("tw-fin");
+    expect(jpIndexIntent.results.map((r) => r.interfaceId)).toContain("global-fin");
+
+    db.close();
+  });
+
+  it("normalizes unmatched labels generally and additively links newly discovered interfaces across corpus", () => {
+    expect(sanitizeUnmatchedInterfaceLabel("flowstate vault mcp mcp")).toBe("flowstate vault mcp");
+    expect(sanitizeUnmatchedInterfaceLabel("Foo API api")).toBe("Foo API");
+    expect(sanitizeUnmatchedInterfaceLabel("Polymarket via CLOB/Gamma")).toBe("Polymarket");
+    expect(sanitizeUnmatchedInterfaceLabel("Acme Data from (api.acme.example)")).toBe("Acme Data (api.acme.example)");
+    expect(sanitizeUnmatchedInterfaceLabel("Foo via (api.acme.example) and")).toBe("Foo (api.acme.example)");
+    expect(sanitizeUnmatchedInterfaceLabel("via")).toBe("");
+
+    const db = new DatabaseSync(":memory:");
+    initV4Schema(db);
+    syncInterfacesCatalogToDb(
+      db,
+      [
+        makeEntry({
+          interface_id: "existing-api",
+          name: "Existing Feed",
+          provider: "Existing",
+          access_tier: "free",
+          auth_type: "none",
+          base_hosts: ["api.existing.example"],
+        }),
+      ],
+      { generatedAt: "2027-01-01T00:00:00Z" },
+    );
+    const emb = Buffer.alloc(772);
+    db.prepare(
+      `INSERT INTO objects (object_id, name, author, summary, language, primary_version_id, downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding)
+       VALUES (?, ?, 'alice', 'DeFi analytics skill', 'en', ?, 10, 0, 5, 1, 1, '2027-01-01T00:00:00Z', '2027-01-01T00:00:00Z', ?)`,
+    ).run("obj:s1", "Carry Skill", "ver:s1", emb);
+    db.prepare(
+      `INSERT INTO object_versions (
+         version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+         entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+         markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+         execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+         security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+         access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+         data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+       ) VALUES (
+         'ver:s1', 'obj:s1', 'skill:s1', '1.0.0', '2027-01-01T00:00:00Z', 1, 10,
+         'SKILL.md', '', NULL, NULL, NULL, '# Carry Skill', '[]',
+         '["GLOBAL"]', '["crypto"]', '["arbitrage"]', 'pair', 'report', '["Analyze carry"]', '[]',
+         'api_or_cli_guide', 'built_in_fetcher', 'doc_only', 'zip', 0, 0,
+         'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+         'free', '[]', '[]', '[]', '{"pip":[null],"npm":[]}', '{"mcps":["carry-intel"]}',
+         '["Existing Feed"]', '["api.existing.example","api.defi402.example"]', '[]', '{}'
+       )`,
+    ).run();
+    db.prepare(
+      `INSERT INTO objects (object_id, name, author, summary, language, primary_version_id, downloads, installs, stars, source_count, version_count, first_seen, last_updated, embedding)
+       VALUES (?, ?, 'bob', 'Generic header skill', 'en', ?, 5, 0, 1, 1, 1, '2027-01-01T00:00:00Z', '2027-01-01T00:00:00Z', ?)`,
+    ).run("obj:s2", "Generic Key Skill", "ver:s2", emb);
+    db.prepare(
+      `INSERT INTO object_versions (
+         version_id, object_id, skill_id, version_label, published_at, is_primary, downloads,
+         entry_path, root_dir, zip_key, package_sha256, clean_package_sha256, skill_md, file_tree,
+         markets, asset_classes, investment_philosophy, expected_input, expected_output, capabilities, limitations,
+         execution_mode, data_input, analysis_scope, package_source, scripts_count, has_manifest,
+         security_status, security_note, implementation_quality, doc_code_drift_note, mutation_scope, live_trading, warnings,
+         access_tier, credentials, config_env_vars, script_runtimes, package_dependencies, external_dependencies,
+         data_providers, outbound_hosts, quick_start_hints, pipeline_meta
+       ) VALUES (
+         'ver:s2', 'obj:s2', 'skill:s2', '1.0.0', '2027-01-01T00:00:00Z', 1, 5,
+         'SKILL.md', '', NULL, NULL, NULL, '# Generic Key Skill', '[]',
+         '["US"]', '["stock"]', '["information"]', 'ticker', 'report', '["Fetch"]', '[]',
+         'api_or_cli_guide', 'built_in_fetcher', 'doc_only', 'zip', 0, 0,
+         'clean', '', 'no_code', '', 'read_only', 'none', '[]',
+         'paid', '[{"envVar":"X_API_KEY","provider":"Unrelated Paid Feed","accessTier":"paid","evidenceSource":"doc","required":true},{"envVar":"SECRET_KEY","provider":"Other Paid Feed","accessTier":"paid","evidenceSource":"doc","required":true}]', '["X_API_KEY","SECRET_KEY"]', '[]', '{"pip":["requests"],"npm":[]}', '{"mcps":["mcp"]}',
+         '["Unrelated Paid Feed"]', '["api.free-feed.example"]', '[]', '{}'
+       )`,
+    ).run();
+    db.prepare(
+      "INSERT INTO object_version_interfaces (version_id, interface_id, requirement, observed_version) VALUES ('ver:s1', 'existing-api', 'required', NULL)",
+    ).run();
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('search_warmup_stamp', 'stale-stamp')").run();
+
+    syncInterfacesCatalogToDb(
+      db,
+      [
+        makeEntry({
+          interface_id: "carry-intel",
+          name: "DeFi402 Carry Intel API",
+          provider: "DeFi402",
+          kind: "mcp_server",
+          access_tier: "freemium",
+          auth_type: "api_key",
+          base_hosts: ["api.defi402.example"],
+          env_var_patterns: ["CARRY_INTEL_API_KEY", "X_API_KEY"],
+          package_names: { pip: ["requests"], npm: [] },
+          mcp_names: ["carry-intel", "mcp"],
+          datasets_by_tier: { free: ["crypto_spot_ohlcv"], paid: ["options_derivatives"] },
+        }),
+        makeEntry({
+          interface_id: "free-feed",
+          name: "Free Feed",
+          provider: "FreeFeed",
+          kind: "rest_api",
+          access_tier: "free",
+          auth_type: "none",
+          base_hosts: ["api.free-feed.example"],
+          env_var_patterns: ["X_API_KEY"],
+          datasets_by_tier: { free: ["equities_eod"] },
+        }),
+      ],
+      { generatedAt: "2027-01-01T00:00:00Z", pruneRemoved: false },
+    );
+
+    enqueuePendingInterfaceRelinkIds(db, ["carry-intel", "free-feed"]);
+    expect(readPendingInterfaceRelinkIds(db)).toEqual(["carry-intel", "free-feed"]);
+
+    const relink = drainPendingInterfaceRelinks(db);
+    expect(relink.attemptedIds).toEqual(["carry-intel", "free-feed"]);
+    expect(relink.linkedVersions).toBe(2);
+    expect(relink.linksInserted).toBe(2);
+    expect(readPendingInterfaceRelinkIds(db)).toEqual([]);
+    expect(linkNewInterfacesAcrossCorpus(db, ["carry-intel", "free-feed"]).linksInserted).toBe(0);
+
+    const s1Links = (
+      db
+        .prepare("SELECT interface_id FROM object_version_interfaces WHERE version_id = 'ver:s1' ORDER BY interface_id")
+        .all() as { interface_id: string }[]
+    ).map((r) => r.interface_id);
+    expect(s1Links).toEqual(["carry-intel", "existing-api"]);
+
+    const s2Links = (
+      db
+        .prepare("SELECT interface_id FROM object_version_interfaces WHERE version_id = 'ver:s2' ORDER BY interface_id")
+        .all() as { interface_id: string }[]
+    ).map((r) => r.interface_id);
+    expect(s2Links).toEqual(["free-feed"]);
+
+    const s2After = db
+      .prepare("SELECT access_tier, credentials FROM object_versions WHERE version_id = 'ver:s2'")
+      .get() as { access_tier: string; credentials: string };
+    expect(s2After.access_tier).toBe("paid");
+    const s2Creds = JSON.parse(s2After.credentials) as { envVar: string; accessTier: string }[];
+    expect(s2Creds[0]?.accessTier).toBe("paid");
+    expect(s2Creds[1]?.accessTier).toBe("paid");
+
+    const secretKeyOnlyRollup = applyInterfaceDependencyRollup({
+      executionMode: "api_or_cli_guide",
+      dataInput: "built_in_fetcher",
+      accessTier: "paid",
+      hasSkillPaywallGate: false,
+      markets: ["US"],
+      liveTrading: "none",
+      dataProviders: ["Other Paid Feed"],
+      credentials: [
+        {
+          envVar: "SECRET_KEY",
+          provider: "Other Paid Feed",
+          accessTier: "paid",
+          authMechanism: "env_var",
+          rationale: "Required for paid feed",
+          evidenceSource: "doc",
+          required: true,
+        },
+      ],
+      warnings: [],
+      links: [{ interfaceId: "free-feed", requirement: "required", observedVersion: null }],
+      catalogById: new Map([
+        [
+          "free-feed",
+          makeEntry({
+            interface_id: "free-feed",
+            name: "Free Feed",
+            provider: "FreeFeed",
+            access_tier: "free",
+            auth_type: "none",
+            env_var_patterns: ["SECRET_KEY"],
+          }),
+        ],
+      ]),
+    });
+    expect(secretKeyOnlyRollup.accessTier).toBe("paid");
+    expect(secretKeyOnlyRollup.credentials[0]?.accessTier).toBe("paid");
+
+    const ifaceCount = db
+      .prepare("SELECT linked_skill_count FROM interfaces WHERE interface_id = 'carry-intel'")
+      .get() as { linked_skill_count: number };
+    expect(ifaceCount.linked_skill_count).toBe(1);
+
+    const s1After = db
+      .prepare("SELECT access_tier, data_providers FROM object_versions WHERE version_id = 'ver:s1'")
+      .get() as { access_tier: string; data_providers: string };
+    expect(s1After.access_tier).toBe("freemium");
+    expect(JSON.parse(s1After.data_providers)).toContain("DeFi402 Carry Intel API");
+
+    const stamp = db.prepare("SELECT value FROM meta WHERE key = 'search_warmup_stamp'").get();
+    expect(stamp).toBeUndefined();
     db.close();
   });
 });

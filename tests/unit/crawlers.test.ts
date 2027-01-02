@@ -1482,6 +1482,9 @@ describe("upstream version publishedAt hygiene", () => {
       };
       expect(isUndeliverableStagingSkill(exhaustedParked, 3)).toBe(true);
       expect(isUndeliverableStagingSkill(exhaustedUnparked, 3)).toBe(true);
+      const exhaustedWithStaleFiles = makeGhSkill("skill:exhausted-stale-files", "dead-repo-2", "a".repeat(40), "s2", 3);
+      exhaustedWithStaleFiles.provenance.sources[0].files = [{ path: "SKILL.md", size: 120 }];
+      expect(isUndeliverableStagingSkill(exhaustedWithStaleFiles, 3)).toBe(true);
       const retryable = makeGhSkill("skill:retryable", "live-repo", "a".repeat(40), "s1", 1);
       expect(isUndeliverableStagingSkill(retryable, 3)).toBe(false);
       const multiWithFresh = makeGhSkill("skill:fresh-mirror", "dead-repo", "a".repeat(40), "s1", 3);
@@ -1514,6 +1517,7 @@ describe("upstream version publishedAt hygiene", () => {
       const skills: CanonicalSkill[] = [
         exhaustedParked,
         exhaustedUnparked,
+        exhaustedWithStaleFiles,
         makeGhSkill("skill:mono-1", "mono", sha, "s1", 0),
         makeGhSkill("skill:other-1", "other-1", sha, "s", 0),
         makeGhSkill("skill:other-2", "other-2", sha, "s", 0),
@@ -1527,10 +1531,10 @@ describe("upstream version publishedAt hygiene", () => {
         downloader,
         purgeGone: true,
       });
-      expect(res.purgedIds).toEqual(["skill:exhausted-unparked"]);
+      expect(res.purgedIds).toEqual(["skill:exhausted-unparked", "skill:exhausted-stale-files"]);
       expect(res.counts.github?.ok).toBe(5);
       expect(res.counts.github?.skip).toBe(1);
-      expect(res.counts.github?.purged).toBe(1);
+      expect(res.counts.github?.purged).toBe(2);
       expect(fetchCounts.get(`https://codeload.github.com/org/mono/zip/${sha}`)).toBe(1);
 
       const resNoPurge = await backfillPackages([exhaustedUnparked], {

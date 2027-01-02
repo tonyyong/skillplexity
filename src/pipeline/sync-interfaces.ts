@@ -16,8 +16,10 @@ import {
 import {
   auditInterfaceCatalogDb,
   buildDeterministicLinkIndex,
+  clearPendingInterfaceRelinkIds,
   deterministicLinkSkillInterfaces,
   embedInterfacesInDb,
+  linkNewInterfacesAcrossCorpus,
   loadInterfacesCatalogConfig,
   recomputeLinkedSkillCounts,
   recomputeSkillDependenciesInDb,
@@ -44,6 +46,7 @@ export function syncInterfacesAndRecompute(opts: {
   configPath?: string;
   linksFromDbPath?: string;
   relinkMissing?: boolean;
+  relinkInterfaceIds?: readonly string[];
   pruneRemoved?: boolean;
 }): {
   upserted: number;
@@ -73,13 +76,24 @@ export function syncInterfacesAndRecompute(opts: {
     try {
       let upserted = 0;
       let removed = 0;
+      const newlyAddedInterfaceIds: string[] = [];
       if (cfg) {
+        const beforeIds = new Set(
+          (db.prepare("SELECT interface_id FROM interfaces").all() as { interface_id: string }[]).map(
+            (r) => r.interface_id,
+          ),
+        );
         const synced = syncInterfacesCatalogToDb(db, cfg.interfaces, {
           generatedAt: cfg.generated_at,
           pruneRemoved: opts.pruneRemoved ?? true,
         });
         upserted = synced.upserted;
         removed = synced.removed;
+        for (const r of db.prepare("SELECT interface_id FROM interfaces").all() as { interface_id: string }[]) {
+          if (!beforeIds.has(r.interface_id)) {
+            newlyAddedInterfaceIds.push(r.interface_id);
+          }
+        }
       }
 
       let importedLinks = 0;
@@ -150,15 +164,15 @@ export function syncInterfacesAndRecompute(opts: {
           let pipPackages: string[] = [];
           let npmPackages: string[] = [];
           try {
-            const pd = JSON.parse(row.package_dependencies || "{}") as { pip?: string[]; npm?: string[] };
-            pipPackages = Array.isArray(pd.pip) ? pd.pip : [];
-            npmPackages = Array.isArray(pd.npm) ? pd.npm : [];
+            const pd = JSON.parse(row.package_dependencies || "{}") as { pip?: unknown; npm?: unknown };
+            pipPackages = Array.isArray(pd.pip) ? pd.pip.filter((x): x is string => typeof x === "string") : [];
+            npmPackages = Array.isArray(pd.npm) ? pd.npm.filter((x): x is string => typeof x === "string") : [];
           } catch {
           }
           let mcpNames: string[] = [];
           try {
-            const ed = JSON.parse(row.external_dependencies || "{}") as { mcps?: string[] };
-            mcpNames = Array.isArray(ed.mcps) ? ed.mcps : [];
+            const ed = JSON.parse(row.external_dependencies || "{}") as { mcps?: unknown };
+            mcpNames = Array.isArray(ed.mcps) ? ed.mcps.filter((x): x is string => typeof x === "string") : [];
           } catch {
           }
           const linked = deterministicLinkSkillInterfaces(
@@ -179,6 +193,18 @@ export function syncInterfacesAndRecompute(opts: {
           );
           if (linked.length > 0) deterministicLinked += 1;
         }
+      }
+
+      const additiveRelinkIds = [
+        ...new Set([
+          ...(opts.relinkInterfaceIds ?? []).map((id) => id.trim()).filter(Boolean),
+          ...(opts.relinkMissing ? newlyAddedInterfaceIds : []),
+        ]),
+      ];
+      if (additiveRelinkIds.length > 0) {
+        const postLink = linkNewInterfacesAcrossCorpus(db, additiveRelinkIds, { skipRollup: true });
+        deterministicLinked += postLink.linkedVersions;
+        clearPendingInterfaceRelinkIds(db, additiveRelinkIds);
       }
 
       const rollup = recomputeSkillDependenciesInDb(db);
@@ -269,11 +295,19 @@ export function syncInterfacesAndRecompute(opts: {
 async function main(): Promise<void> {
   loadEnv();
   const dbPath = readArg("--db");
+  const relinkIdsRaw = readArg("--relink-ids");
+  const relinkInterfaceIds = relinkIdsRaw
+    ? relinkIdsRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
   const res = syncInterfacesAndRecompute({
     dbPath,
     configPath: readArg("--config"),
     linksFromDbPath: readArg("--links-db"),
     relinkMissing: process.argv.includes("--relink-missing"),
+    relinkInterfaceIds,
     pruneRemoved: !process.argv.includes("--no-prune"),
   });
   const resolvedDb = path.resolve(dbPath || resolveV3DbPath());
